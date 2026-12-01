@@ -5,15 +5,15 @@
       "mode": "dev",
       "packageName": "@liuli195/myspec",
       "sourceRepository": "https://github.com/liuli195/my-agent-skills",
-      "sourceCommit": "0cecf8a48865aab9483cfe21527f58ab2f98c930",
+      "sourceCommit": "9148cb8e89e0a35194b70119bc9bc0813ff32b67",
       "packageDirectory": "plugins/my-spec",
-      "implementationIdentity": "sha256:474da7635be37eccccd508c46b8396df59b8a8c8a3956d4b8de5e70d3ca4c4b7"
+      "implementationIdentity": "sha256:53644b517074af74febdd4673ded1b85fa233de6961100ec740dea9e47702352"
     },
     "build-and-verify": {
       "mode": "dev",
       "packageName": "@liuli195/build-and-verify",
       "sourceRepository": "https://github.com/liuli195/my-agent-skills",
-      "sourceCommit": "1b9d7b299fb465fd53e279ed50930869de39b99d",
+      "sourceCommit": "9148cb8e89e0a35194b70119bc9bc0813ff32b67",
       "packageDirectory": "plugins/build-and-verify",
       "implementationIdentity": "sha256:23c75038a38be92c6f33af76a3494f7613c2bfe371fcb57de729f44c0b1071b9"
     }
