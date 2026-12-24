@@ -1,6 +1,6 @@
 # 17 从固定起点检查整条分支并准备交付
 
-**Status（分流状态）** ready-for-agent（方案待审，未实施）
+**Status（分流状态）** ready-for-agent（整合后验收中，门禁二待审）
 
 **Blocked by（前置票据）** [16](16-integration.md)；涉及申请 54 的最终整合须等其独立核验及获批合入。
 

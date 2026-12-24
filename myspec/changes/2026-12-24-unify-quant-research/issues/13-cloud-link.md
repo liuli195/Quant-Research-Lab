@@ -1,6 +1,6 @@
 # 13 从独立云端回测追溯到原研究
 
-**Status（分流状态）** ready-for-agent（方案待审，未实施）
+**Status（分流状态）** ready-for-agent（已离线实施，证据与保留项见续做验收）
 
 **Blocked by（前置票据）** [02](02-sources.md)、[07](07-orchestration.md)、[08](08-cloud.md) 的既有证据
 

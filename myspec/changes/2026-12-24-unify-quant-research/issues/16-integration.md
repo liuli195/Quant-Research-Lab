@@ -1,6 +1,6 @@
 # 16 让工具在干净环境可验证且不夹带临时文件
 
-**Status（分流状态）** ready-for-agent（方案待审，未实施）
+**Status（分流状态）** ready-for-agent（已离线实施，证据与保留项见续做验收）
 
 **Blocked by（前置票据）** [10](10-archive.md)、[11](11-reuse.md)、[13](13-cloud-link.md)、[14](14-log-coverage.md)、[15](15-market-coverage.md)。只读清点先行。
 
