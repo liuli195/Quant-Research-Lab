@@ -66,3 +66,11 @@ TBD - created by archiving change refactor-local-research-three-layer-architectu
 #### Scenario: 列出策略下的研究和正式回测
 - **WHEN** 查询入口同时发现 `research/archives/` 和 `backtests/`
 - **THEN** 它分别返回本地研究与聚宽正式运行类型，并保留各自 backend 和来源身份
+### Requirement: 按研究保存可搬移的证据集合
+
+研究归档 MUST（必须）独立于单次结果晋升。允许只保存问题，或保存多项研究、执行引用与结论。按内容复用相同包，使用相对路径。拒绝越界、私密文件、离线回执冒充正式执行以及冲突覆盖。
+
+#### Scenario: 原路径断开后查询
+
+- **WHEN** 研究档案迁出且外部行情不可用
+- **THEN** 能按研究或执行反查并追加修订，保留原始记录，分别标明证据是否可查与行情是否可用。相同内容重复保存复用已有档案。
