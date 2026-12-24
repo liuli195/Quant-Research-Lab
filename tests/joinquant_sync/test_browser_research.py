@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
+import zipfile
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -904,3 +906,62 @@ def test_simulation_terminal_status_requires_explicit_page_evidence() -> None:
     assert parse_simulation_page_status("2", "模拟交易已关闭") == "closed"
     assert parse_simulation_page_status("6", "模拟交易已关闭") == "unknown"
     assert parse_simulation_page_status("", "页面不可用") == "unknown"
+
+
+def _summary_archive(entries: dict[str, bytes], second: int = 0) -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        for name, data in entries.items():
+            entry = zipfile.ZipInfo(name, (2026, 12, 25, 2, 49, second))
+            archive.writestr(entry, data, compress_type=zipfile.ZIP_DEFLATED)
+    return buffer.getvalue()
+
+
+def test_summary_ignores_only_packaging() -> None:
+    from joinquant_sync.browser import official_summary_csv
+    from joinquant_sync.sync_pipeline import _backtest_browser_fingerprint
+
+    csv = "日期,收益\r\n2026-04-30,127.57\r\n".encode("gb18030")
+
+    def fingerprint(data: bytes) -> str:
+        return _backtest_browser_fingerprint(
+            {"code": "test", "normal_log": b"", "official_summary": official_summary_csv(data)}
+        )
+
+    original = fingerprint(csv)
+    for second in (0, 36):
+        payload = _summary_archive({"result.csv": csv}, second)
+        assert official_summary_csv(payload) == csv
+        assert fingerprint(payload) == original
+    changed = _summary_archive({"result.csv": csv.replace(b"127.57", b"127.58")})
+    assert fingerprint(changed) != original
+
+
+@pytest.mark.parametrize(
+    "entries",
+    [{}, {"other.csv": b"x"}, {"../result.csv": b"x"},
+     {"result.csv": b"x", "extra.csv": b"y"}, {"result.csv": b""}],
+)
+def test_summary_rejects_unexpected_or_empty_files(entries) -> None:
+    from joinquant_sync.browser import TargetDiscoveryError, official_summary_csv
+
+    with pytest.raises(TargetDiscoveryError):
+        official_summary_csv(_summary_archive(entries))
+
+
+@pytest.mark.parametrize("payload", [b"", b"PK\x03\x04broken"])
+def test_summary_rejects_corrupt_download(payload) -> None:
+    from joinquant_sync.browser import TargetDiscoveryError, official_summary_csv
+
+    with pytest.raises(TargetDiscoveryError):
+        official_summary_csv(payload)
+
+@pytest.mark.parametrize("offset,value", [(8, 1), (24, 67108865)])
+def test_summary_rejects_encrypted_or_oversized(offset, value):
+    from joinquant_sync.browser import TargetDiscoveryError, official_summary_csv
+    data = bytearray(_summary_archive({"result.csv": b"test"}))
+    index = data.index(b"PK\x01\x02") + offset
+    width = 2 if offset == 8 else 4
+    data[index:index + width] = value.to_bytes(width, "little")
+    with pytest.raises(TargetDiscoveryError):
+        official_summary_csv(bytes(data))

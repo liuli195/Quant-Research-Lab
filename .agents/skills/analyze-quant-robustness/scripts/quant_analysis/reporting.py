@@ -112,6 +112,14 @@ def render_standard_analysis_report(
                 capability_text or "—",
             ]
         )
+    official_rows = []
+    for item in _rows(sources.get("packages")):
+        caps = _mapping(item.get("capabilities"))
+        risk = _mapping(caps.get("official_risk"))
+        if risk.get("status") == "available":
+            official_rows.append([str(item.get("scenario_id")), *[
+                str(risk.get(key, "—")) for key in ("algorithm_return", "annual_algo_return",
+                                                   "max_drawdown", "algorithm_volatility")]])
     evidence = _mapping(analysis.get("evidence_matrix"))
     configuration = _mapping(analysis.get("analysis_configuration"))
     analysis_plan = _mapping(configuration.get("analysis_plan"))
@@ -253,6 +261,12 @@ def render_standard_analysis_report(
         f"证据不足 {int(evidence.get('evidence_insufficient', 0))}。",
         "",
         *_table(["基线指标", "值"], baseline_rows),
+        "",
+        "### 聚宽原报与覆盖范围",
+        *(_table(["场景", "累计收益", "年化收益", "最大回撤幅度", "年化波动"], official_rows)
+          if official_rows else ["无聚宽原报。"]),
+        *[f"- {key} 缺少 {len(days)} 日，不能给出完整结论。"
+          for key, days in analysis.get("coverage_gaps", {}).items() if days],
         "",
         "## 深度归因",
         "",

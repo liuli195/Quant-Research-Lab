@@ -6,6 +6,7 @@ import json
 import math
 import re
 import shutil
+import sys
 import tempfile
 import urllib.parse
 import urllib.request
@@ -21,6 +22,9 @@ from xml.etree import ElementTree
 
 import pyarrow as pa
 import pyarrow.parquet as pq
+
+if __package__ in {None, ""}:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 
 BENCHMARK_IDS = (
@@ -370,7 +374,8 @@ def write_benchmark_set(
             existing = open_benchmark_set(target)
             shutil.rmtree(staging)
             return existing
-        staging.replace(target)
+        from scripts.research.market_data.storage import publish_directory
+        publish_directory(staging, target)
         return open_benchmark_set(target)
     finally:
         if staging.exists():

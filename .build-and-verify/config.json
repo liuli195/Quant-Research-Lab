@@ -97,7 +97,7 @@
       },
       {
         "id": "verify.analysis-real",
-        "command": "set PYTEST_DISABLE_PLUGIN_AUTOLOAD=1&& set NUMBA_DISABLE_JIT=1&& .\\.venv\\Scripts\\python.exe -m pytest -p xdist.plugin --basetemp=.local/pytest/verify.analysis-real tests/quant_analysis/test_standard_analysis_e2e.py tests/local_quant_research/test_analysis_data_views.py -m real",
+        "command": "set PYTEST_DISABLE_PLUGIN_AUTOLOAD=1&& set NUMBA_DISABLE_JIT=1&& .\\.venv\\Scripts\\python.exe -m pytest -p xdist.plugin --basetemp=.local/pytest/verify.analysis-real tests/quant_analysis/test_standard_analysis_e2e.py tests/local_quant_research/test_analysis_data_views.py tests/quant_analysis/test_agent_actions.py tests/quant_analysis/test_offline_delivery.py -m real",
         "paths": [
           ".agents/skills/analyze-quant-robustness/**",
           ".claude/skills/analyze-quant-robustness",
@@ -117,7 +117,16 @@
           "scripts/research/__init__.py",
           "tests/quant_analysis/test_standard_analysis_e2e.py",
           "tests/local_quant_research/test_analysis_data_views.py",
-          "tests/quant_analysis/test_unified_analysis.py"
+          "tests/quant_analysis/test_unified_analysis.py",
+          "tests/quant_analysis/test_agent_actions.py",
+          "tests/quant_analysis/test_offline_delivery.py",
+          "scripts/research/**",
+          "joinquant/strategies/*/research/**",
+          "joinquant/strategies/strategy-001/backtests/115/**",
+          ".agents/skills/joinquant-archive-sync/scripts/joinquant_sync/backtest_source.py",
+          "joinquant/strategies/strategy-002/backtests/12/code.py",
+          "joinquant/strategies/strategy-002/backtests/12/data/attribution_log*.parquet",
+          "joinquant/strategies/strategy-001/simulations/simulation-001/**"
         ],
         "inputs": [
           ".agents/skills/analyze-quant-robustness/**",
@@ -139,7 +148,16 @@
           "scripts/research/__init__.py",
           "tests/quant_analysis/test_standard_analysis_e2e.py",
           "tests/local_quant_research/test_analysis_data_views.py",
-          "tests/quant_analysis/test_unified_analysis.py"
+          "tests/quant_analysis/test_unified_analysis.py",
+          "tests/quant_analysis/test_agent_actions.py",
+          "tests/quant_analysis/test_offline_delivery.py",
+          "scripts/research/**",
+          "joinquant/strategies/*/research/**",
+          "joinquant/strategies/strategy-001/backtests/115/**",
+          ".agents/skills/joinquant-archive-sync/scripts/joinquant_sync/backtest_source.py",
+          "joinquant/strategies/strategy-002/backtests/12/code.py",
+          "joinquant/strategies/strategy-002/backtests/12/data/attribution_log*.parquet",
+          "joinquant/strategies/strategy-001/simulations/simulation-001/**"
         ],
         "checkParallel": true,
         "timeoutSeconds": 300,
@@ -172,7 +190,7 @@
       },
       {
         "id": "verify.browser-real",
-        "command": "set PYTEST_DISABLE_PLUGIN_AUTOLOAD=1&& .\\.venv\\Scripts\\python.exe -m pytest -p xdist.plugin --basetemp=.local/pytest/verify.browser-real tests/joinquant_sync/test_browser_research.py -m real",
+        "command": "set PYTEST_DISABLE_PLUGIN_AUTOLOAD=1&& .\\.venv\\Scripts\\python.exe -m pytest -p xdist.plugin --basetemp=.local/pytest/verify.browser-real tests/joinquant_sync/test_browser_research.py tests/joinquant_sync/test_offline_backtest.py -m real",
         "paths": [
           ".agents/skills/joinquant-archive-sync/**",
           ".claude/skills/joinquant-archive-sync",
@@ -180,7 +198,11 @@
           "tests/conftest.py",
           "requirements*.txt",
           ".agents/skills/joinquant-archive-sync/requirements.txt",
-          "tests/joinquant_sync/test_browser_research.py"
+          "tests/joinquant_sync/test_browser_research.py",
+          "tests/joinquant_sync/test_offline_backtest.py",
+          "scripts/research/**",
+          "joinquant/strategies/*/research/**",
+          "joinquant/strategies/strategy-001/backtests/115/**"
         ],
         "inputs": [
           ".agents/skills/joinquant-archive-sync/**",
@@ -190,7 +212,11 @@
           "requirements.txt",
           "requirements-dev.txt",
           ".agents/skills/joinquant-archive-sync/requirements.txt",
-          "tests/joinquant_sync/test_browser_research.py"
+          "tests/joinquant_sync/test_browser_research.py",
+          "tests/joinquant_sync/test_offline_backtest.py",
+          "scripts/research/**",
+          "joinquant/strategies/*/research/**",
+          "joinquant/strategies/strategy-001/backtests/115/**"
         ],
         "checkParallel": true,
         "pytestXdistWorkers": 2
@@ -363,7 +389,7 @@
       },
       {
         "id": "verify.sync-unit",
-        "command": "set PYTEST_DISABLE_PLUGIN_AUTOLOAD=1&& .\\.venv\\Scripts\\python.exe -m pytest -p xdist.plugin --basetemp=.local/pytest/verify.sync-unit tests/joinquant_sync/test_archive.py tests/joinquant_sync/test_browser_research.py tests/joinquant_sync/test_manual_sync_cli.py tests/joinquant_sync/test_query.py tests/joinquant_sync/test_sync_pipeline.py -m \"not real\"",
+        "command": "set PYTEST_DISABLE_PLUGIN_AUTOLOAD=1&& .\\.venv\\Scripts\\python.exe -m pytest -p xdist.plugin --basetemp=.local/pytest/verify.sync-unit tests/joinquant_sync/test_audit_upgrade.py tests/joinquant_sync/test_shared_log.py tests/joinquant_sync/test_archive.py tests/joinquant_sync/test_browser_research.py tests/joinquant_sync/test_manual_sync_cli.py tests/joinquant_sync/test_query.py tests/joinquant_sync/test_sync_pipeline.py tests/joinquant_sync/test_offline_backtest.py -m \"not real\"",
         "paths": [
           ".agents/skills/joinquant-archive-sync/**",
           ".claude/skills/joinquant-archive-sync",
@@ -371,11 +397,21 @@
           "tests/conftest.py",
           "requirements*.txt",
           ".agents/skills/joinquant-archive-sync/requirements.txt",
+          "tests/joinquant_sync/test_audit_upgrade.py",
+          "tests/joinquant_sync/test_shared_log.py",
+          "joinquant/libraries/JQAuditLog.py",
+          "scripts/prepare_jq_audit.py",
+          "joinquant/strategies/strategy-00*/simulations/index.json",
+          "joinquant/strategies/strategy-00*/simulations/simulation-001/code_versions/*.py",
           "tests/joinquant_sync/test_archive.py",
           "tests/joinquant_sync/test_browser_research.py",
           "tests/joinquant_sync/test_manual_sync_cli.py",
           "tests/joinquant_sync/test_query.py",
-          "tests/joinquant_sync/test_sync_pipeline.py"
+          "tests/joinquant_sync/test_sync_pipeline.py",
+          "tests/joinquant_sync/test_offline_backtest.py",
+          "scripts/research/**",
+          "joinquant/strategies/*/research/**",
+          "joinquant/strategies/strategy-001/backtests/115/**"
         ],
         "inputs": [
           ".agents/skills/joinquant-archive-sync/**",
@@ -385,11 +421,21 @@
           "requirements.txt",
           "requirements-dev.txt",
           ".agents/skills/joinquant-archive-sync/requirements.txt",
+          "tests/joinquant_sync/test_audit_upgrade.py",
+          "tests/joinquant_sync/test_shared_log.py",
+          "joinquant/libraries/JQAuditLog.py",
+          "scripts/prepare_jq_audit.py",
+          "joinquant/strategies/strategy-00*/simulations/index.json",
+          "joinquant/strategies/strategy-00*/simulations/simulation-001/code_versions/*.py",
           "tests/joinquant_sync/test_archive.py",
           "tests/joinquant_sync/test_browser_research.py",
           "tests/joinquant_sync/test_manual_sync_cli.py",
           "tests/joinquant_sync/test_query.py",
-          "tests/joinquant_sync/test_sync_pipeline.py"
+          "tests/joinquant_sync/test_sync_pipeline.py",
+          "tests/joinquant_sync/test_offline_backtest.py",
+          "scripts/research/**",
+          "joinquant/strategies/*/research/**",
+          "joinquant/strategies/strategy-001/backtests/115/**"
         ],
         "checkParallel": true,
         "pytestXdistWorkers": 2
@@ -547,7 +593,7 @@
       },
       {
         "id": "verify.analysis-unit",
-        "command": "set PYTEST_DISABLE_PLUGIN_AUTOLOAD=1&& set NUMBA_DISABLE_JIT=1&& .\\.venv\\Scripts\\python.exe -m pytest -p xdist.plugin --basetemp=.local/pytest/verify.analysis-unit tests/quant_analysis/test_analysis_plan.py tests/quant_analysis/test_reporting.py tests/quant_analysis/test_statistics.py tests/quant_analysis/test_unified_analysis.py -m \"not real\"",
+        "command": "set PYTEST_DISABLE_PLUGIN_AUTOLOAD=1&& set NUMBA_DISABLE_JIT=1&& .\\.venv\\Scripts\\python.exe -m pytest -p xdist.plugin --basetemp=.local/pytest/verify.analysis-unit tests/quant_analysis/test_analysis_plan.py tests/quant_analysis/test_reporting.py tests/quant_analysis/test_statistics.py tests/quant_analysis/test_unified_analysis.py tests/quant_analysis/test_agent_actions.py tests/quant_analysis/test_offline_delivery.py -m \"not real\"",
         "paths": [
           ".agents/skills/analyze-quant-robustness/**",
           ".claude/skills/analyze-quant-robustness",
@@ -572,7 +618,16 @@
           "tests/quant_analysis/test_statistics.py",
           "tests/quant_analysis/test_unified_analysis.py",
           "tests/local_quant_research/test_analysis_data_views.py",
-          "tests/local_quant_research/fixtures/minimal_strategy/strategy.py"
+          "tests/local_quant_research/fixtures/minimal_strategy/strategy.py",
+          "tests/quant_analysis/test_agent_actions.py",
+          "tests/quant_analysis/test_offline_delivery.py",
+          "scripts/research/**",
+          "joinquant/strategies/*/research/**",
+          "joinquant/strategies/strategy-001/backtests/115/**",
+          ".agents/skills/joinquant-archive-sync/scripts/joinquant_sync/backtest_source.py",
+          "joinquant/strategies/strategy-001/backtests/24/data/positions.parquet",
+          "joinquant/strategies/strategy-002/backtests/8/data/positions.parquet",
+          "joinquant/strategies/strategy-001/simulations/simulation-001/snapshots/5cc582a778eca2ddc481282b/data/attribution_log*.parquet"
         ],
         "inputs": [
           ".agents/skills/analyze-quant-robustness/**",
@@ -599,7 +654,16 @@
           "tests/quant_analysis/test_statistics.py",
           "tests/quant_analysis/test_unified_analysis.py",
           "tests/local_quant_research/test_analysis_data_views.py",
-          "tests/local_quant_research/fixtures/minimal_strategy/strategy.py"
+          "tests/local_quant_research/fixtures/minimal_strategy/strategy.py",
+          "tests/quant_analysis/test_agent_actions.py",
+          "tests/quant_analysis/test_offline_delivery.py",
+          "scripts/research/**",
+          "joinquant/strategies/*/research/**",
+          "joinquant/strategies/strategy-001/backtests/115/**",
+          ".agents/skills/joinquant-archive-sync/scripts/joinquant_sync/backtest_source.py",
+          "joinquant/strategies/strategy-001/backtests/24/data/positions.parquet",
+          "joinquant/strategies/strategy-002/backtests/8/data/positions.parquet",
+          "joinquant/strategies/strategy-001/simulations/simulation-001/snapshots/5cc582a778eca2ddc481282b/data/attribution_log*.parquet"
         ],
         "checkParallel": true,
         "timeoutSeconds": 300,

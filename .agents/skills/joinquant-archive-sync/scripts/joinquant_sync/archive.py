@@ -20,6 +20,8 @@ from urllib.parse import parse_qs, urlsplit
 
 import pyarrow.parquet as pq
 
+from . import shared_log
+
 
 STATES = {
     "complete",
@@ -123,6 +125,10 @@ def classify_performance_profile(
 
 
 def detect_attribution_writer(code: str) -> dict[str, object]:
+    try:
+        shared = shared_log.declaration(code)
+    except (SyntaxError, ValueError) as error:
+        raise IntegrityError(str(error)) from error
     writer_present = "def audit_event" in code and "write_file" in code
     try:
         tree = ast.parse(code)
@@ -189,10 +195,15 @@ def detect_attribution_writer(code: str) -> dict[str, object]:
     path = direct_path or (
         f"{directory.rstrip('/')}/{token}.jsonl" if token and directory else ""
     )
+    if shared:
+        if not re.fullmatch(r"jq93[a-zA-Z0-9]+\.jsonl", direct_path):
+            raise IntegrityError("invalid shared backtest path")
+        token = PurePosixPath(direct_path).stem
     parsed = PurePosixPath(path)
     if parsed.is_absolute() or ".." in parsed.parts:
         path = ""
     return {
+        **({"shared": shared} if shared else {}),
         "writer_present": True,
         "path": path,
         "evidence": {"token": token, "directory": directory},
@@ -200,9 +211,11 @@ def detect_attribution_writer(code: str) -> dict[str, object]:
 
 
 def detect_simulation_attribution_writer(
-    history_versions: Iterable[dict[str, object]], *, start_date: str
+    history_versions: Iterable[dict[str, object]], *, start_date: str,
+    current_code: str = "", owner: str = "",
 ) -> dict[str, object]:
-    """Resolve the writer initialized when one simulation lifecycle started."""
+    """Require startup ownership unless the current source proves a bound migration."""
+    history_versions = list(history_versions)
     start = start_date[:10]
     if not start:
         raise AttributionIncomplete("simulation lifecycle start is missing")
@@ -237,7 +250,10 @@ def detect_simulation_attribution_writer(
         }
     )
     writer["evidence"] = evidence
-    return writer
+    try:
+        return shared_log.bind(writer, history_versions, current_code, start, owner)
+    except (ValueError, SyntaxError, KeyError, TypeError) as error:
+        raise AttributionIncomplete(str(error)) from error
 
 
 @dataclass(frozen=True)
@@ -490,6 +506,7 @@ def _manifest_references(manifest: dict[str, object]) -> dict[str, str]:
     if isinstance(code, dict) and code.get("path") and code.get("sha256"):
         references[str(code["path"])] = str(code["sha256"])
         for item in [
+            code.get("audit_library"),
             code.get("params"),
             code.get("source"),
             code.get("history"),
@@ -912,6 +929,10 @@ def _verify_attribution_dataset(
         and balances
         else None
     )
+    try:
+        expected_start = shared_log.check_rows(raw, writer, expected_start)
+    except (ValueError, TypeError, KeyError) as error:
+        raise IntegrityError(str(error)) from error
     checked = validate_attribution(
         raw.splitlines(),
         "done" if status == "closed" else status,
@@ -1293,10 +1314,21 @@ def _verify_run_contents(object_dir: Path, manifest: dict[str, object]) -> None:
         try:
             writer = detect_simulation_attribution_writer(
                 simulation_history_codes,
+                current_code=code_text,
+                owner=str((code.get("audit_library") or {}).get("owner", "")),
                 start_date=str(params.get("start_date") or ""),
             )
         except AttributionIncomplete as error:
             raise IntegrityError(str(error)) from error
+    if writer.get("shared"):
+        library = code.get("audit_library") or {}
+        meta = writer["shared"]
+        if (
+            library.get("version") != meta["JQ_LOG_RELEASE"]
+            or library.get("sha256") != meta["JQ_LIBRARY_SHA"]
+            or library.get("path") != "libraries/" + meta["JQ_LIBRARY_SHA"] + ".py"
+        ):
+            raise IntegrityError("shared audit source mismatch")
     result_dates = {
         str(row["time"])[:10]
         for row in fact_rows["results"]

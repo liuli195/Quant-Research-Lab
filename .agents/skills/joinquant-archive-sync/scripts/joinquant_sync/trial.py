@@ -1,0 +1,527 @@
+"""Isolated one-shot backtests. Preparing and rehearsing never open a signed-in session."""
+
+import hashlib
+import difflib
+import json
+import os
+import re
+import time
+import uuid
+from pathlib import Path
+from types import SimpleNamespace
+
+from . import backtest_editor as editor, rehearsal
+from .archive import object_lock, detect_attribution_writer
+from .browser import (
+    open_authenticated_context,
+    ensure_authenticated,
+    discover_history_targets,
+    read_backtest_source,
+)
+from .rehearsal import read, fingerprint
+
+BASE = "https://www.joinquant.com"
+LIST = BASE + "/algorithm/index/list"
+REMOTE = ("preflight", "create", "inspect", "upload", "submit", "status", "collect")
+
+
+def register(commands):
+    p = commands.add_parser("backtest", help="独立回测，默认离线，线上须明确授权")
+    sub = p.add_subparsers(dest="operation", required=True)
+    for op in ("prepare", "rehearse", *REMOTE):
+        a = sub.add_parser(op)
+        a.add_argument("--run", required=True)
+        if op == "prepare":
+            a.add_argument("--archive", type=Path, required=True)
+            a.add_argument("--scenario", type=Path)
+            a.add_argument("--study", required=True)
+            a.add_argument("--account", required=True)
+        elif op in REMOTE:
+            a.add_argument("--live", action="store_true", required=True)
+            a.add_argument("--account", required=True)
+            if op not in ("preflight", "create"):
+                a.add_argument("--target", required=True)
+
+
+def run(args, profile):
+    try:
+        rehearsal.journal(args.run)
+        out = rehearsal.LOCAL / ("backtest-" + args.run)
+        if out.resolve() != out.absolute() or (out / ".sync.lock").is_symlink():
+            raise ValueError("unsafe_run_path")
+        if args.operation != "prepare" and not (out / "plan.json").is_file():
+            raise ValueError("prepare_required")
+        with object_lock(out):
+            job = Trial(out)
+            job.execute(args, profile)
+        return 0
+    except Exception as exc:
+        print(
+            json.dumps(
+                dict(
+                    stopped=args.operation,
+                    error=type(exc).__name__,
+                    reason=str(exc).splitlines()[0][:160] if str(exc) else "",
+                ),
+                ensure_ascii=False,
+            )
+        )
+        return 2
+
+
+class Trial:
+    def __init__(self, out):
+        self.out = out
+
+    def execute(self, args, profile):
+        op = args.operation
+        if op == "prepare":
+            if (
+                not args.study.strip()
+                or not args.account.strip()
+                or (self.out / "plan.json").exists()
+            ):
+                raise ValueError("invalid_or_existing_run")
+            token = "bt-" + uuid.uuid4().hex
+            form, original, condition = rehearsal.build_form(
+                args.archive, args.scenario, token, allow_window=True
+            )
+            base=read(args.archive.parents[1]/"research/baseline.json")
+            from scripts.research.actions import require_study
+            require_study(rehearsal.LOCAL, args.study, base["project_id"])
+            if args.archive.parents[1].name!=base["project_id"]:
+                raise ValueError("baseline_project_mismatch")
+            self.save(
+                "plan.json",
+                dict(
+                    run=args.run,
+                    study=args.study,
+                    account=args.account,
+                    archive=str(args.archive.resolve()),
+                    token=token,
+                    baseline=base,source=original,
+                    scenario=read(args.scenario) if args.scenario else base,
+                    condition=condition,
+                    form=form,
+                    marker=fingerprint(form),
+                ),
+            )
+            self.log(
+                prepared=args.run,
+                condition=condition,
+                settings=form["settings"],
+                marker=fingerprint(form),
+                diff=list(
+                    difflib.unified_diff(
+                        original.splitlines(), form["code"].splitlines(), n=0
+                    )
+                ),
+            )
+            return
+        plan = read(self.out / "plan.json")
+        self.form = plan["form"]
+        self.token = plan["token"]
+        self.path = "jq_auto_audit/" + self.token + ".jsonl"
+        if (
+            plan["run"] != args.run
+            or fingerprint(self.form) != plan["marker"]
+            or detect_attribution_writer(self.form["code"])["path"] != self.path
+            or not re.fullmatch("bt-[a-f0-9]{32}", self.token)
+        ):
+            raise ValueError("plan_changed")
+        if op == "rehearse":
+            return self.rehearse()
+        if not args.live or args.account != plan["account"]:
+            raise ValueError("account_mismatch")
+        if op not in ("preflight", "create"):
+            if (
+                op in ("submit", "upload")
+                and (self.out / "submit-intent.json").exists()
+            ):
+                raise ValueError("already_requested_use_status")
+            self.name = read(self.out / "binding.json")["name"]
+            if args.target != self.name:
+                raise ValueError("wrong_target")
+        if op == "create" and (self.out / "create-intent.json").exists():
+            raise ValueError("creation_already_requested")
+        with open_authenticated_context(profile(), headless=True) as context:
+            page = context.pages[0]
+            page.set_default_timeout(12000)
+            self.log(request=op, credits=self.account(page, args.account))
+            rows = self.listing(page)
+            if op == "preflight":
+                if not (self.out / "before.json").exists():
+                    self.save("before.json", rows)
+                self.log(strategies=len(rows))
+            elif op == "create":
+                self.create(page, rows)
+            else:
+                matches = [r for r in rows if r["name"] == self.name]
+                self.handle(page, op, matches)
+            self.log(complete=op)
+
+    def rehearse(self):
+        state = {"prepared": self.form, "jobs": [], "uploads": 0, "submits": 0}
+        stats = dict(intercepted=0, blocked=0)
+
+        def emit(event, data):
+            rehearsal.apply(state, event, data)
+
+        for op in ("preflight", "upload", "submit", "status"):
+            rehearsal.action(
+                SimpleNamespace(
+                    operation=op,
+                    scenario=None,
+                    receipt=None,
+                    expect=None,
+                    observed=None,
+                    fault=None,
+                ),
+                state,
+                emit,
+                stats,
+            )
+        if (
+            stats["blocked"]
+            or state["uploads"] != 1
+            or state["submits"] != 1
+            or state["last_status"] != "done"
+        ):
+            raise ValueError("rehearsal_incomplete")
+        self.log(
+            offline=True,
+            network=stats,
+            uploads=state["uploads"],
+            submits=state["submits"],
+            status=state["last_status"],
+            marker=fingerprint(self.form),
+        )
+
+    def create(self, page, rows):
+        before = read(self.out / "before.json")
+        names = [r["name"] for r in before]
+        if (
+            not names
+            or sorted(names) != sorted(r["name"] for r in rows)
+            or len(set(names)) != len(names)
+        ):
+            raise ValueError("strategy_list_changed")
+        page.locator("#new-algo-button").click()
+        choice = page.get_by_text("股票策略", exact=True).filter(visible=True)
+        if choice.count() != 1:
+            raise ValueError("no_unique_template")
+        self.save("create-intent.json", dict(time=time.time()))
+        choice.click()
+        probe = page.context.new_page()
+        for _ in range(6):
+            refreshed = self.listing(probe)
+            if any(r["name"] not in names for r in refreshed):
+                break
+            page.wait_for_timeout(500)
+        new = [r for r in refreshed if r["name"] not in names]
+        if (
+            len(new) != 1
+            or len(refreshed) != len(names) + 1
+            or new[0]["counts"] != ["0", "0"]
+        ):
+            raise ValueError("ambiguous_created_strategy")
+        self.name = new[0]["name"]
+        tabs = [
+            t
+            for t in page.context.pages
+            if t.url.startswith(BASE + "/algorithm/index/edit")
+            and self.name
+            and self.name
+            in [
+                line.strip()
+                for line in t.locator("body").inner_text()[:170].splitlines()
+            ]
+        ]
+        if len(tabs) != 1:
+            raise ValueError("unconfirmed_created_editor")
+        self.save("template.json", editor.read_form(tabs[0]))
+        self.save("binding.json", dict(name=self.name))
+        self.log(target=self.name)
+
+    def save(self, name, value):
+        with (self.out / name).open("x", encoding="utf8") as stream:
+            json.dump(value, stream, ensure_ascii=False, indent=2)
+            stream.flush()
+            os.fsync(stream.fileno())
+
+    def log(self, **fields):
+        with (self.out / "actions.jsonl").open("a", encoding="utf8") as stream:
+            stream.write(
+                json.dumps(dict(time=time.time(), **fields), ensure_ascii=False) + "\n"
+            )
+        print(json.dumps(fields, ensure_ascii=False), flush=True)
+
+    def account(self, page, expected):
+        page.goto(
+            BASE + "/view/user/floor?type=creditsdesc", wait_until="domcontentloaded"
+        )
+        ensure_authenticated(page)
+        page.wait_for_function("()=>document.body.innerText.includes('可用积分')")
+        page.wait_for_load_state("networkidle")
+        text = page.locator("body").inner_text()
+
+        if expected not in [line.strip() for line in text.splitlines()]:
+            raise ValueError("account_not_verified")
+        page.wait_for_function(
+            "()=>/可用积分[：:]\\s*\\d+/.test(document.body.innerText)"
+        )
+        return int(
+            re.search(r"可用积分[：:]\s*(\d+)", page.locator("body").inner_text())[1]
+        )
+
+    def listing(self, page):
+        page.goto(LIST, wait_until="networkidle")
+        ensure_authenticated(page)
+        rows = page.locator("tr.algorithm_list").evaluate_all("""els=>els.map(row=>({
+            name:row.querySelector('a.file_name')?.innerText.trim(),
+            url:row.querySelector('a.file_name')?.href,
+            counts:Array.from(row.cells).slice(4,6).map(c=>c.innerText.trim())}))""")
+        if not rows or any(not r["name"] for r in rows):
+            raise ValueError("account_mismatch")
+        return rows
+
+    def guard(self, page):
+        ensure_authenticated(page)
+        if not page.url.startswith(
+            BASE + "/algorithm/index/edit?"
+        ) or self.name not in [
+            x.strip() for x in page.locator("body").inner_text()[:170].splitlines()
+        ]:
+            raise ValueError("not_the_trial")
+        if "正在模拟交易" in page.locator("body").inner_text()[:170]:
+            raise ValueError("simulation_not_allowed")
+
+    def handle(self, page, op, matches):
+        if (
+            len(matches) != 1
+            or not (self.out / "create-intent.json").exists()
+            or any(r["name"] == self.name for r in read(self.out / "before.json"))
+        ):
+            raise ValueError("not_isolated")
+        (row,) = matches
+        self.log(counts=row["counts"])
+        if op in ("status", "collect"):
+            return self.history(page, op)
+        if (self.out / "submit-intent.json").exists():
+            raise ValueError("already_requested_use_status")
+        if (
+            not row["url"].startswith(BASE + "/algorithm/index/edit?")
+            or "backtest=0" not in row["url"]
+        ):
+            raise ValueError("prior_run")
+        if row["counts"] != ["0", "0"]:
+            raise ValueError("unexpected_history")
+        page.goto(row["url"], wait_until="networkidle")
+        self.guard(page)
+        notices = page.locator(".modal:visible")
+        if (
+            notices.count() == 1
+            and "为了合理优化资源" in notices.inner_text()
+            and "超过当前自然日免费时长" in notices.inner_text()
+        ):
+            notices.get_by_text("确定", exact=True).click()
+            notices.wait_for(state="hidden")
+        doc = editor.read_form(page)
+        self.log(settings=doc["settings"], size=len(doc["code"]))
+        if op == "inspect":
+            self.log(
+                template_matches=doc["code"]
+                == read(self.out / "template.json")["code"],
+                source_matches=doc["code"] == self.form["code"],
+            )
+            return
+        if op == "upload" and (self.out / "upload.json").exists():
+            expected = self.form
+            if (
+                doc["code"] != expected["code"]
+                or read(self.out / "upload.json") != expected
+            ):
+                raise ValueError("auto_save_mismatch")
+            editor.apply_settings(page, expected["settings"])
+            actual = editor.inspect(page, None, self.guard)
+            if actual != expected:
+                raise ValueError("incomplete_auto_save")
+            if (self.out / "readback.json").exists():
+                if read(self.out / "readback.json") != actual:
+                    raise ValueError("readback_conflict")
+            else:
+                self.save("readback.json", actual)
+            self.log(recovered=True, settings=actual["settings"])
+            return
+        self.write_trial(page, op, doc)
+
+    def require_empty_log(self, page):
+        from .research_cloud import _research_frame, _FILE_JS
+
+        other = page.context.new_page()
+        try:
+            frame = _research_frame(other)
+            result = frame.evaluate(_FILE_JS, {"path": self.path, "remove": False})
+            if result.get("ok") or not str(result.get("error")).startswith("404 "):
+                raise ValueError("audit_destination_not_confirmed_empty")
+            self.log(log_absent=self.path)
+        finally:
+            other.close()
+
+    def write_trial(self, page, op, doc):
+        expected = self.form
+        if (self.out / "submit-intent.json").exists():
+            raise ValueError("never_resubmit")
+        self.log(quota=editor.quota(page))
+        self.require_empty_log(page)
+        if op == "upload":
+            if doc["code"] != read(self.out / "template.json")["code"]:
+                raise ValueError("unexpected_template")
+            self.save("upload.json", expected)
+            editor.upload(page, None, self.guard, doc, expected)
+            self.save("readback.json", editor.inspect(page, None, self.guard))
+        elif op == "submit":
+            if (
+                doc["code"] != expected["code"]
+                or read(self.out / "readback.json") != expected
+            ):
+                raise ValueError("not_verified")
+            editor.apply_settings(page, expected["settings"])
+            page.wait_for_timeout(800)
+            doc = editor.inspect(page, None, self.guard)
+            self.log(
+                actual=doc["settings"],
+                dates=page.locator("#startTime,#endTime").evaluate_all(
+                    "els=>els.map(e=>e.value)"
+                ),
+            )
+            if doc != expected or page.locator(".modal:visible").count():
+                raise ValueError("not_verified")
+            page.set_default_timeout(60000)
+            editor.submit(
+                page,
+                None,
+                self.guard,
+                expected,
+                lambda: self.save(
+                    "submit-intent.json", dict(strategy=self.name, time=time.time())
+                ),
+            )
+            executed = hashlib.sha256(self.form["code"].replace("\r\n", "\n").strip().encode()).hexdigest()
+            self.save("receipt.json", dict(url=page.url,
+                      binding=fingerprint([page.url, self.token, executed])))
+            self.log(detail=page.url.split("?")[0])
+
+    def history(self, page, op):
+        if not (self.out / "submit-intent.json").exists():
+            raise ValueError("missing_trial")
+        targets = discover_history_targets(page, self.name)
+        if len(targets) != 1 or targets[0]["page_ordinal"] != "1":
+            raise ValueError("unconfirmed_history")
+        (item,) = targets
+        dates = self.form["settings"]
+        if (
+            re.findall(r"\d{4}-\d{2}-\d{2}", item["date_range"])
+            != [dates["start_date"], dates["end_date"]]
+            or item["name"] != self.name
+        ):
+            raise ValueError("history_mismatch")
+        if (self.out / "target.json").exists() and read(self.out / "target.json")[
+            "created_at"
+        ] != item["created_at"]:
+            raise ValueError("receipt_mismatch")
+        self.log(
+            status=item["status"],
+            strategy=self.name,
+            detail_url=item["detail_url"],
+            ordinal=item["page_ordinal"],
+            dates=item["date_range"],
+            row=page.locator("tr.backtest-tr").first.inner_text()[:200],
+        )
+        if not (self.out / "target.json").exists():
+            self.save("target.json", item)
+        if op == "status":
+            return
+        if item["status"] != "done":
+            raise ValueError("not_completed")
+        code, _ = read_backtest_source(page, item["detail_url"])
+        if code.replace("\r\n", "\n").strip() != self.form["code"].strip():
+            raise ValueError("executed_source_mismatch")
+        self.log(source_match=True)
+        plan=read(self.out/"plan.json")
+        if not (self.out / "receipt.json").exists():
+            # A timeout can lose the redirect. Only recover from the single
+            # completed history row after matching its executed source and token.
+            url = item["detail_url"]
+            if (read(self.out / "submit-intent.json")["strategy"] != self.name or
+                    not url.startswith(BASE + "/algorithm/backtest/detail?backtestId=")):
+                raise ValueError("missing_submission_receipt")
+            recovered = hashlib.sha256(self.form["code"].strip().encode()).hexdigest()
+            self.save("receipt.json", dict(url=url, recovered=True,
+                      binding=fingerprint([url, self.token, recovered])))
+        saved = read(self.out / "receipt.json")
+        receipt = saved["url"]
+        proof={key:plan[key] for key in ("study","run","source","baseline","scenario","token")}
+        executed=hashlib.sha256(code.replace("\r\n","\n").strip().encode()).hexdigest()
+        if saved.get("binding") != fingerprint([receipt, self.token, executed]):
+            raise ValueError("receipt_mismatch")
+        self.collect(page, item["aliases"][0])
+        proof.update(target=self.name,ordinal=item["page_ordinal"],receipt=receipt,offline=False,
+            executed_sha256=executed,receipt_binding=saved["binding"])
+        path=self.out/"execution.json"
+        if not path.exists():
+            self.save("execution.json",proof)
+        elif read(path)!=proof:
+            raise ValueError("execution_conflict")
+
+    def collect(self, page, identity):
+        from .research_cloud import fetch_research_backtest
+        from .archive import validate_attribution
+
+        if not (self.out / "facts.json").exists():
+            if (self.out / "collect-intent.json").exists():
+                raise ValueError("partial_collection_review_required")
+            self.save("collect-intent.json", dict(time=time.time()))
+            result = fetch_research_backtest(
+                page, identity, attribution_path=self.path, retain_export=True
+            )
+            self.save(
+                "research.json",
+                dict(export=result["export_path"], attribution=self.path),
+            )
+            with (self.out / "audit.jsonl").open("xb") as stream:
+                stream.write(result["attribution"])
+            with (self.out / "facts.json").open("xb") as stream:
+                stream.write(result["raw"])
+        bundle = read(self.out / "facts.json")
+        params = bundle["params"]
+        if params["name"] != self.name or bundle["status"] != "done":
+            raise ValueError("wrong_result")
+        settings = self.form["settings"]
+        for key, field in (
+            ("start_date", "start_date"),
+            ("end_date", "end_date"),
+            ("initial_cash", "capital"),
+            ("frequency", "frequency"),
+        ):
+            if str(params[key]).split()[0] != settings[field]:
+                raise ValueError("result_settings_mismatch")
+        audit = validate_attribution(
+            (self.out / "audit.jsonl").read_bytes().splitlines(),
+            "done",
+            True,
+            expected_token=self.token,
+            expected_path=self.path,
+            expected_end=params["end_date"],
+            expected_final_balance=bundle["balances"][-1],
+        )
+        self.log(
+            files=read(self.out / "research.json"),
+            audit=audit["status"],
+            counts={
+                key: len(bundle[key])
+                for key in ("orders", "positions", "balances", "results")
+            },
+            rows=audit["rows"],
+            asset=bundle["balances"][-1]["total_value"],
+        )

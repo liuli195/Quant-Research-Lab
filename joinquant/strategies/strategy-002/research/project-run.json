@@ -1,0 +1,57 @@
+{
+  "schema_version": 2,
+  "project_id": "strategy-002",
+  "strategy": {
+    "root": "joinquant/strategies/strategy-002/research",
+    "module": "replay",
+    "symbol": "MODULE"
+  },
+  "snapshot_id": "e88238cca420a8ae66b90adb6cda4dd6c38a07390a13b8ac2f471e534742e33e",
+  "snapshot_requirements": {
+    "source": {
+      "name": "joinquant",
+      "environment": "research"
+    },
+    "asset_type": "etf",
+    "frequency": "1d",
+    "securities": [
+      "159819.XSHE",
+      "510300.XSHG",
+      "511010.XSHG",
+      "512100.XSHG",
+      "512480.XSHG",
+      "513100.XSHG",
+      "513180.XSHG",
+      "515180.XSHG",
+      "516080.XSHG",
+      "516160.XSHG",
+      "518880.XSHG"
+    ],
+    "start_date": "2012-05-28",
+    "end_date": "2026-07-13",
+    "fields": [
+      "date",
+      "security",
+      "open",
+      "high",
+      "low",
+      "close",
+      "pre_close",
+      "volume",
+      "money",
+      "factor",
+      "paused",
+      "high_limit",
+      "low_limit"
+    ],
+    "price_semantics": {
+      "fq": null,
+      "skip_paused": false
+    }
+  },
+  "scenario_config": "joinquant/strategies/strategy-002/research/replay.json",
+  "declared_inputs": [
+    "joinquant/strategies/strategy-002/backtests/12/code.py",
+    "joinquant/strategies/strategy-002/backtests/12/data/attribution_log-6408df680235e1234ea76e58.parquet"
+  ]
+}

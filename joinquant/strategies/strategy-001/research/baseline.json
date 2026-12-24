@@ -1,0 +1,106 @@
+{
+  "project_id": "strategy-001",
+  "scenario_id": "baseline",
+  "logic_sha256": "79b2bdb2c82de35a722741b34292df7ed012f8348a19f1b0acfb209020322857",
+  "start_date": "2021-01-01",
+  "end_date": "2026-04-30",
+  "initial_cash": 100000,
+  "frequency": "day",
+  "commission": 0.0001,
+  "quote_unit": {
+    "event": "FUND_DIVIDEND:79074",
+    "security": "513100.XSHG",
+    "ratio": 5,
+    "boundary": "2022-01-14"
+  },
+  "parameters": {
+    "AmountMAWindow": 20,
+    "CrowdEnd": 0.95,
+    "CrowdEnd_by_etf": null,
+    "CrowdRetMid": 60,
+    "CrowdRetMid_by_etf": null,
+    "CrowdRetShort": 20,
+    "CrowdRetShort_by_etf": null,
+    "CrowdStart": 0.6,
+    "CrowdStart_by_etf": [
+      0.6,
+      0.6,
+      0.8
+    ],
+    "CrowdVolWindow": 20,
+    "CrowdWindow": 500,
+    "DeviationMAWindow": 20,
+    "DynamicVolReliefCovWindow": 40,
+    "DynamicVolReliefFraction": 1.0,
+    "DynamicVolReliefMaxRatio": 1.5,
+    "DynamicVolReliefMomentumWindow": 20,
+    "ExecutionTimingMode": "weekend-close-signal-next-open",
+    "GoldVolReliefFraction": 0.5,
+    "GoldVolReliefMaxRatio": 2.0,
+    "MA_long": 120,
+    "MA_long_by_etf": [
+      20,
+      40,
+      100
+    ],
+    "MaxPortfolioVolScale": 1.0,
+    "MaxTotalWeight": 1.0,
+    "MaxWeight": 0.6,
+    "MinCrowdPenalty": 0.3,
+    "MinCrowdPenalty_by_etf": null,
+    "MinWeight": 0.05,
+    "MomLong": 120,
+    "MomMid": 60,
+    "MomShort": 20,
+    "MomentumExtremeScoreStart": null,
+    "MomentumExtremeTiltCap": 1.0,
+    "MomentumTiltMax": 1.3,
+    "MomentumTiltMin": 0.7,
+    "MomentumTiltStrength": 0.5,
+    "PortfolioVolReliefMode": "dyn_marginal",
+    "PortfolioVolWindow": 40,
+    "RSRSMaxMultiplier": 1.3,
+    "RSRSMinMultiplier": 0.0,
+    "RSRSTiltMax": 1.3,
+    "RSRSTiltMin": 0.7,
+    "RSRS_M": 600,
+    "RSRS_N": 18,
+    "RSRS_NegativeFullCut": 1.8,
+    "RebalanceThreshold": 0.03,
+    "TargetVol": 0.08,
+    "TopK": 3,
+    "VolWindow": 60,
+    "annual_factor": 252,
+    "benchmark": "000300.XSHG",
+    "etf_names": [
+      "人工智能ETF易方达(159819.XSHE)",
+      "纳指ETF(513100.XSHG)",
+      "黄金ETF(518880.XSHG)"
+    ],
+    "etf_pool": [
+      "159819.XSHE",
+      "513100.XSHG",
+      "518880.XSHG"
+    ],
+    "fq_mode": null,
+    "history_buffer": 100,
+    "use_real_price": false,
+    "w120": 0.5,
+    "w20": 0.2,
+    "w60": 0.3
+  },
+  "universe": [
+    {
+      "security": "159819.XSHE",
+      "asset_group": "china_sync_equity"
+    },
+    {
+      "security": "513100.XSHG",
+      "asset_group": "cross_border_tech_equity"
+    },
+    {
+      "security": "518880.XSHG",
+      "asset_group": "gold"
+    }
+  ]
+}

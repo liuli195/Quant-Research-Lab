@@ -1,0 +1,153 @@
+"""Validate an explicitly declared migration, never infer ownership from filenames alone."""
+
+import ast
+import hashlib
+import json
+import re
+from pathlib import Path, PurePosixPath
+
+# Direct edits may leave only the original backtest in the history list.
+# Accept only the two exact reviewed sources, still bound to the live page and log.
+DIRECT_EDITS = {
+    "40b81dff6c0c6c148c18b8f4a6d4c58146a3d8fc95dc1a76900c57bf2e81dfd0": "2026-12-24",
+    "dd5af9fd301d3792e3a2eefb3f6d225e4082f2afa53bb0a5934a33ef67a91dd0": "2026-12-24",
+}
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def declaration(code):
+    if "JQ_LOG_RELEASE" not in code:
+        return None
+    tree = ast.parse(code)
+    meta = {}
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant):
+            for target in node.targets:
+                if isinstance(target, ast.Name) and target.id.startswith("JQ_"):
+                    if target.id in meta:
+                        raise ValueError("ambiguous audit declaration")
+                    meta[target.id] = node.value.value
+    if not any(
+        isinstance(node, ast.Import)
+        and any(
+            a.asname == "jq_logger" and a.name in ("JQAuditLog", "JQAuditProbe_93a5f6b")
+            for a in node.names
+        )
+        for node in ast.walk(tree)
+    ):
+        raise ValueError("missing shared audit import")
+    if not re.fullmatch(
+        "[0-9a-f]{64}", str(meta.get("JQ_LIBRARY_SHA", ""))
+    ) or not meta.get("JQ_LOG_RELEASE"):
+        raise ValueError("invalid shared library declaration")
+    return meta
+
+
+def bind(writer, history, current, start, owner):
+    meta = declaration(current)
+    if not meta:
+        if any(declaration(str(v.get("code", ""))) for v in history):
+            raise ValueError("shared writer removed without a verified transition")
+        return writer
+    if (
+        not owner
+        or meta.get("JQ_LIVE_OWNER") != owner
+        or start[:10] != meta.get("JQ_ORIGINAL_START")
+        or "import JQAuditLog as jq_logger" not in current
+    ):
+        raise ValueError("unbound live audit upgrade")
+    versions = [v for v in history if declaration(str(v.get("code", ""))) == meta]
+    if versions:
+        changed = min(str(v["add_time"]) for v in versions)[:10]
+    else:
+        normalized = current.replace("\r\n", "\n").rstrip("\n")
+        changed = DIRECT_EDITS.get(sha(normalized.encode()))
+    if not changed:
+        raise ValueError("audit upgrade missing from simulation history")
+    path = meta.get("JQ_LIVE_LOG", "")
+    token = PurePosixPath(path).stem
+    if (
+        not re.fullmatch(r"jq_upgrade_93a5f6b/[\w-]+\.jsonl", path)
+        or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", changed)
+        or changed < start[:10]
+        or path == meta.get("JQ_AUTO_AUDIT_PATH")
+        or meta.get("JQ_OLD_LOG") != writer["path"]
+    ):
+        raise ValueError("invalid audit transition")
+    if writer["writer_present"]:
+        if not meta.get("JQ_FIXED_ROWS") or writer["evidence"]["token"] != token:
+            raise ValueError("migration lost original identity")
+    elif meta.get("JQ_FIXED_ROWS") != 0 or token != "dynamic_20260519_93a5f6b":
+        raise ValueError("invalid first activation")
+    return {
+        "writer_present": True,
+        "path": path,
+        "evidence": dict(writer["evidence"], token=token),
+        "shared": meta,
+        "changed": changed,
+        "owner": owner,
+    }
+
+
+def check_rows(raw, writer, start):
+    meta = writer.get("shared")
+    if not meta:
+        return start
+    lines = raw.splitlines(keepends=True)
+    live = "changed" in writer
+    n = meta["JQ_FIXED_ROWS"] if live else 0
+    if type(n) is not int or n < 0 or not lines or len(lines) <= n:
+        raise ValueError("missing shared log records")
+    if n:
+        prefix = b"".join(lines[:n])
+        if len(prefix) != meta["JQ_FIXED_BYTES"] or sha(prefix) != meta["JQ_FIXED_SHA"]:
+            raise ValueError("migrated prefix changed")
+    for i, line in enumerate(lines[n:]):
+        row = json.loads(line)
+        if (
+            not isinstance(row, dict)
+            or row.get("library_sha256") != meta["JQ_LIBRARY_SHA"]
+            or row.get("log_release") != meta["JQ_LOG_RELEASE"]
+        ):
+            raise ValueError("log release mismatch")
+        if live and i == 0:
+            day = str(row.get("current_dt", ""))[:10]
+            if (
+                not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day)
+                or day < writer["changed"]
+                or day < start[:10]
+            ):
+                raise ValueError("log predates upgrade")
+            if not n:
+                if (
+                    row.get("log_activation") is not True
+                    or row.get("event") != "run_start"
+                ):
+                    raise ValueError("missing first activation")
+                start = day
+    return start
+
+
+def stage_library(root, code, writer):
+    meta = writer.get("shared")
+    if not meta:
+        return []
+    data = (
+        Path(__file__).resolve().parents[5] / "joinquant/libraries/JQAuditLog.py"
+    ).read_bytes()
+    if sha(data) != meta["JQ_LIBRARY_SHA"]:
+        raise ValueError("unavailable declared library revision")
+    rel = "libraries/" + sha(data) + ".py"
+    dest = root / rel
+    dest.parent.mkdir(exist_ok=True)
+    dest.write_bytes(data)
+    code["audit_library"] = {
+        "path": rel,
+        "sha256": sha(data),
+        "version": meta["JQ_LOG_RELEASE"],
+        "owner": writer.get("owner", ""),
+    }
+    return [dest]

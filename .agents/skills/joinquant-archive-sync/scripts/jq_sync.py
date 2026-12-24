@@ -120,6 +120,10 @@ def build_parser() -> argparse.ArgumentParser:
     paid_download.add_argument("--destination", required=True)
     paid_download.add_argument("--profile")
 
+    from joinquant_sync.rehearsal import register
+    register(commands)
+    from joinquant_sync import trial
+    trial.register(commands)
     self_test = commands.add_parser("self-test")
     self_test.add_argument("--repo-root", default=".")
     return parser
@@ -139,12 +143,57 @@ def _run_auth(args: argparse.Namespace) -> int:
     return 0
 
 
+def normal_log_coverage(root, manifest):
+    """The end of free pagination does not certify the full run."""
+    import gzip
+    import re
+
+    if manifest.get("object", {}).get("kind") != "backtest":
+        return {}
+    log = manifest["datasets"].get("normal_log", {})
+    paging = log.get("pagination") or {}
+    pages = paging.get("pages")
+    evidence = {
+        "pages": len(pages) if isinstance(pages, list) else pages,
+        "rows": log.get("rows"),
+        "pagination_end": paging.get("terminal"),
+        "period": "limited" if log.get("status") == "capped_free" else "unknown",
+        "first": None, "last": None, "reason": "no_independent_total",
+    }
+    if evidence["period"] == "limited":
+        evidence["reason"] = "free_limit"
+    elif log.get("status") != "complete":
+        evidence["reason"] = "incomplete_pages"
+    if log.get("status") in ("complete", "capped_free"):
+        params = json.loads((root / manifest["code"]["params"]["path"]).read_text("utf8"))["research_params"]
+        evidence.update(start=params["start_date"][:10], until=params["end_date"][:10])
+        for item in log["files"]:
+            if item.get("format") != "jsonl.gz":
+                continue
+            with gzip.open(root / item["path"], "rt", encoding="utf8") as stream:
+                for line in stream:
+                    if not line.strip():
+                        continue
+                    match = re.match(r"^(\d{4}-\d{2}-\d{2})", str(json.loads(line).get("text")))
+                    if match:
+                        day = match[1]
+                        evidence["first"] = min(evidence["first"] or day,day)
+                        evidence["last"] = max(evidence["last"] or day,day)
+    return {"normal_log_coverage": evidence}
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     try:
         args = parser.parse_args(argv)
     except SystemExit as error:
         return int(error.code) if isinstance(error.code, int) else 2
+    if args.command == "backtest":
+        from joinquant_sync.trial import run
+        return run(args, lambda: _profile_path(None))
+    if args.command == "offline":
+        from joinquant_sync.rehearsal import execute
+        return execute(args)
     if hasattr(args, "profile"):
         roots = [Path(args.repository)] if hasattr(args, "repository") else []
         if getattr(args, "paid_action", None) == "preview":
@@ -178,6 +227,7 @@ def main(argv: list[str] | None = None) -> int:
                     json.dumps(
                         {
                             "status": verification_status,
+                            **normal_log_coverage(object_dir, manifest),
                             "object": str(object_dir.resolve()),
                             "gate": manifest["gate"],
                             "datasets": {
@@ -256,6 +306,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 1
         manifest = result.pop("manifest")
+        result.update(normal_log_coverage(repository / "joinquant" / "strategies" / result["strategy_id"] / "backtests" / str(result["backtest_id"]), manifest))
         result["gate"] = manifest.get("gate")
         result["datasets"] = {
             name: item.get("status")

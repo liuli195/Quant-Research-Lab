@@ -1582,7 +1582,8 @@ def write_result_package(request: ResultPackageRequest) -> ResultPackage:
         )
         (staging / "manifest.json").write_bytes(_json_bytes(manifest))
         if request.atomic_publish:
-            os.replace(staging, target)
+            from scripts.research.market_data.storage import publish_directory
+            publish_directory(staging, target)
         writer_finished = time.perf_counter()
         writer_stages["report_and_manifest"] = writer_finished - report_started
         return ResultPackage(

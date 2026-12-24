@@ -1,0 +1,225 @@
+import json
+import pytest
+
+import jq_sync
+from joinquant_sync import rehearsal
+from joinquant_sync.backtest_source import LocalCheckError, prepare_code
+
+
+def test_reuse_single_assignment_and_isolated_log():
+    code = (rehearsal.SOURCE / "code.py").read_text("utf8")
+    candidate = prepare_code(code, {"TargetVol": 0.10}, "offline-demo")
+    assert "import FeishuRelayTools" in code
+    assert "import FeishuRelayTools" not in candidate
+    assert "FeishuRelayTools = None" in candidate
+    with pytest.raises(LocalCheckError, match="unverified module"):
+        prepare_code(code + "\nimport unknown_dependency", {}, "offline-test")
+    assert "g.TargetVol = 0.1\n" in candidate
+    assert "JQ_AUTO_AUDIT_TOKEN = 'offline-demo'" in candidate
+    for name in ("missing_parameter", "audit_path_missing"):
+        with pytest.raises(LocalCheckError):
+            prepare_code(code, {name: 1}, "offline-test")
+    with pytest.raises(LocalCheckError):
+        prepare_code(
+            code.replace(
+                "def set_parameter(context):",
+                "def set_parameter(context):\n    g.TopK = 1",
+            ),
+            {"TopK": 2},
+            "offline-test",
+        )
+
+
+@pytest.mark.parametrize("bad", ["../x", "X:/work", "bad.name", "", "a" * 41])
+def test_no_external_run_path(bad):
+    with pytest.raises(ValueError):
+        rehearsal.journal(bad)
+
+
+@pytest.fixture
+def run(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(rehearsal, "LOCAL", tmp_path)
+
+    def call(op, *extra, reason=None):
+        code = jq_sync.main(["offline", op, "--run", "single", *extra])
+        result = json.loads(capsys.readouterr().out)
+        assert result["offline"] and not result["network"]["blocked"]
+        assert code == (2 if reason else 0), result
+        if reason:
+            assert result["reason"] == reason
+        return result
+
+    return call
+
+
+@pytest.mark.real
+def test_real_offline_browser_resume(run):
+    expected = run("prepare")
+    run("preflight", "--fault", "quota", reason="free_time_insufficient")
+    run("preflight", "--fault", "no-quota", reason="quota_unconfirmed")
+    run("preflight", "--fault", "layout", reason="editor_layout_changed")
+    run("preflight")
+    assert run("upload")["readback"] == expected["marker"]
+    assert run("upload")["uploads"] == 1
+    assert (
+        run("submit", "--fault", "fee", reason="cost_not_confirmed_free")["submits"]
+        == 0
+    )
+    assert run("submit", "--fault", "timeout", reason="page_timeout")["unresolved"]
+    assert run("submit", reason="already_requested_use_recover")["submits"] == 1
+    assert run("recover")["receipt"]["marker"] == expected["marker"]
+    assert run("download")["gate"] == "pass"
+    assert run("verify")["submits"] == 1
+
+
+@pytest.mark.real
+def test_resume_existing_history(run):
+    run("status", "--receipt", "sample-115")
+    run("download", "--fault", "partial", reason="partial_archive")
+    result = run("download")
+    assert result["uploads"] == result["submits"] == 0
+    assert result["verification"] == "verified"
+    assert run("download")["reused"]
+    checks = run(
+        "coverage",
+        "--expect",
+        "single",
+        "--expect",
+        "single",
+        "--expect",
+        "none",
+        "--observed",
+        "single",
+        "--observed",
+        "other",
+    )
+    assert checks["verified"] == checks["duplicates"] == ["single"]
+    assert checks["missing"] == ["none"] and checks["extra"] == ["other"]
+
+
+def test_running_text_on_current_history_page():
+    from joinquant_sync.browser import parse_history_rows
+
+    (item,) = parse_history_rows(
+        [
+            dict(
+                name="sample",
+                page_ordinal="1",
+                detail_id="sample",
+                status_text="进行中",
+            )
+        ]
+    )
+    assert item["status"] == "running"
+
+
+@pytest.mark.real
+def test_existing_trial_never_reopens_for_submission(tmp_path, monkeypatch):
+    from joinquant_sync import trial
+
+    trial = trial.Trial(tmp_path)
+    trial.name = "new-test"
+    trial.save("before.json", [])
+    trial.save("create-intent.json", {})
+    trial.save("submit-intent.json", {})
+    with pytest.raises(ValueError, match="already_requested"):
+        trial.handle(None, "submit", [dict(counts=["0", "0"])])
+
+
+@pytest.mark.real
+def test_generic_backtest_rehearses_changed_settings_without_login(
+    tmp_path, monkeypatch, capsys
+):
+    monkeypatch.setattr(rehearsal, "LOCAL", tmp_path)
+    monkeypatch.setattr(
+        jq_sync, "_profile_path", lambda *_: pytest.fail("unexpected live session")
+    )
+    config = rehearsal.read(rehearsal.SOURCE.parents[1] / "research/baseline.json")
+    config.update(start_date="2022-01-01", initial_cash=125000)
+    config["parameters"]["TargetVol"] = 0.10
+    scenario = tmp_path / "scenario.json"
+    scenario.write_text(json.dumps(config), "utf8")
+
+    def call(op, *extra):
+        return jq_sync.main(["backtest", op, "--run", "demo", *extra])
+
+    args = [
+        "--archive",
+        str(rehearsal.SOURCE),
+        "--study",
+        "test-study",
+        "--scenario",
+        str(scenario),
+        "--account",
+        "demo-account",
+    ]
+    assert call("prepare", *args) == 2
+    (tmp_path / "research-notes.jsonl").write_text(json.dumps(dict(
+        op="question", study="test-study", strategy="strategy-001")), "utf8")
+    assert call("prepare", *args) == 0
+    plan = rehearsal.read(tmp_path / "backtest-demo" / "plan.json")
+    assert plan["study"] == "test-study" and "g.TargetVol = 0.1" in plan["form"]["code"]
+    assert plan["form"]["settings"]["capital"] == "125000"
+    assert plan["form"]["settings"]["start_date"] == "2022-01-01"
+    assert call("prepare", *args) == 2
+    assert call("preflight", "--account", "demo-account") == 2
+    assert call("create", "--account", "wrong", "--live") == 2
+    capsys.readouterr()
+    assert call("rehearse") == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["status"] == "done" and result["uploads"] == result["submits"] == 1
+    assert result["network"]["blocked"] == 0 and result["marker"] == plan["marker"]
+
+
+@pytest.mark.real
+def test_collect_routes_to_history_only(tmp_path, monkeypatch):
+    from joinquant_sync.trial import Trial
+
+    job = Trial(tmp_path)
+    job.name = "test"
+    job.save("before.json", [])
+    job.save("create-intent.json", {})
+    monkeypatch.setattr(job, "history", lambda page, op: op)
+    assert job.handle(None, "collect", [dict(counts=["0", "1"])]) == "collect"
+
+
+@pytest.mark.real
+def test_verify_reports_page_end_separately_from_full_period(capsys):
+    assert jq_sync.main(["verify","--object",str(rehearsal.SOURCE)])==0
+    result=json.loads(capsys.readouterr().out)
+    assert result["datasets"]["normal_log"]=="complete"
+    coverage=result["normal_log_coverage"]
+    assert coverage["pages"]==11 and coverage["rows"]==1000
+    assert coverage["pagination_end"] and coverage["period"]=="unknown"
+    assert coverage["until"]=="2026-04-30"
+    assert coverage["last"] < coverage["until"]
+
+@pytest.mark.real
+def test_recover_receipt_after_timeout(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+    from joinquant_sync import trial
+
+    job = trial.Trial(tmp_path)
+    job.name = "example"
+    job.token = "bt-" + "1" * 32
+    job.form = dict(code="example source", settings=dict(start_date="2021-01-01", end_date="2021-05-01"))
+    job.save("submit-intent.json", dict(strategy=job.name))
+    job.save("plan.json", dict(study="study", run="sample", source="base", baseline={},
+                               scenario={}, token=job.token))
+    item = dict(name=job.name, page_ordinal="1", status="done", created_at="one",
+                detail_url="https://www.joinquant.com/algorithm/backtest/detail?backtestId=example",
+                aliases=["example"], date_range="2021-01-01 - 2021-05-01")
+    monkeypatch.setattr(trial, "discover_history_targets", lambda *_: [item])
+    monkeypatch.setattr(trial, "read_backtest_source", lambda *_: ("wrong", None))
+    page = Mock()
+    page.locator.return_value.first.inner_text.return_value = "done"
+    calls = []
+    monkeypatch.setattr(job, "collect", lambda _, ref: calls.append(ref))
+    with pytest.raises(ValueError, match="source_mismatch"):
+        job.history(page, "collect")
+    assert not calls and not (tmp_path / "receipt.json").exists()
+    monkeypatch.setattr(trial, "read_backtest_source", lambda *_: ("example source", None))
+    job.history(page, "collect")
+    assert calls == ["example"]
+    assert rehearsal.read(tmp_path / "receipt.json")["recovered"]
+    assert rehearsal.read(tmp_path / "execution.json")["receipt"] == item["detail_url"]
