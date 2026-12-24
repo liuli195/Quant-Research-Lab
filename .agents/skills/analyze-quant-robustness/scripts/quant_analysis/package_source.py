@@ -9,7 +9,8 @@ from typing import Mapping, Sequence
 import pandas as pd
 import pyarrow.parquet as pq
 
-from scripts.research.result_package import ResultContractError, validate_result_package
+from scripts.research.delivery import validate as validate_result_package
+from scripts.research.result_package import ResultContractError
 
 
 class PackageSourceError(ValueError):
@@ -137,9 +138,22 @@ def _attribution_capability(
 def _capabilities(
     root: Path, manifest: Mapping[str, object]
 ) -> Mapping[str, Mapping[str, object]]:
+    extra = {}
+    risk = {"status": "missing_at_source"}
+    if manifest.get("source_sha256"):
+        extra["opening"] = {"verified": manifest["opening_verified"]}
+        extra["cash_flow"] = manifest["cash_flow"]
+        source = _load_json(root / "source/manifest.json", "source archive")
+        for item in source["datasets"].get("risk", {}).get("files", []):
+            if item["path"].endswith("/risk.parquet"):
+                frame = pd.read_parquet(root / "source" / item["path"])
+                keys = ["algorithm_return", "annual_algo_return", "max_drawdown", "algorithm_volatility"]
+                if len(frame) == 1:
+                    risk = {"status": "available", **json.loads(frame.filter(items=keys).to_json(orient="records"))[0]}
     return {
+        **extra,
         "common_facts": {"status": "available"},
-        "official_risk": {"status": "missing_at_source"},
+        "official_risk": risk,
         "attribution": _attribution_capability(root, manifest),
     }
 
@@ -148,7 +162,7 @@ def open_package_source(path: Path) -> PackageSource:
     root = Path(path).resolve()
     try:
         manifest = validate_result_package(root)
-    except ResultContractError as exc:
+    except (ResultContractError, OSError, TypeError, ValueError, KeyError) as exc:
         raise PackageSourceError(str(exc)) from exc
     identity = manifest.get("object")
     content_sha256 = manifest.get("package_sha256")

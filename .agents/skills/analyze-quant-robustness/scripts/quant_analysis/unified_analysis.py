@@ -186,6 +186,22 @@ def evaluate_metrics(
     return ("pass" if not reasons else "fail", reasons)
 
 
+def common_intervals(strategy, benchmark, endpoints=None):
+    common = strategy.index.intersection(benchmark.dropna().index).sort_values()
+    if endpoints is not None:
+        common = common.intersection(endpoints).sort_values()
+    if len(common) < 2:
+        raise ValueError("need two common endpoints")
+
+    def compound(series):
+        values = series.sort_index().loc[common[0]:common[-1]].dropna()
+        endpoints = common.searchsorted(values.index, side="left")
+        grouped = (1 + values).groupby(endpoints).prod() - 1
+        return pd.Series(grouped.iloc[1:].to_numpy(), index=common[1:])
+
+    return compound(strategy), compound(benchmark)
+
+
 def align_three_way_benchmarks(
     strategy: pd.Series,
     benchmarks: Mapping[str, pd.Series],
@@ -222,10 +238,8 @@ def align_three_way_benchmarks(
     }
 
 
-def _load_common_facts(
-    result_dir: Path,
-) -> tuple[pd.Series, pd.DataFrame, pd.DataFrame, pd.DataFrame]:
-    data = result_dir / "data"
+def package_returns(package: PackageSource) -> pd.Series:
+    data = package.root / "data"
     results = pq.read_table(
         data / "results.parquet", columns=["time", "returns"]
     ).to_pandas()
@@ -248,6 +262,20 @@ def _load_common_facts(
         index=times.loc[comparable].dt.normalize(),
         name="return",
     )
+    if package.capabilities.get("opening", {}).get("verified"):
+        opening = results.iloc[0]
+        day = pd.Timestamp(opening.time).normalize()
+        if day not in returns.index:
+            returns.loc[day] = float(opening.returns)
+            returns = returns.sort_index()
+    return returns
+
+
+def _load_common_facts(
+    package: PackageSource,
+) -> tuple[pd.Series, pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    data = package.root / "data"
+    returns = package_returns(package)
     balances = pq.read_table(data / "balances.parquet").to_pandas().sort_values("time")
     positions = pq.read_table(data / "positions.parquet").to_pandas().sort_values(
         ["time", "security"]
@@ -289,7 +317,7 @@ def _package_attribution_events(package: PackageSource) -> pd.DataFrame:
 
 
 def load_package_scenario(package: PackageSource) -> ScenarioInput:
-    returns, balances, positions, orders = _load_common_facts(package.root)
+    returns, balances, positions, orders = _load_common_facts(package)
     attribution_status = str(package.capabilities["attribution"]["status"])
     return ScenarioInput(
         scenario_id=package.scenario_id,
@@ -566,12 +594,16 @@ def _loss_attribution(facts: pd.DataFrame) -> tuple[list[dict[str, object]], lis
     return losses, reconciliation
 
 
-def _risk_metrics(scenario: ScenarioInput, positions: pd.DataFrame) -> dict[str, object]:
-    balances = scenario.balances.copy()
-    balances["invested_ratio"] = (
+def invested_ratio(balances):
+    return (
         (balances["total_value"].astype(float) - balances["cash"].astype(float))
         / balances["total_value"].astype(float)
     )
+
+
+def _risk_metrics(scenario: ScenarioInput, positions: pd.DataFrame) -> dict[str, object]:
+    balances = scenario.balances.copy()
+    balances["invested_ratio"] = invested_ratio(balances)
     risk = scenario.params.get("risk", {})
     if not isinstance(risk, Mapping):
         raise UnifiedAnalysisError("scenario risk config is invalid")
@@ -787,8 +819,12 @@ def _attribution(scenario: ScenarioInput, pnl_facts: pd.DataFrame) -> dict[str, 
                 "reason": scenario.attribution_status,
             },
         }
-    if "details_json" not in scenario.events:
-        return _source_native_attribution(scenario)
+    if "details_json" not in scenario.events or pnl_facts.empty:
+        result = _source_native_attribution(scenario)
+        if "reason_code" in scenario.events and scenario.events.event_type.eq("decision").all():
+            result["event_counts"] = scenario.events.reason_code.value_counts().to_dict()
+            result["event_count_scope"] = "decision reasons"
+        return result
     result = _available_attribution(scenario, pnl_facts)
     result["status"] = "available"
     result["pnl_contribution"] = {"status": "available"}
@@ -1209,6 +1245,7 @@ def _analysis_input_identity(
     data = benchmark_set.manifest["data"]
     assert isinstance(data, Mapping)
     return {
+        "benchmark_alignment": "shared-close-intervals/1",
         "analysis_plan_sha256": expanded["analysis_plan_sha256"],
         "baseline_config_sha256": expanded["baseline_config_sha256"],
         "benchmark_set_id": benchmark_set.benchmark_set_id,
@@ -1359,7 +1396,7 @@ def run_standard_analysis(
     evidence.append(attribution_evidence)
     analyses = expanded["analyses"]
     period_rows, period_evidence = _fixed_and_rolling(baseline, analyses, thresholds)
-    if baseline.attribution_status == "available" and "details_json" in baseline.events:
+    if baseline.attribution_status == "available" and not _valuation_facts(baseline).empty:
         deletion_rows, deletion_evidence = _deletion_sensitivity(
             baseline, security_pnl, universe, thresholds
         )
@@ -1411,9 +1448,29 @@ def run_standard_analysis(
         )
     evidence.append(cross_evidence)
 
-    aligned, alignment = align_three_way_benchmarks(
-        baseline.returns, _benchmark_series(benchmark_data)
-    )
+    series = _benchmark_series(benchmark_data)
+    gaps = {}
+    for pkg in packages:
+        flow = pkg.capabilities.get("cash_flow", {})
+        if flow.get("status") == "unverified":
+            gaps[pkg.scenario_id + "_cash_flow"] = ["unknown"]
+    for key, values in series.items():
+        missing = baseline.returns.index.difference(values.index)
+        gaps[key] = [d.date().isoformat() for d in missing]
+    gaps["balances"] = [d.date().isoformat() for d in
+                        baseline.returns.index.difference(baseline.balances.date)]
+    aligned, alignment = align_three_way_benchmarks(baseline.returns, series)
+    endpoints = aligned.index
+    if len(endpoints) < 2:
+        raise UnifiedAnalysisError("need two shared benchmark endpoints")
+    intervals = pd.DataFrame(index=endpoints[1:])
+    for key in BENCHMARK_IDS:
+        intervals["strategy"], intervals[key] = common_intervals(
+            baseline.returns, series[key], endpoints
+        )
+    aligned = intervals
+    alignment.update(method="shared-close-intervals/1",
+                     anchor=endpoints[0].date().isoformat(), intervals=len(aligned))
     benchmark_statistics = {
         benchmark_id: calculate_benchmark_statistics(
             {date.date().isoformat(): float(value) for date, value in aligned["strategy"].items()},
@@ -1506,10 +1563,11 @@ def run_standard_analysis(
             "fail": len(failures),
             "evidence_insufficient": len(insufficient),
         },
+        "coverage_gaps": gaps,
         "pre_vibe_recommendation": {
             "decision": (
                 "recommend_joinquant_confirmation"
-                if baseline_status == "pass" and not gate_failures and not gate_insufficient
+                if baseline_status == "pass" and not gate_failures and not gate_insufficient and not any(gaps.values())
                 else "revise_before_joinquant"
             ),
             "baseline_status": baseline_status,
