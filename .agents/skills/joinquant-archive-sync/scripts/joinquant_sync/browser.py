@@ -3,6 +3,8 @@ from __future__ import annotations
 import ctypes
 import hashlib
 import hmac
+import io
+import zipfile
 import json
 import os
 import re
@@ -496,6 +498,23 @@ def _performance_profile_evidence(page: Page) -> dict[str, object]:
     }
 
 
+def official_summary_csv(payload: bytes) -> bytes:
+    """Compare the actual table, not the changing ZIP download timestamp."""
+    if payload.startswith(b"PK"):
+        try:
+            with zipfile.ZipFile(io.BytesIO(payload)) as container:
+                if container.namelist() != ["result.csv"]:
+                    raise TargetDiscoveryError("unexpected backtest summary archive")
+                if container.getinfo("result.csv").file_size > 64 * 1024 * 1024:
+                    raise TargetDiscoveryError("oversized backtest summary")
+                payload = container.read("result.csv")
+        except (zipfile.BadZipFile, RuntimeError, OSError) as exc:
+            raise TargetDiscoveryError("invalid backtest summary archive") from exc
+    if not payload:
+        raise TargetDiscoveryError("official summary download is empty")
+    return payload
+
+
 def fetch_backtest_browser_evidence(page: Page, target_url: str) -> dict[str, object]:
     page.goto(target_url, wait_until="networkidle")
     ensure_authenticated(page)
@@ -582,9 +601,7 @@ def fetch_backtest_browser_evidence(page: Page, target_url: str) -> dict[str, ob
         with page.expect_download(timeout=60_000) as download_info:
             page.locator("#export-csv-button").click()
         download_info.value.save_as(destination)
-        official_summary = destination.read_bytes()
-    if not official_summary:
-        raise TargetDiscoveryError("official summary download is empty")
+        official_summary = official_summary_csv(destination.read_bytes())
 
     return {
         "code": code,
