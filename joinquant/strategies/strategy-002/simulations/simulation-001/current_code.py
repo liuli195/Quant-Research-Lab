@@ -1,6 +1,10 @@
 enable_profile()
 STRATEGY_NAME = "ETF动态调仓"
-import FeishuRelayTools
+try:
+    import FeishuRelayTools
+except ImportError as exc:
+    FeishuRelayTools = None
+    log.error("飞书通知模块导入失败，策略继续运行：%s" % exc)
 """
 ============================================================
 策略名称：ETF 动态调仓策略
