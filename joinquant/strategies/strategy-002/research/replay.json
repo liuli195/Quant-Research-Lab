@@ -1,0 +1,28 @@
+{
+  "project_id": "strategy-002",
+  "scenario_id": "replay-12",
+  "frequency": "day",
+  "initial_cash": 500000,
+  "commission": 0.0001,
+  "start_date": "2021-01-04",
+  "end_date": "2021-01-06",
+  "parameters": {
+    "source": "joinquant/strategies/strategy-002/backtests/12/data/attribution_log-6408df680235e1234ea76e58.parquet",
+    "mode": "historical-targets"
+  },
+  "logic_sha256": "9f25381bdf78a8b0a42a71d09fa8f359bfa1e53855c829526607f6e4b254b731",
+  "universe": [
+    {
+      "security": "518880.XSHG",
+      "asset_group": "etf"
+    },
+    {
+      "security": "159819.XSHE",
+      "asset_group": "etf"
+    },
+    {
+      "security": "513100.XSHG",
+      "asset_group": "etf"
+    }
+  ]
+}

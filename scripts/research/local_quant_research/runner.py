@@ -372,7 +372,13 @@ def load_run_config(path: Path, *, repo_root: Path) -> RunConfig:
             "legacy_run_field",
             "legacy command and output fields are forbidden in configuration v2",
         )
-    if set(document) != _V2_CONFIG_FIELDS or document.get("schema_version") != 2:
+    # A new explicit execution id changes the existing run digest, never the scenario.
+    if "execution_id" in document and (
+        not isinstance(document["execution_id"], str)
+        or not _PROJECT_ID_PATTERN.fullmatch(document["execution_id"])
+    ):
+        raise ConfigurationError("invalid_execution_id", "invalid execution id")
+    if set(document) - {"execution_id"} != _V2_CONFIG_FIELDS or document.get("schema_version") != 2:
         raise ConfigurationError(
             "invalid_config",
             "configuration v2 fields are incomplete or unknown",

@@ -150,6 +150,9 @@ def _parser() -> argparse.ArgumentParser:
     promote.add_argument("--strategy-id", required=True)
     promote.add_argument("--run-id", required=True)
     promote.add_argument("--analysis-id", required=True)
+    if (REPO_ROOT / "scripts/research/actions.py").is_file():
+        from scripts.research.actions import register
+        register(subparsers)
     return parser
 
 
@@ -240,6 +243,9 @@ def main(argv: list[str] | None = None) -> int:
     if values[:1] == ["_execute"]:
         return _private_execute(values[1:])
     args = _parser().parse_args(values)
+    if hasattr(args, "handler"):
+        from scripts.research.actions import respond
+        return respond(args)
     if args.action == "promote":
         if __package__ in {None, ""}:
             from scripts.research.local_quant_research.archive import promote_archive

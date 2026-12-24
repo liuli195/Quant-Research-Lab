@@ -3,6 +3,7 @@ from __future__ import annotations
 import ctypes
 import hashlib
 import hmac
+import io
 import json
 import os
 import re
@@ -10,6 +11,8 @@ import secrets
 import sqlite3
 from tempfile import TemporaryDirectory
 import uuid
+import zipfile
+import zlib
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -267,6 +270,7 @@ def parse_history_rows(
         "已取消": "cancelled",
         "取消": "cancelled",
         "运行中": "running",
+        "进行中": "running",
     }
     for row in rows:
         ordinal = _clean_page_text(row.get("page_ordinal"))
@@ -378,6 +382,24 @@ def discover_history_targets(page: Page, strategy_name: str) -> list[dict[str, o
     return targets
 
 
+def read_editor_code(page: Page) -> str:
+    page.wait_for_selector("#ide-container, #code", state="attached", timeout=60_000)
+    code = page.evaluate(
+        """
+        () => {
+          if (window.ace && document.getElementById('ide-container')) {
+            return window.ace.edit('ide-container').getValue();
+          }
+          const hidden = document.getElementById('code');
+          return hidden ? hidden.value : '';
+        }
+        """
+    )
+    if not isinstance(code, str) or not code:
+        raise TargetDiscoveryError("strategy default code is empty")
+    return code
+
+
 def fetch_strategy_default_code(page: Page, strategy_name: str) -> dict[str, object]:
     selected = strategy_name.strip()
     page.goto(
@@ -402,20 +424,7 @@ def fetch_strategy_default_code(page: Page, strategy_name: str) -> dict[str, obj
     edit_url = urljoin("https://www.joinquant.com", str(matches[0]["edit_url"]))
     page.goto(edit_url, wait_until="domcontentloaded")
     ensure_authenticated(page)
-    page.wait_for_selector("#ide-container, #code", state="attached", timeout=60_000)
-    code = page.evaluate(
-        """
-        () => {
-          if (window.ace && document.getElementById('ide-container')) {
-            return window.ace.edit('ide-container').getValue();
-          }
-          const hidden = document.getElementById('code');
-          return hidden ? hidden.value : '';
-        }
-        """
-    )
-    if not isinstance(code, str) or not code:
-        raise TargetDiscoveryError("strategy default code is empty")
+    code = read_editor_code(page)
     return {
         "page_ordinal": str(matches[0]["page_ordinal"]),
         "name": selected,
@@ -496,7 +505,7 @@ def _performance_profile_evidence(page: Page) -> dict[str, object]:
     }
 
 
-def fetch_backtest_browser_evidence(page: Page, target_url: str) -> dict[str, object]:
+def read_backtest_source(page: Page, target_url: str):
     page.goto(target_url, wait_until="networkidle")
     ensure_authenticated(page)
 
@@ -513,6 +522,29 @@ def fetch_backtest_browser_evidence(page: Page, target_url: str) -> dict[str, ob
         raise TargetDiscoveryError("backtest source response is invalid")
     code = str(source_data["source"])
 
+    return code, source_response
+
+
+def official_summary_csv(payload: bytes) -> bytes:
+    # Compare and archive the original table bytes, independent of ZIP timestamps.
+    if payload.startswith(b"PK"):
+        try:
+            with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+                if archive.namelist() != ["result.csv"]:
+                    raise TargetDiscoveryError("expected only result.csv in summary")
+                entry = archive.getinfo("result.csv")
+                if entry.flag_bits & 1 or entry.file_size > 64 * 1024 * 1024:
+                    raise TargetDiscoveryError("encrypted or oversized summary")
+                payload = archive.read(entry)
+        except (zipfile.BadZipFile, EOFError, zlib.error, NotImplementedError) as exc:
+            raise TargetDiscoveryError("invalid official summary archive") from exc
+    if not payload:
+        raise TargetDiscoveryError("official summary download is empty")
+    return payload
+
+
+def fetch_backtest_browser_evidence(page: Page, target_url: str) -> dict[str, object]:
+    code,source_response=read_backtest_source(page,target_url)
     log_id = str(page.locator("#export-log-button").get_attribute("backtestid") or "")
     if not log_id:
         raise TargetDiscoveryError("backtest log alias is missing")
@@ -582,9 +614,7 @@ def fetch_backtest_browser_evidence(page: Page, target_url: str) -> dict[str, ob
         with page.expect_download(timeout=60_000) as download_info:
             page.locator("#export-csv-button").click()
         download_info.value.save_as(destination)
-        official_summary = destination.read_bytes()
-    if not official_summary:
-        raise TargetDiscoveryError("official summary download is empty")
+        official_summary = official_summary_csv(destination.read_bytes())
 
     return {
         "code": code,

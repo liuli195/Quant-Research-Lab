@@ -31,11 +31,16 @@ def _parser() -> argparse.ArgumentParser:
     report = commands.add_parser("report")
     report.add_argument("--repository", type=Path, required=True)
     report.add_argument("--workspace", type=Path, required=True)
+    from quant_analysis.slices import register
+    register(commands)
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
+    if hasattr(args, "handler"):
+        from scripts.research.actions import respond
+        return respond(args)
     if args.command == "run":
         started = time.perf_counter()
         result = unified_analysis.run_standard_analysis(

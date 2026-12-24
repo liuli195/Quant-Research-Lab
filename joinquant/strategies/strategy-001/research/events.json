@@ -1,0 +1,52 @@
+{
+  "signal": "rebalance_signals",
+  "fields": {
+    "rebalance_signals": [
+      "asof_date",
+      "trend_gates",
+      "rp_weights",
+      "momentum_scores",
+      "momentum_tilts",
+      "rsrs_tilts",
+      "tilted_weights",
+      "crowd_penalties",
+      "raw_weights",
+      "portfolio_vol_scale",
+      "portfolio_vol_ratio",
+      "portfolio_vol_asset_scales",
+      "portfolio_vol_relief_asset",
+      "portfolio_vol_relief_mode",
+      "portfolio_vol_relief_reason",
+      "portfolio_vol_relief_weight",
+      "portfolio_vol_base_scale",
+      "final_weights_before_constraints",
+      "final_weights"
+    ],
+    "weekend_close_plan_cached": [
+      "signal_date",
+      "target_weights",
+      "target_values",
+      "plan_cached"
+    ],
+    "weekend_close_execute": [
+      "signal_date",
+      "final_weights",
+      "execution_order_called"
+    ],
+    "rebalance_order": [
+      "etf",
+      "action",
+      "current_weight",
+      "target_weight",
+      "target_value"
+    ],
+    "cash_adjustment": [
+      "amount"
+    ]
+  },
+  "nullable": [
+    "portfolio_vol_ratio",
+    "portfolio_vol_relief_asset",
+    "portfolio_vol_relief_weight"
+  ]
+}

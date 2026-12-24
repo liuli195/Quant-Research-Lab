@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import copy
-import hashlib
 import json
 from pathlib import Path
 from typing import Any
 
 from jsonschema import Draft202012Validator
+
+from scripts.research.parameters import _sha256, expand_rows
 
 
 SCHEMA_PATH = Path(__file__).with_name("schemas") / "analysis-plan.schema.json"
@@ -14,19 +15,6 @@ SCHEMA_PATH = Path(__file__).with_name("schemas") / "analysis-plan.schema.json"
 
 class AnalysisPlanError(ValueError):
     """Raised when an analysis plan cannot be safely and deterministically expanded."""
-
-
-def _canonical_bytes(value: object) -> bytes:
-    return json.dumps(
-        value,
-        ensure_ascii=False,
-        separators=(",", ":"),
-        sort_keys=True,
-    ).encode("utf-8")
-
-
-def _sha256(value: object) -> str:
-    return hashlib.sha256(_canonical_bytes(value)).hexdigest()
 
 
 def _load_json(path: Path, *, label: str) -> dict[str, Any]:
@@ -62,16 +50,6 @@ def _resolve_plan_file(plan_root: Path, value: object, *, label: str) -> Path:
     if not resolved.is_file():
         raise AnalysisPlanError(f"{label} does not exist: {value}")
     return resolved
-
-
-def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
-    merged = copy.deepcopy(base)
-    for key, value in override.items():
-        if isinstance(value, dict) and isinstance(merged.get(key), dict):
-            merged[key] = _deep_merge(merged[key], value)
-        else:
-            merged[key] = copy.deepcopy(value)
-    return merged
 
 
 def _validate_plan(document: dict[str, Any]) -> None:
@@ -129,19 +107,7 @@ def expand_analysis_plan(
     if scenarios[0]["scenario_id"] != "baseline" or scenarios[0]["overrides"]:
         raise AnalysisPlanError("baseline must be first and have empty overrides")
 
-    expanded_scenarios: list[dict[str, Any]] = []
-    for scenario in scenarios:
-        params = _deep_merge(baseline, scenario["overrides"])
-        params["scenario_id"] = scenario["scenario_id"]
-        expanded_scenarios.append(
-            {
-                "scenario_id": scenario["scenario_id"],
-                "dimension": scenario["dimension"],
-                "overrides": copy.deepcopy(scenario["overrides"]),
-                "params": params,
-                "params_sha256": _sha256(params),
-            }
-        )
+    expanded_scenarios = expand_rows(baseline, scenarios)
 
     return {
         "schema_version": "analysis-scenarios/1",

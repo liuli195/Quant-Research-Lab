@@ -253,6 +253,7 @@ def fetch_research_backtest(
     *,
     attribution_path: str = "",
     after_times: dict[str, str] | None = None,
+    retain_export: bool = False,
 ) -> dict[str, object]:
     export_path = f"jq_auto_exports/archive_sync_{uuid.uuid4().hex}.json"
     frame = _research_frame(page)
@@ -268,7 +269,7 @@ def fetch_research_backtest(
         raise ResearchCloudError(
             str(execution.get("error") or "research execution failed")
         )
-    raw_text = _read_research_file(frame, export_path, remove=True)
+    raw_text = _read_research_file(frame, export_path, remove=not retain_export)
     try:
         bundle = json.loads(raw_text)
     except json.JSONDecodeError as error:
@@ -285,4 +286,5 @@ def fetch_research_backtest(
         "raw": raw_text.encode("utf-8"),
         "attribution": attribution,
         "execution": execution,
+        **({"export_path":export_path} if retain_export else {}),
     }
