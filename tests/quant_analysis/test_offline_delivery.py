@@ -112,8 +112,11 @@ def test_actual_split_observations():
 
 
 def test_real_cash_adjustment():
-    folder = PROJECT / "simulations/simulation-001/snapshots/5cc582a778eca2ddc481282b/data"
-    log = pd.read_parquet(next(folder.glob("attribution_log*.parquet")))
+    folder = PROJECT / "simulations/simulation-001"
+    files = read(folder / "manifest.json")["datasets"]["attribution_log"]["files"]
+    paths = [item["path"] for item in files if item["format"] == "parquet"]
+    assert len(paths) == 1, paths
+    log = pd.read_parquet(safe(folder, paths[0]))
     flows = log[log.event == "cash_adjustment"][["current_dt","amount"]].to_dict("records")
     assert flows == [dict(current_dt="2026-07-10T08:00:00", amount=700000)]
     result = compare(flows, [], ["current_dt"], ["amount"])

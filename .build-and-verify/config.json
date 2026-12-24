@@ -627,7 +627,8 @@
           ".agents/skills/joinquant-archive-sync/scripts/joinquant_sync/backtest_source.py",
           "joinquant/strategies/strategy-001/backtests/24/data/positions.parquet",
           "joinquant/strategies/strategy-002/backtests/8/data/positions.parquet",
-          "joinquant/strategies/strategy-001/simulations/simulation-001/snapshots/5cc582a778eca2ddc481282b/data/attribution_log*.parquet"
+          "joinquant/strategies/strategy-001/simulations/simulation-001/manifest.json",
+          "joinquant/strategies/strategy-001/simulations/simulation-001/snapshots/*/data/attribution_log*.parquet"
         ],
         "inputs": [
           ".agents/skills/analyze-quant-robustness/**",
@@ -663,7 +664,8 @@
           ".agents/skills/joinquant-archive-sync/scripts/joinquant_sync/backtest_source.py",
           "joinquant/strategies/strategy-001/backtests/24/data/positions.parquet",
           "joinquant/strategies/strategy-002/backtests/8/data/positions.parquet",
-          "joinquant/strategies/strategy-001/simulations/simulation-001/snapshots/5cc582a778eca2ddc481282b/data/attribution_log*.parquet"
+          "joinquant/strategies/strategy-001/simulations/simulation-001/manifest.json",
+          "joinquant/strategies/strategy-001/simulations/simulation-001/snapshots/*/data/attribution_log*.parquet"
         ],
         "checkParallel": true,
         "timeoutSeconds": 300,
