@@ -7,16 +7,10 @@
     "name": "ETF动态调仓"
   },
   "source": {
-    "url": "https://www.joinquant.com/algorithm/index/edit?algorithmId=b24269faa929f6fb3aa27f66dd34129c&backtest=12",
+    "url": "https://www.joinquant.com/algorithm/index/edit?algorithmId=349764b025c29823074159c8cd3b0c6b&backtest=12",
     "aliases": [
       {
-        "url": "https://www.joinquant.com/algorithm/index/edit?algorithmId=b24269faa929f6fb3aa27f66dd34129c&backtest=12"
-      },
-      {
-        "url": "https://www.joinquant.com/algorithm/index/edit?algorithmId=60319e6f8e5acbd54f3758e742aaec27&backtest=12"
-      },
-      {
-        "url": "https://www.joinquant.com/algorithm/index/edit?algorithmId=70aed2da5326d4e85155f9aad97e3ddf&backtest=12"
+        "url": "https://www.joinquant.com/algorithm/index/edit?algorithmId=349764b025c29823074159c8cd3b0c6b&backtest=12"
       },
       {
         "url": "https://www.joinquant.com/algorithm/index/edit?algorithmId=bd63e66ecd1c430d4bf2fe1d5d588809&backtest=12"
@@ -163,7 +157,7 @@
         "url": "https://www.joinquant.com/algorithm/index/edit?algorithmId=c57fcc9eeb34b39428c46f5c87bfe77f&backtest=12"
       }
     ],
-    "observed_at": "2026-12-24T16:10:48+08:00"
+    "observed_at": "2026-12-25T05:35:26+08:00"
   },
   "fence": {
     "before_sha256": "9f25381bdf78a8b0a42a71d09fa8f359bfa1e53855c829526607f6e4b254b731",

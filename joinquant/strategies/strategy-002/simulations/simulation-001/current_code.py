@@ -39,6 +39,7 @@ def initialize(context):
     set_option('use_real_price', True)
     set_option("avoid_future_data", True)
     set_parameter(context)
+    audit_event('run_start', context)
     set_order_cost(
         OrderCost(
             open_tax=0,
@@ -93,6 +94,8 @@ def set_parameter(context):
     g.benchmark = '000300.XSHG'
     set_benchmark(g.benchmark)
 def daily_check(context):
+    if context.run_params.type == "sim_trade":
+        audit_event("scheduled_check", context, task="daily_check")
     total_value = context.portfolio.total_value
     prices_list = []
     valid_etfs = []
@@ -113,6 +116,7 @@ def daily_check(context):
             prices_list.append(None)
     if len(valid_etfs) < 3:
         log.info("【警告】部分 ETF 无价格数据，跳过本次调仓")
+        audit_event("skip", context, reason="missing_prices")
         return
     valid_indices = [i for i, p in enumerate(prices_list) if p is not None]
     valid_prices = [prices_list[i] for i in valid_indices]
@@ -124,6 +128,7 @@ def daily_check(context):
     close_prices = close_prices.dropna()
     if len(close_prices) < 61:
         log.info("【警告】有效数据不足 61 日，跳过本次调仓")
+        audit_event("skip", context, reason="short_history")
         return
     prices_array = close_prices.values
     log_returns = np.log(prices_array[1:] / prices_array[:-1])
@@ -166,11 +171,15 @@ def daily_check(context):
         current_weights[0], current_weights[1], current_weights[2]
     ))
     deviation = np.sum(np.abs(raw_weights - current_weights))
+    audit_event("rebalance_signals", context, raw_weights=raw_weights,
+                current_weights=current_weights, deviation=deviation,
+                factor_scores=factor_scores, threshold=g.rebalance_threshold)
     has_positions = np.sum(current_weights) > 1e-10
     if has_positions and deviation <= g.rebalance_threshold:
         log.info("偏离度 %.4f <= 阈值 %.2f，跳过本次调仓" % (
             deviation, g.rebalance_threshold
         ))
+        audit_event("skip", context, reason="within_threshold")
         return
     if has_positions:
         log.info("偏离度 %.4f > 阈值 %.2f，触发调仓" % (
@@ -190,6 +199,9 @@ def daily_check(context):
     for i, etf in enumerate(g.etf_pool):
         target_value = total_value * final_weights[i]
         order = order_target_value(etf, target_value)
+        audit_event("rebalance_order", context, etf=etf, target_value=target_value,
+                    target_weight=final_weights[i], order=order,
+                    action="order_failed" if order is None else "order_sent")
         if order is None:
             log.error("【调仓失败】%s(%s): 目标市值 %.0f 下单失败，请检查账户状态" % (
                 g.etf_names[i], etf, target_value
@@ -400,3 +412,94 @@ def apply_weight_constraints(target_weights, current_weights, bounds, max_change
         else:
             theta_low = theta
     return np.clip(w - theta, effective_lower, effective_upper)
+def on_strategy_end(context):
+    audit_event("run_end", context, total_value=context.portfolio.total_value,
+                cash=context.portfolio.cash)
+
+def _audit_jsonable(v):
+    if isinstance(v, dict):
+        return {str(k): _audit_jsonable(x) for k,x in v.items()}
+    if isinstance(v, (list,tuple,np.ndarray)):
+        return [_audit_jsonable(x) for x in v]
+    if isinstance(v, np.generic):
+        return v.item()
+    if v is None or isinstance(v,(str,int,float,bool)):
+        return v
+    return str(v)
+
+JQ_AUTO_AUDIT_PATH = 'jq93002reviewlive.jsonl'
+JQ_LIVE_OWNER = 'd87c956c3465735ea25929147e33f58dce597f83135a96ffd58d4a24112f264f'
+JQ_LIVE_LOG = 'jq_upgrade_93a5f6b/dynamic_20260519_93a5f6b.jsonl'
+JQ_OLD_LOG = ''
+JQ_ORIGINAL_START = '2026-05-19'
+JQ_OLD_SHA = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
+JQ_FIXED_SHA = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
+JQ_FIXED_BYTES = 0
+JQ_FIXED_ROWS = 0
+JQ_LOG_RELEASE = '2.0.0'
+JQ_LIBRARY_SHA = 'eab83c6e652ca5dc47a26afd91fdd4c64078d36663fa5b4ef1e89fbbebdf3dd2'
+
+try:
+    import JQAuditLog as jq_logger
+    if hasattr(log, "info"):
+        log.info("公共日志加载版本 %s" % jq_logger.VERSION)
+except Exception as exc:
+    jq_logger = None
+    log.error("公共日志加载失败，保留交易流程：%s" % exc)
+
+
+def audit_event(event, context=None, **payload):
+    live = context.run_params.type == "sim_trade"
+    try:
+        if jq_logger is None or jq_logger.VERSION != JQ_LOG_RELEASE:
+            raise ValueError("日志工具缺失或版本不符")
+        path = JQ_LIVE_LOG if live else JQ_AUTO_AUDIT_PATH
+        token = path.split("/")[-1][:-6]
+        if live and str(context.run_params.start_date)[:10] != JQ_ORIGINAL_START:
+            raise ValueError("模拟交易开始时间不符")
+        known = getattr(g, "jq_log_count", 0)
+        if live and JQ_OLD_LOG:
+            if g.audit_path != JQ_OLD_LOG or g.audit_token != token:
+                raise ValueError("历史日志归属不符")
+            if not known:
+                import hashlib
+                if hashlib.sha256(read_file(JQ_OLD_LOG)).hexdigest() != JQ_OLD_SHA:
+                    raise ValueError("切换前旧日志已变化")
+                raw = read_file(path)
+                if hashlib.sha256(raw[:JQ_FIXED_BYTES]).hexdigest() != JQ_FIXED_SHA:
+                    raise ValueError("迁移副本不匹配")
+                known = max(JQ_FIXED_ROWS, getattr(g, "audit_seq", 0))
+        fields = dict(payload, current_dt=context.current_dt.isoformat(),
+                      previous_date=str(context.previous_date), log_release=JQ_LOG_RELEASE,
+                      library_sha256=JQ_LIBRARY_SHA)
+        if live and not JQ_OLD_LOG and not known:
+            existing = jq_logger.inspect_log(read_file(path), token)[0]
+            if not existing:
+                existing = jq_logger.append_event(
+                    read_file, write_file, path, token, 0, "run_start",
+                    dict(current_dt=fields["current_dt"], log_release=JQ_LOG_RELEASE,
+                         library_sha256=JQ_LIBRARY_SHA, log_activation=True))
+            known = existing
+        if live and event in ("log_upgrade", "scheduled_check"):
+            fields.update(pending_count=len(getattr(g, "pending_rebalances", []) or []),
+                          cash_adjusted=getattr(g, "CashAdjustment20260710_700000Done", None),
+                          timing=getattr(g, "ExecutionTimingMode", None),
+                          saved_count=known)
+        elif live:
+            fields["execution_start_seq"] = getattr(g, "jq_execution_start", None)
+        g.jq_log_count = jq_logger.append_event(
+            read_file, write_file, path, token, known, event, _audit_jsonable(fields), live)
+        if live and event in ("log_upgrade", "scheduled_check"):
+            g.jq_execution_start = g.jq_log_count
+    except Exception as exc:
+        if not live:
+            raise
+        g.jq_log_failed = True
+        log.error("交易日志异常，需核查记录：%s" % exc)
+
+
+def after_code_changed(context):
+    if context.run_params.type == "sim_trade":
+        audit_event("log_upgrade", context)
+
+
