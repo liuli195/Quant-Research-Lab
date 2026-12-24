@@ -2,8 +2,9 @@ enable_profile()
 STRATEGY_NAME = "ETF多因子轮动"
 try:
     import FeishuRelayTools
-except ImportError:
+except ImportError as exc:
     FeishuRelayTools = None
+    log.error("飞书通知模块导入失败，策略继续运行：%s" % exc)
 """
 ============================================================
 策略名称：ETF 多因子轮动策略（相对倾斜版）
@@ -40,8 +41,8 @@ FIELD_MAP = {
     "low": "low",
     "amount": "money",
 }
-JQ_AUTO_AUDIT_TOKEN = 'etf_factor_rotation-s05-official-current-baseline-20260709173450-b83d054a'
-JQ_AUTO_AUDIT_DIR = "jq_auto_audit"
+JQ_AUTO_AUDIT_TOKEN = "jq93001reviewlive"
+JQ_AUTO_AUDIT_DIR = "."
 PARAM_DEFAULTS = {
     "etf_pool": (
         "159819.XSHE",
@@ -202,20 +203,6 @@ def _context_time_fields(context):
         if value is not None:
             result[name] = _audit_jsonable(value)
     return result
-def audit_event(event, context=None, **payload):
-    path = getattr(g, "audit_path", "")
-    if not path:
-        return
-    seq = getattr(g, "audit_seq", 0) + 1
-    g.audit_seq = seq
-    row = {
-        "seq": seq,
-        "event": event,
-        "audit_token": getattr(g, "audit_token", ""),
-    }
-    row.update(_context_time_fields(context))
-    row.update({key: _audit_jsonable(value) for key, value in payload.items()})
-    write_file(path, json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n", append=True)
 def _copy_runtime_default(value):
     if isinstance(value, tuple):
         return list(value)
@@ -479,7 +466,6 @@ def _register_execution_schedule():
 def initialize(context):
     set_parameter(context)
     validate_params(snapshot_params())
-    write_file(g.audit_path, "", append=False)
     audit_event("run_start", context, params=snapshot_params())
     set_option('use_real_price', g.use_real_price)
     set_option("avoid_future_data", True)
@@ -495,36 +481,6 @@ def initialize(context):
     )
     set_slippage(FixedSlippage(0.0), type='fund')
     _register_execution_schedule()
-def after_code_changed(context):
-    if not getattr(g, "CashAdjustment20260710_700000Done", False):
-        try:
-            cash_before = context.portfolio.inout_cash
-            inout_cash(700000, pindex=0)
-            g.CashAdjustment20260710_700000Done = True
-            log.info(
-                "cash adjustment completed: amount=700000.00, before=%.2f, after=%.2f",
-                cash_before,
-                context.portfolio.inout_cash,
-            )
-            audit_event(
-                "cash_adjustment",
-                context,
-                amount=700000,
-                cash_before=cash_before,
-                cash_after=context.portfolio.inout_cash,
-            )
-        except Exception as exc:
-            log.error("cash adjustment handler failed: %s", str(exc))
-    g.ExecutionTimingMode = DEFAULT_EXECUTION_TIMING_MODE
-    params = snapshot_params()
-    validate_params(params)
-    unschedule_all()
-    _register_execution_schedule()
-    audit_event(
-        "schedule_reset_after_code_changed",
-        context,
-        execution_timing_mode=params["ExecutionTimingMode"],
-    )
 def on_strategy_end(context):
     portfolio = getattr(context, "portfolio", None)
     audit_event(
@@ -598,7 +554,7 @@ def set_parameter(context):
     g.history_buffer = PARAM_DEFAULTS["history_buffer"]
     g.benchmark = PARAM_DEFAULTS["benchmark"]
     g.audit_token = JQ_AUTO_AUDIT_TOKEN
-    g.audit_path = "%s/%s.jsonl" % (JQ_AUTO_AUDIT_DIR, g.audit_token)
+    g.audit_path = JQ_AUTO_AUDIT_TOKEN + ".jsonl"
     g.audit_seq = 0
     if not hasattr(g, "pending_rebalances"):
         g.pending_rebalances = []
@@ -857,6 +813,8 @@ def execute_live_like_rebalance(context):
     weekly_check(context)
     queue.pop(0)
 def prepare_weekend_close_rebalance(context):
+    if context.run_params.type == "sim_trade":
+        audit_event("scheduled_check", context, task="prepare_weekend_close_rebalance")
     signal_date = _context_trade_date(context)
     params = snapshot_params()
     if signal_date is None:
@@ -886,6 +844,8 @@ def prepare_weekend_close_rebalance(context):
         final_weights=plan["final_weights"],
     )
 def execute_weekend_close_rebalance(context):
+    if context.run_params.type == "sim_trade":
+        audit_event("scheduled_check", context, task="execute_weekend_close_rebalance")
     queue = getattr(g, "pending_rebalances", [])
     if not queue:
         return
@@ -1473,3 +1433,79 @@ def execute_rebalance(context, pool, final_weights, params):
                 target_value=target_value,
                 order=order_obj,
             )
+JQ_AUTO_AUDIT_PATH = 'jq93001reviewlive.jsonl'
+JQ_LIVE_OWNER = '448a5c75a74266b2ab232498dd653327f2524646ebecbe594a52a8b6dd6a22b4'
+JQ_LIVE_LOG = 'jq_upgrade_93a5f6b/etf_factor_rotation-default-full-run-20260518161334-12b80cbe.jsonl'
+JQ_OLD_LOG = 'jq_auto_audit/etf_factor_rotation-default-full-run-20260518161334-12b80cbe.jsonl'
+JQ_ORIGINAL_START = '2026-05-19'
+JQ_OLD_SHA = '5a348e03f7f2bcaf93ad233466ed2726b3e599d7998d03cddc88d3e357c78b2b'
+JQ_FIXED_SHA = 'f1e458f8f3c62d3b6b8f9a6936961878d8301e0a05ec967f764f960e32b21815'
+JQ_FIXED_BYTES = 171694
+JQ_FIXED_ROWS = 176
+JQ_LOG_RELEASE = '2.0.0'
+JQ_LIBRARY_SHA = 'eab83c6e652ca5dc47a26afd91fdd4c64078d36663fa5b4ef1e89fbbebdf3dd2'
+
+try:
+    import JQAuditLog as jq_logger
+    if hasattr(log, "info"):
+        log.info("公共日志加载版本 %s" % jq_logger.VERSION)
+except Exception as exc:
+    jq_logger = None
+    log.error("公共日志加载失败，保留交易流程：%s" % exc)
+
+
+def audit_event(event, context=None, **payload):
+    live = context.run_params.type == "sim_trade"
+    try:
+        if jq_logger is None or jq_logger.VERSION != JQ_LOG_RELEASE:
+            raise ValueError("日志工具缺失或版本不符")
+        path = JQ_LIVE_LOG if live else JQ_AUTO_AUDIT_PATH
+        token = path.split("/")[-1][:-6]
+        if live and str(context.run_params.start_date)[:10] != JQ_ORIGINAL_START:
+            raise ValueError("模拟交易开始时间不符")
+        known = getattr(g, "jq_log_count", 0)
+        if live and JQ_OLD_LOG:
+            if g.audit_path != JQ_OLD_LOG or g.audit_token != token:
+                raise ValueError("历史日志归属不符")
+            if not known:
+                import hashlib
+                if hashlib.sha256(read_file(JQ_OLD_LOG)).hexdigest() != JQ_OLD_SHA:
+                    raise ValueError("切换前旧日志已变化")
+                raw = read_file(path)
+                if hashlib.sha256(raw[:JQ_FIXED_BYTES]).hexdigest() != JQ_FIXED_SHA:
+                    raise ValueError("迁移副本不匹配")
+                known = max(JQ_FIXED_ROWS, getattr(g, "audit_seq", 0))
+        fields = dict(payload, current_dt=context.current_dt.isoformat(),
+                      previous_date=str(context.previous_date), log_release=JQ_LOG_RELEASE,
+                      library_sha256=JQ_LIBRARY_SHA)
+        if live and not JQ_OLD_LOG and not known:
+            existing = jq_logger.inspect_log(read_file(path), token)[0]
+            if not existing:
+                existing = jq_logger.append_event(
+                    read_file, write_file, path, token, 0, "run_start",
+                    dict(current_dt=fields["current_dt"], log_release=JQ_LOG_RELEASE,
+                         library_sha256=JQ_LIBRARY_SHA, log_activation=True))
+            known = existing
+        if live and event in ("log_upgrade", "scheduled_check"):
+            fields.update(pending_count=len(getattr(g, "pending_rebalances", []) or []),
+                          cash_adjusted=getattr(g, "CashAdjustment20260710_700000Done", None),
+                          timing=getattr(g, "ExecutionTimingMode", None),
+                          saved_count=known)
+        elif live:
+            fields["execution_start_seq"] = getattr(g, "jq_execution_start", None)
+        g.jq_log_count = jq_logger.append_event(
+            read_file, write_file, path, token, known, event, _audit_jsonable(fields), live)
+        if live and event in ("log_upgrade", "scheduled_check"):
+            g.jq_execution_start = g.jq_log_count
+    except Exception as exc:
+        if not live:
+            raise
+        g.jq_log_failed = True
+        log.error("交易日志异常，需核查记录：%s" % exc)
+
+
+def after_code_changed(context):
+    if context.run_params.type == "sim_trade":
+        audit_event("log_upgrade", context)
+
+
