@@ -79,6 +79,10 @@ def pytest_configure(config: pytest.Config) -> None:
     temp_root = Path(os.environ.get("TMPDIR") or REPO_ROOT).resolve()
     if not temp_root.is_relative_to(REPO_ROOT) or not temp_root.is_dir():
         temp_root = REPO_ROOT
+    if temp_root == REPO_ROOT and (REPO_ROOT / ".local").is_dir():
+        temp_root = (REPO_ROOT / ".local").resolve()
+        if not temp_root.is_relative_to(REPO_ROOT):
+            raise pytest.UsageError("temporary directory outside repository")
     tempfile.tempdir = str(temp_root)
 
     basetemp = config.getoption("basetemp")
