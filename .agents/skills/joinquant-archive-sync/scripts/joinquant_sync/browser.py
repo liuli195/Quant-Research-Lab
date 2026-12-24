@@ -536,7 +536,7 @@ def official_summary_csv(payload: bytes) -> bytes:
                 if entry.flag_bits & 1 or entry.file_size > 64 * 1024 * 1024:
                     raise TargetDiscoveryError("encrypted or oversized summary")
                 payload = archive.read(entry)
-        except (zipfile.BadZipFile, EOFError, zlib.error, NotImplementedError) as exc:
+        except (zipfile.BadZipFile, EOFError, zlib.error, RuntimeError, OSError) as exc:
             raise TargetDiscoveryError("invalid official summary archive") from exc
     if not payload:
         raise TargetDiscoveryError("official summary download is empty")

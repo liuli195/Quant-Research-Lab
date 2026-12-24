@@ -17,6 +17,7 @@ from tempfile import TemporaryDirectory
 import pyarrow.parquet as pq
 from playwright.sync_api import Page
 
+from . import shared_log
 from .archive import (
     AttributionIncomplete,
     IntegrityError,
@@ -1670,6 +1671,7 @@ def _build_backtest_batch(
             else None
         )
         try:
+            shared_log.check_rows(attribution_raw, attribution, str(params["start_date"]))
             checked = validate_attribution(
                 attribution_raw.splitlines(),
                 status,
@@ -1694,6 +1696,7 @@ def _build_backtest_batch(
         else:
             staged.extend(_stage_attribution(stage, attribution_raw, datasets, checked))
     code = write_code_context(stage, "backtest", str(browser["code"]), params)
+    staged.extend(shared_log.stage_library(stage, code, attribution))
     code_source_path = stage / "raw" / "code-source-response.bin.gz"
     code["source_response"] = _gzip_record(
         bytes(browser["source_raw"]), code_source_path, stage, "binary.gz"
@@ -2246,6 +2249,7 @@ def _build_simulation_batch(
             else str((browser.get("params") or {}).get("start_date") or "")
         )
         attribution_raw = bytes(research["attribution"])
+        attribution_start = shared_log.check_rows(attribution_raw, attribution, attribution_start)
         checked = _validate_simulation_attribution(
             attribution_raw,
             attribution_start,
@@ -2339,6 +2343,7 @@ def _build_simulation_batch(
         "binary.gz",
     )
     staged.extend(_version_simulation_code_context(stage, code))
+    staged.extend(shared_log.stage_library(stage, code, attribution))
     staged.extend([history_path, source_response_path])
     remote_state_sha = _canonical_sha256(
         {
@@ -2614,6 +2619,8 @@ def sync_all_active_simulations(
             )
             attribution = detect_simulation_attribution_writer(
                 browser.get("code_history_versions") or [],
+                current_code=str(browser["code"]),
+                owner=shared_log.sha(str(candidate["page_space_id"]).encode()),
                 start_date=str((browser.get("params") or {}).get("start_date") or ""),
             )
             attribution_path = str(attribution.get("path") or "")
