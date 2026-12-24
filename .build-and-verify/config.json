@@ -121,7 +121,12 @@
           "tests/quant_analysis/test_agent_actions.py",
           "tests/quant_analysis/test_offline_delivery.py",
           "scripts/research/**",
-          "joinquant/strategies/*/research/**"
+          "joinquant/strategies/*/research/**",
+          "joinquant/strategies/strategy-001/backtests/115/**",
+          ".agents/skills/joinquant-archive-sync/scripts/joinquant_sync/backtest_source.py",
+          "joinquant/strategies/strategy-002/backtests/12/code.py",
+          "joinquant/strategies/strategy-002/backtests/12/data/attribution_log*.parquet",
+          "joinquant/strategies/strategy-001/simulations/simulation-001/**"
         ],
         "inputs": [
           ".agents/skills/analyze-quant-robustness/**",
@@ -147,7 +152,12 @@
           "tests/quant_analysis/test_agent_actions.py",
           "tests/quant_analysis/test_offline_delivery.py",
           "scripts/research/**",
-          "joinquant/strategies/*/research/**"
+          "joinquant/strategies/*/research/**",
+          "joinquant/strategies/strategy-001/backtests/115/**",
+          ".agents/skills/joinquant-archive-sync/scripts/joinquant_sync/backtest_source.py",
+          "joinquant/strategies/strategy-002/backtests/12/code.py",
+          "joinquant/strategies/strategy-002/backtests/12/data/attribution_log*.parquet",
+          "joinquant/strategies/strategy-001/simulations/simulation-001/**"
         ],
         "checkParallel": true,
         "timeoutSeconds": 300,
@@ -191,7 +201,8 @@
           "tests/joinquant_sync/test_browser_research.py",
           "tests/joinquant_sync/test_offline_backtest.py",
           "scripts/research/**",
-          "joinquant/strategies/*/research/**"
+          "joinquant/strategies/*/research/**",
+          "joinquant/strategies/strategy-001/backtests/115/**"
         ],
         "inputs": [
           ".agents/skills/joinquant-archive-sync/**",
@@ -204,7 +215,8 @@
           "tests/joinquant_sync/test_browser_research.py",
           "tests/joinquant_sync/test_offline_backtest.py",
           "scripts/research/**",
-          "joinquant/strategies/*/research/**"
+          "joinquant/strategies/*/research/**",
+          "joinquant/strategies/strategy-001/backtests/115/**"
         ],
         "checkParallel": true,
         "pytestXdistWorkers": 2
@@ -398,7 +410,8 @@
           "tests/joinquant_sync/test_sync_pipeline.py",
           "tests/joinquant_sync/test_offline_backtest.py",
           "scripts/research/**",
-          "joinquant/strategies/*/research/**"
+          "joinquant/strategies/*/research/**",
+          "joinquant/strategies/strategy-001/backtests/115/**"
         ],
         "inputs": [
           ".agents/skills/joinquant-archive-sync/**",
@@ -421,7 +434,8 @@
           "tests/joinquant_sync/test_sync_pipeline.py",
           "tests/joinquant_sync/test_offline_backtest.py",
           "scripts/research/**",
-          "joinquant/strategies/*/research/**"
+          "joinquant/strategies/*/research/**",
+          "joinquant/strategies/strategy-001/backtests/115/**"
         ],
         "checkParallel": true,
         "pytestXdistWorkers": 2
@@ -608,7 +622,12 @@
           "tests/quant_analysis/test_agent_actions.py",
           "tests/quant_analysis/test_offline_delivery.py",
           "scripts/research/**",
-          "joinquant/strategies/*/research/**"
+          "joinquant/strategies/*/research/**",
+          "joinquant/strategies/strategy-001/backtests/115/**",
+          ".agents/skills/joinquant-archive-sync/scripts/joinquant_sync/backtest_source.py",
+          "joinquant/strategies/strategy-001/backtests/24/data/positions.parquet",
+          "joinquant/strategies/strategy-002/backtests/8/data/positions.parquet",
+          "joinquant/strategies/strategy-001/simulations/simulation-001/snapshots/5cc582a778eca2ddc481282b/data/attribution_log*.parquet"
         ],
         "inputs": [
           ".agents/skills/analyze-quant-robustness/**",
@@ -639,7 +658,12 @@
           "tests/quant_analysis/test_agent_actions.py",
           "tests/quant_analysis/test_offline_delivery.py",
           "scripts/research/**",
-          "joinquant/strategies/*/research/**"
+          "joinquant/strategies/*/research/**",
+          "joinquant/strategies/strategy-001/backtests/115/**",
+          ".agents/skills/joinquant-archive-sync/scripts/joinquant_sync/backtest_source.py",
+          "joinquant/strategies/strategy-001/backtests/24/data/positions.parquet",
+          "joinquant/strategies/strategy-002/backtests/8/data/positions.parquet",
+          "joinquant/strategies/strategy-001/simulations/simulation-001/snapshots/5cc582a778eca2ddc481282b/data/attribution_log*.parquet"
         ],
         "checkParallel": true,
         "timeoutSeconds": 300,
