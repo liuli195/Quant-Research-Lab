@@ -64,3 +64,11 @@ TBD - created by archiving change create-joinquant-docs-sync-skill. Update Purpo
 #### Scenario: 离线主流程自检
 - **WHEN** 调用者从 `.venv`（虚拟环境）执行 Skill（技能）的 `self-test`（自检）命令
 - **THEN** 系统在临时目录完成预览、首次同步、零变化重复同步和校验，不访问网络或历史归档
+### Requirement: 文档同步包独立使用
+
+系统 MUST（必须）提供包内说明、解析和同步命令及独立依赖声明。
+
+#### Scenario: 研究技能不可用
+
+- **WHEN** 仅复制文档同步包并提供声明环境
+- **THEN** 可以独立解析离线页面并完成自检，无需聚宽登录或研究技能。

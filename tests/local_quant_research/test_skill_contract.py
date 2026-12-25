@@ -7,11 +7,11 @@ from scripts.research.local_quant_research.cli import _parser
 
 PUBLIC_COMMAND = (
     ".\\.venv\\Scripts\\python.exe "
-    "scripts\\research\\local_quant_research\\cli.py run --config <path>"
+    ".agents\\skills\\quant-research\\scripts\\research\\local_quant_research\\cli.py run --config <path>"
 )
 PROMOTE_COMMAND = (
     ".\\.venv\\Scripts\\python.exe "
-    "scripts\\research\\local_quant_research\\cli.py promote `\n"
+    ".agents\\skills\\quant-research\\scripts\\research\\local_quant_research\\cli.py promote `\n"
     "  --strategy-id <strategy_id> `\n"
     "  --run-id <run_id> `\n"
     "  --analysis-id <analysis_id>"
@@ -20,7 +20,7 @@ PROMOTE_COMMAND = (
 
 def _skill_text(repo_root: Path) -> str:
     return (
-        repo_root / ".agents" / "skills" / "run-local-quant-research" / "SKILL.md"
+        repo_root / ".agents" / "skills" / "quant-research" / "references/local.md"
     ).read_text(encoding="utf-8")
 
 
@@ -30,7 +30,7 @@ def test_local_research_skill_is_thin_and_strategy_agnostic(
     text = _skill_text(repo_root)
 
     assert text.startswith(
-        "---\nname: run-local-quant-research\ndescription: Use when "
+        "---\nname: quant-research\ndescription: Use when "
     )
     assert text.count(PUBLIC_COMMAND) == 1
     assert text.count(PROMOTE_COMMAND) == 1
@@ -98,13 +98,13 @@ def test_local_research_skill_ui_metadata_matches_public_entry(
         repo_root
         / ".agents"
         / "skills"
-        / "run-local-quant-research"
+        / "quant-research"
         / "agents"
         / "openai.yaml"
     ).read_text(encoding="utf-8")
 
-    assert 'display_name: "本地量化研究流程"' in metadata
-    assert "$run-local-quant-research" in metadata
+    assert 'display_name: "量化研究"' in metadata
+    assert "$quant-research" in metadata
 
 
 def test_private_execute_protocol_is_absent_from_public_cli_help() -> None:

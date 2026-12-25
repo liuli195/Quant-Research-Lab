@@ -585,7 +585,7 @@ def test_standard_analysis_keeps_independent_results_and_evidence_gaps(
         7
     )
     assert result["analysis_configuration"]["scenario_params"]
-    assert result["script"]["version"] == "analyze-quant-robustness/2"
+    assert result["script"]["version"] == "quant-research/3"
     assert result["script"]["entry"].endswith("analyze_quant_robustness.py")
     assert root / ".local/standard-strategy-analysis" / result["analysis_id"] / "deterministic-analysis.json" in memory_analysis_inputs.artifacts
 

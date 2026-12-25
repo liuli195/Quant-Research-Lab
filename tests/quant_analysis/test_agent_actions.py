@@ -14,6 +14,16 @@ BASE = STRATEGY / "research/baseline.json"
 SOURCE = STRATEGY / "backtests/115"
 
 
+def test_public_plan_preview(repo_root, capsys):
+    from analyze_quant_robustness import main as analyze
+
+    plan = repo_root / "joinquant/strategies/strategy-003/research/analysis-plan.json"
+    assert analyze(["expand", "--repository", str(repo_root), "--analysis-plan", str(plan)]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert len(result["scenarios"]) == 10
+    assert result["scenarios"][0]["scenario_id"] == "baseline"
+
+
 def test_numeric_expansion():
     cfg = read(BASE)
     axes = ["parameters.TargetVol=0.08:0.10:0.02", "parameters.TopK=[2,3]"]
@@ -63,6 +73,12 @@ def test_real_order_sequence():
     reverse.iloc[[177, 178]] = orders.iloc[[178, 177]].to_numpy()
     pairs = compare(records(orders), records(reverse), *dimension("orders"))
     assert [p["errors"] for p in pairs if p["errors"]] == [["ordinal"], ["ordinal"]]
+    from scripts.research.parity import order_differences
+    reverse.loc[reverse.index[177], "commission"] += 1
+    changed = compare(records(orders), records(reverse), *dimension("orders"))
+    differences = order_differences([pair for pair in changed if pair["errors"]])
+    assert len(differences["order_only"]) == 1
+    assert differences["other_differences"] == 1
 
 
 @pytest.mark.real
@@ -171,8 +187,8 @@ def test_isolated_delivery(tmp_path,monkeypatch,capsys):
     from scripts.research.delivery import save
     from analyze_quant_robustness import main as analyze
     import pandas as pd
-    monkeypatch.syspath_prepend(str(STRATEGY.parents[2]/".agents/skills/joinquant-archive-sync/scripts"))
-    from joinquant_sync.backtest_source import prepare_code
+    monkeypatch.syspath_prepend(str(STRATEGY.parents[2]/".agents/skills/quant-research/scripts"))
+    from scripts.research.backtest_source import prepare_code
     monkeypatch.setattr(actions,"ROOT",tmp_path)
     (tmp_path/".local").mkdir()
     root=tmp_path/"offline-copy/backtests/1"
@@ -223,7 +239,8 @@ def test_isolated_delivery(tmp_path,monkeypatch,capsys):
 
 
 @pytest.mark.real
-def test_market_update_and_missing_session(tmp_path,capsys):
+def test_market_update_and_missing_session(tmp_path,capsys,monkeypatch):
+    monkeypatch.setenv("QUANT_PROJECT_ROOT", str(tmp_path))
     import csv
     from scripts.research.market_data.cli import main as market
     from scripts.research.market_data.contracts import SnapshotSelection, MARKET_DATA_FIELDS
@@ -251,12 +268,34 @@ def test_market_update_and_missing_session(tmp_path,capsys):
     sel["end_date"]=end
     new=create_snapshot(root=root,batch_ids=[first,second],selection=SnapshotSelection(**sel))
     scene=tmp_path/"scene.json"
-    save(scene,dict(start_date=start,end_date=end,universe=[dict(security="000001.XSHG")]))
+    save(scene,dict(scenario_id="demo", start_date=start,end_date=end,universe=[dict(security="000001.XSHG")]))
     cfg=tmp_path/"run.json"
-    save(cfg,dict(snapshot_id=new.snapshot_id,snapshot_requirements=sel,scenario_config=str(scene)))
+    save(cfg,dict(schema_version=2, project_id="demo", declared_inputs=[],
+                  strategy=dict(root="data", module="sample", symbol="MODULE"),
+                  snapshot_id=new.snapshot_id, snapshot_requirements=sel, scenario_config=scene.name))
     call=["coverage","--root",str(root),"--config",str(cfg)]
     assert market(call)==0
     assert json.loads(capsys.readouterr().out)["days"]==2
+    assert market(["catalog", "--root", str(root), "--security", "000001.XSHG"]) == 0
+    assert len(json.loads(capsys.readouterr().out)["snapshots"]) == 2
+    assert market(["catalog", "--root", str(root), "--security", "unknown"]) == 0
+    assert not json.loads(capsys.readouterr().out)["snapshots"]
+    original = read(cfg)
+    saved = dict(original, snapshot_id=old.snapshot_id, snapshot_requirements=dict(sel, end_date=start))
+    cfg.write_text(json.dumps(saved), "utf8")
+    out = tmp_path / "bound.json"
+    bind = ["bind", *call[1:], "--out", str(out), "--snapshot"]
+    cfg.write_text(json.dumps(dict(saved, strategy={})), "utf8")
+    assert market(bind + [new.snapshot_id]) == 2
+    cfg.write_text(json.dumps(saved), "utf8")
+    assert market(bind + [old.snapshot_id]) == 2
+    assert not out.exists()
+    assert market(bind + [new.snapshot_id]) == 0
+    assert read(out) == original and read(cfg) == saved
+    assert market(bind + [new.snapshot_id]) == 2
+    assert read(out) == original and read(cfg) == saved
+    capsys.readouterr()
+    cfg.write_text(json.dumps(original), "utf8")
     scene.write_text(json.dumps(dict(read(scene),universe=[dict(security="missing")])),"utf8")
     assert market(call)==2
     assert len(json.loads(capsys.readouterr().out)["missing"])==2
@@ -288,6 +327,45 @@ def test_portable_study(tmp_path, monkeypatch, capsys):
     export = ["study", "archive", "--id", "a", "--include", "b", "--include", "pending", "--archive", out]
     assert call(*export)["packages"] == 1
     assert call(*export)["reused"]
+    from hashlib import sha256
+    source = tmp_path / "report.md"
+    source.write_bytes(b"offline")
+    bundle = tmp_path / "bundle.json"
+    files = [dict(role=r, path=source.name, sha256=sha256(b"offline").hexdigest())
+             for r in ("plan", "report", "conclusion", "summary")]
+    data = dict(study="a", analysis_id="first", complete=True, run_ids=[], files=files)
+    full = tmp_path / "full"
+    command = [*export[:-1], full, "--bundle", bundle]
+    alternate = tmp_path / "alt"
+    alternate.mkdir()
+    (alternate / source.name).write_bytes(b"different")
+    clash = dict(files[0], path="alt/report.md", sha256=sha256(b"different").hexdigest())
+    valid = dict(data, run_ids=[link["run_id"]])
+    for invalid in (data, dict(valid, files=files[:-1]), dict(valid, files=files+[clash])):
+        bundle.write_text(json.dumps(invalid), "utf8")
+        call(*command, status=2)
+        assert not full.exists()
+    outside = tmp_path / "outside.md"
+    outside.write_bytes(b"different")
+    nested = alternate / bundle.name
+    nested.write_text(json.dumps(dict(valid, complete=False, files=[dict(clash, path="../outside.md")])), "utf8")
+    assert "unsafe" in call(*command[:-1], nested, status=2)["reason"]
+    assert not full.exists()
+    private = tmp_path / "private.json"
+    private.write_text(json.dumps({"password": "fake"}), "utf8")
+    extra = dict(clash, path=private.name, sha256=sha256(private.read_bytes()).hexdigest())
+    bundle.write_text(json.dumps(dict(valid, files=files+[extra])), "utf8")
+    call(*command, status=2)
+    assert not full.exists()
+    bundle.write_text(json.dumps(valid), "utf8")
+    assert call(*command)["attachments"] == 1
+    assert call(*command)["reused"]
+    revision = ["study", "note", "--id", "a", "--text", "new", "--scope", "run",
+                "--evidence", "orders", "--author", "agent", "--archive", full]
+    call(*revision, "--revises", call(*revision)["record"]["record"])
+    only, = (full / "attachments").iterdir()
+    only.write_bytes(b"broken")
+    call("study", "show", "--id", "a", "--archive", full, status=2)
     moved = tmp_path / "moved"
     out.rename(moved)
     pkg.rename(tmp_path / "unavailable")
@@ -355,3 +433,37 @@ def test_dynamic_replay_uses_archived_targets():
         replay.MODULE.prepare(SimpleNamespace(rows=rows[1:]), scene)
     with pytest.raises(ValueError, match="unexpected replay input"):
         replay.MODULE.prepare(SimpleNamespace(rows=rows), dict(scene, parameters={"source": "../wrong"}))
+
+
+@pytest.mark.real
+def test_saved_targets_are_not_remote_inventory(tmp_path, monkeypatch, capsys):
+    import io
+    import shutil
+    import zipfile
+    from joinquant_sync.rehearsal import bundle
+
+    project = tmp_path / "joinquant/strategies" / STRATEGY.name
+    page = project / "backtests/115"
+    page.mkdir(parents=True)
+    shutil.copy2(STRATEGY / "manifest.json", project)
+    with zipfile.ZipFile(io.BytesIO(bundle(True))) as sample:
+        sample.extractall(page)
+    monkeypatch.setattr(actions, "ROOT", tmp_path)
+    targets = tmp_path / "targets.json"
+
+    def call(*numbers, expected=0):
+        targets.write_text(json.dumps(dict(status="complete",
+            strategy=read(project / "manifest.json")["object"]["name"],
+            targets=[dict(page_ordinal=n) for n in numbers])))
+        assert main(["coverage", "--strategy", STRATEGY.name, "--targets", str(targets)]) == expected
+        return json.loads(capsys.readouterr().out)
+
+    report = call("115", "116", "117", "117")
+    assert report["scope"] == "provided_targets_only"
+    assert report["totals"]["partial"] == report["totals"]["missing"] == report["totals"]["conflict"] == 1
+    assert call("116")["pages"]["115"]["state"] == "extra"
+    (page / "code.py").unlink()
+    assert call("115")["totals"]["damaged"] == 1
+    call("all", expected=2)
+    call("latest", expected=2)
+    call(expected=2)

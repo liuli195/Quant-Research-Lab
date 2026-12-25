@@ -1,0 +1,2 @@
+beautifulsoup4
+playwright>=1.40,<2

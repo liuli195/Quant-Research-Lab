@@ -28,7 +28,7 @@ def make_repo(tmp_path):
     shutil.copy2(SCRIPT, repo / "scripts" / SCRIPT.name)
     (repo / "requirements.txt").write_text("", encoding="utf-8")
     (repo / "requirements-dev.txt").write_text("", encoding="utf-8")
-    nested = repo / ".agents/skills/joinquant-archive-sync/requirements.txt"
+    nested = repo / ".agents/skills/quant-research/requirements.txt"
     nested.parent.mkdir(parents=True, exist_ok=True)
     nested.write_text("", encoding="utf-8")
     run("git", "init", cwd=repo)

@@ -7,7 +7,7 @@ TBD - created by archiving change build-turtle-etf-local-research-workflow. Upda
 ## Requirements
 
 ### Requirement: Skill 编排与共用脚本分层
-系统 SHALL（必须）由 `run-local-quant-research` Skill（技能）只负责用户意图、流程顺序、输入输出、停止状态和安全边界；配置契约、运行身份、共享行情中心、项目安全调用和证据收口 SHALL（必须）由 `scripts/research/` 下与具体策略解耦的共用脚本实现。
+系统 SHALL（必须）由 `quant-research`（量化研究技能）的本地研究说明负责用户意图、流程顺序、输入输出、停止状态和安全边界；配置契约、运行身份、共享行情中心、项目安全调用和证据收口 SHALL（必须）通过研究技能包内的通用命令提供，不依赖仓库外置研究脚本。
 
 #### Scenario: 有效配置调用策略模块
 - **WHEN** 调用者提供通过契约校验的 `snapshot_id`（快照标识）、单场景配置、仓库内 `strategy.root/module/symbol` 和声明输入
@@ -157,7 +157,7 @@ TBD - created by archiving change build-turtle-etf-local-research-workflow. Upda
 - **WHEN** 项目从旧逐日实现迁移到 vectorbt 后端
 - **THEN** 共享 writer 输出与聚宽现有归档同名同义的 `results`、`balances`、`positions`、`orders` 四类共同执行事实和独立 `local-research-package/2` 清单；既有聚宽归档无需改动，分析层无需解释 vectorbt 对象
 ### Requirement: 每次 Skill 调用只交付一个场景结果
-本地研究流程 SHALL（必须）每次只接受一个策略项目、一个快照和一个场景配置，只编排一次项目执行、单份兼容结果校验、运行身份和证据收口，不接收候选数组、不循环多个场景，也不调用或包含策略分析 Skill（技能）。`scripts/research/local_quant_research/` 和策略项目不得导入绩效、归因、稳健性、压力、证据矩阵、报告或推荐算法。
+本地研究流程 SHALL（必须）每次只接受一个策略项目、一个快照和一个场景配置，只编排一次项目执行、单份兼容结果校验、运行身份和证据收口，不接收候选数组、不循环多个场景，也不执行策略分析命令。本地回测命令 和策略项目不得导入绩效、归因、稳健性、压力、证据矩阵、报告或推荐算法。
 
 #### Scenario: 成功交付单场景结果
 - **WHEN** 调用者提交一个完整场景配置且项目执行与统一契约校验通过
@@ -173,7 +173,7 @@ TBD - created by archiving change build-turtle-etf-local-research-workflow. Upda
 
 #### Scenario: 不启动策略分析
 - **WHEN** 单场景兼容结果已经完整
-- **THEN** 本地研究流程不计算 Alpha/Beta（超额收益/市场暴露）、稳健性、压力或推荐，不生成完整策略分析报告，也不调用后续策略分析 Skill；包内机械执行报告只复述核心表、配置、性能门禁和来源身份
+- **THEN** 本地研究流程不计算 Alpha/Beta（超额收益/市场暴露）、稳健性、压力或推荐，不生成完整策略分析报告，也不调用后续策略分析命令；包内机械执行报告只复述核心表、配置、性能门禁和来源身份
 
 #### Scenario: 依赖方向检查
 - **WHEN** 扫描本地研究运行器和策略项目的生产导入
@@ -181,8 +181,8 @@ TBD - created by archiving change build-turtle-etf-local-research-workflow. Upda
 
 #### Scenario: 独立资产扩展使用真实单场景矩阵
 - **WHEN** 主 agent 已冻结候选前置筛选结果并生成原 11 只基线、完整扩展、逐只删除、逐扩展切片删除和五个成本执行压力场景
-- **THEN** 每个场景分别调用本地研究 Skill 一次并生成一个标准结果包，全部六只候选通过时总数为 16
-- **AND** Skill 的输入输出和停止状态仍只表达一个场景，不包含本次候选、场景数量或分析逻辑
+- **THEN** 每个场景分别调用本地单场景命令一次并生成一个标准结果包，全部六只候选通过时总数为 16
+- **AND** 该执行命令的输入输出和停止状态仍只表达一个场景，不包含本次候选、场景数量或分析逻辑
 
 #### Scenario: 不同资产池使用可比较的精确快照
 - **WHEN** 两个调用场景的证券集合不同
@@ -193,13 +193,13 @@ TBD - created by archiving change build-turtle-etf-local-research-workflow. Upda
 
 #### Scenario: 需要既有聚宽对象能力
 - **WHEN** 流程需要认证或归档既有聚宽远端对象
-- **THEN** Skill 调用 `joinquant-archive-sync`（聚宽归档同步）的公开入口，而不是复制其实现
+- **THEN** Skill 调用 研究包中聚宽归档同步命令的公开入口，而不是复制其实现
 
 #### Scenario: 运行环境或依赖缺失
 - **WHEN** 项目 `.venv` 不存在或明确必需依赖不可用
 - **THEN** 系统报告具体缺项并停止，不回退到系统 Python 或静默安装依赖
 ### Requirement: Skill 结构和通用性验证
-实现 SHALL（必须）以 `.agents/skills/run-local-quant-research/` 中的元数据、`.claude/skills/` 兼容链接、仓库布局测试、契约测试、确定性规则和用户公开入口验证 `run-local-quant-research` Skill（技能）。组合式 E2E（端到端）夹具 SHALL（必须）先通过共享行情能力完成 CSV（逗号分隔文件）暂存导入、Parquet（列式文件）固化和不可变快照创建，再通过 Skill 文档公开的 `run` 入口执行本地研究。
+实现 SHALL（必须）以 `.agents/skills/quant-research/` 中的元数据、`.claude/skills/` 兼容链接、仓库布局测试、契约测试、确定性规则和用户公开入口验证 `quant-research` Skill（技能）。组合式 E2E（端到端）夹具 SHALL（必须）先通过共享行情能力完成 CSV（逗号分隔文件）暂存导入、Parquet（列式文件）固化和不可变快照创建，再通过 Skill 文档公开的 `run` 入口执行本地研究。
 
 仓库验证 MUST 优先把可通过已有接口和数据接缝表达的解析、契约、计算及门禁规则放在普通受保护检查中；不可替代的外部环境行为 MUST 按领域和场景各保留一条最核心真实冒烟链，保持领域独立选择和缓存，不合成全仓单入口。普通检查 MUST 实际记录运行时保护证据；真实检查 MUST 明确登记为未保护角色，不得把旧物理矩阵整组豁免后冒称精简或受保护。当前核心真实链包括归档同步、文档同步、Chromium 会话、Windows 加密恢复、SQLite 一次性消费、通用策略、海龟策略、行情运输与查询、标准分析运行与报告、两种归档来源只读 SQL，以及工作树共享环境。
 
@@ -207,7 +207,7 @@ TBD - created by archiving change build-turtle-etf-local-research-workflow. Upda
 
 #### Scenario: Skill 布局有效
 - **WHEN** 运行结构与布局验证
-- **THEN** `.agents/skills/run-local-quant-research/` 的元数据和必要资源有效，且 `.claude/skills/` 兼容链接解析到同一 Skill
+- **THEN** `.agents/skills/quant-research/` 的元数据和必要资源有效，且 `.claude/skills/` 兼容链接解析到同一 Skill
 
 #### Scenario: 通用能力与海龟项目解耦
 - **WHEN** 在不提供海龟目录、参数、资产和代码的环境中运行通用单元测试及非海龟最小任务
@@ -252,3 +252,35 @@ TBD - created by archiving change build-turtle-etf-local-research-workflow. Upda
 
 - **WHEN** 调用方给出含该日的交易日列表
 - **THEN** 列出该日缺件。未提供独立日历时明确只检查快照可见日期，不把完全缺失的一天推定为休市。
+### Requirement: 研究技能独立取用与命令发现
+
+系统 MUST（必须）从两个客户端提供同一份行情、本地研究、聚宽和分析命令及迁移对照，允许单独取出研究包，自带说明、脚本和依赖清单。文档同步另包独立使用。
+
+#### Scenario: 独立复制后切换工作目录
+
+- **WHEN** 调用方提供声明的依赖、明确项目根和输入
+- **THEN** 可分别展开参数、执行单个场景、读取指标和演练断网页面，无需原脚本目录或真实凭证。缺依赖须指出缺项。
+### Requirement: 显式选择行情和基准版本
+
+系统 MUST（必须）分别列出行情和基准范围、缺口与版本，按指定快照复核后另存运行配置，保留原配置。
+
+#### Scenario: 多版均覆盖所选基金
+
+- **WHEN** 查询得到多个匹配版本
+- **THEN** 不默认选择最新版，明确指定后核对场景区间、必需行情和异常拆分。基准缺日单列，不填零。
+### Requirement: 行情导出材料的离线接收
+
+系统 MUST（必须）将生成导出请求、接收行情和接收基准分开，核对来源、文件摘要、事件状态及清理回执，失败保留旧版。
+
+#### Scenario: 中断后重复接收
+
+- **WHEN** 导入被中断或再次收到相同的完整材料
+- **THEN** 不发布残缺快照，重试复用完整批次，相同材料取得同一版本。缺状态、重复分红或无日期撤销记录拒绝发布。
+### Requirement: 按明确清单核对研究覆盖
+
+系统 MUST（必须）只对提供的目标列表按策略和稳定页码核对，区分完整、部分、缺失、损坏、冲突和清单外对象，可按研究编号核对执行及场景。
+
+#### Scenario: 重复页码与历史别名
+
+- **WHEN** 列表存在重复页码或同一历史对象的不同链接
+- **THEN** 重复编号列为冲突，已知别名可核实，歧义链接拒绝。不补交回测，不推断远端全集。

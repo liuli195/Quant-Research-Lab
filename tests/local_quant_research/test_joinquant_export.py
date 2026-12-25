@@ -220,6 +220,8 @@ def test_rendered_program_executes_with_injected_research_apis() -> None:
     assert action_row[7] == "2026-01-08"
     assert action_row[8] == "active"
     status_at_cutoff = namespace["_status_at_cutoff"]
+    with pytest.raises(ValueError, match="status"):
+        status_at_cutoff(None, None)
     assert status_at_cutoff(405003, date(2026, 1, 6)) == "cancelled"
     with pytest.raises(ValueError, match="cancellation date"):
         status_at_cutoff(405003, None)
@@ -363,3 +365,60 @@ def test_verified_transfer_snapshot_query_smoke(
     with pytest.raises(TypeError):
         view.corporate_actions[0]["cash_per_share"] = 1.0
     assert not tuple(tmp_path.rglob("*.duckdb"))
+
+
+@pytest.mark.real
+def test_offline_receipt_rejects_damage_and_publishes_once(tmp_path, repo_root, capsys):
+    import json
+    from scripts.research.market_data.cli import main
+
+    source = tmp_path / "source"
+    root = tmp_path / "store"
+    assert main(["prepare", "--security", "000001.XSHG", "--security", "000002.XSHE",
+                 "--end", "2026-01-06", "--out", str(source)]) == 0
+    request = json.loads(capsys.readouterr().out)
+    bars = source / "market-data.csv"
+    bars.write_bytes((repo_root / "tests/local_quant_research/fixtures/daily-bars.csv").read_bytes())
+    actions = _write_actions(source / "corporate-actions.csv")
+    original = actions.read_text().replace("2026-07-15", "2026-01-06")
+    cmd = ["receive", "--source", str(source), "--root", str(root)]
+
+    def send(text, status="complete", cleaned=True):
+        actions.write_text(text)
+        receipt = dict(remote_cleaned=cleaned)
+        for path in [bars, actions]:
+            receipt[path.stem.replace("-", "_")] = dict(
+                bytes=path.stat().st_size, sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+                rows=len(path.read_text().splitlines()) - 1, remote_path=request["prefix"] + path.name)
+        receipt["market_data"]["securities"] = [
+            dict(security=key, first_market_date="2026-01-05",
+                 last_market_date="2026-01-06", market_rows=2)
+            for key in request["securities"]
+        ]
+        if status:
+            receipt["corporate_actions"]["status"] = status
+        (source / "receipt.json").write_text(json.dumps(receipt))
+        code = main(cmd)
+        return code, json.loads(capsys.readouterr().out)
+
+    assert send(original, status=None)[0] == 2
+    assert send(original, cleaned=False)[0] == 2
+    duplicate = original.splitlines()[1].replace(":101", ":102")
+    assert send(original + duplicate + "\n")[0] == 2
+    assert send(original.replace(",active,", ",cancelled,").replace(
+        "2026-01-06,2026-01-06,2026-01-08", ",,2026-01-08"))[0] == 2
+    assert not (root / "snapshots").exists()
+    (root / "snapshots").touch()
+    assert send(original)[0] == 2
+    assert len(list((root / "batches").iterdir())) == 1
+    (root / "snapshots").unlink()
+    code, result = send(original)
+    assert code == 0, result
+    assert send(original) == (0, result)
+    actions.write_text("broken")
+    assert main(cmd) == 2
+    capsys.readouterr()
+    assert len(list((root / "snapshots").glob("*.json"))) == 1
+    assert send(original) == (0, result)
+    assert main(["audit", "--root", str(root)]) == 0
+    assert json.loads(capsys.readouterr().out)["snapshot_ids"] == [result["snapshot"]]

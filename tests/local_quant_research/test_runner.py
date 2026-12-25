@@ -33,7 +33,7 @@ def test_parent_generates_one_fixed_private_execute_command() -> None:
 
     assert command == (
         tmp_path / ".venv/Scripts/python.exe",
-        tmp_path / "scripts/research/local_quant_research/cli.py",
+        Path(runner.__file__).with_name("cli.py"),
         "_execute",
         "--frozen-inputs",
         execution_root / "request.json",

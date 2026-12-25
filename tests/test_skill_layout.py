@@ -11,8 +11,8 @@ def _sha256(path: Path) -> str:
 
 
 def test_claude_skill_resolves_to_agents_skill(repo_root: Path) -> None:
-    source = repo_root / ".agents" / "skills" / "joinquant-archive-sync"
-    claude = repo_root / ".claude" / "skills" / "joinquant-archive-sync"
+    source = repo_root / ".agents" / "skills" / "quant-research"
+    claude = repo_root / ".claude" / "skills" / "quant-research"
     assert (source / "SKILL.md").is_file()
     assert claude.is_symlink()
     assert claude.resolve() == source.resolve()
@@ -29,9 +29,9 @@ def test_skill_contains_no_plugin_manifest(repo_root: Path) -> None:
 
 def test_skill_routes_every_operation_through_one_cli(repo_root: Path) -> None:
     skill = (
-        repo_root / ".agents" / "skills" / "joinquant-archive-sync" / "SKILL.md"
+        repo_root / ".agents" / "skills" / "quant-research" / "SKILL.md"
     ).read_text(encoding="utf-8")
-    assert skill.startswith("---\nname: joinquant-archive-sync\ndescription: Use when ")
+    assert skill.startswith("---\nname: quant-research\ndescription: Use when ")
     assert "scripts/jq_sync.py" in skill
     for command in (
         "auth",
@@ -85,8 +85,8 @@ def test_joinquant_docs_skill_routes_operations_through_one_cli(
 def test_local_quant_research_skill_resolves_to_agents_skill(
     repo_root: Path,
 ) -> None:
-    source = repo_root / ".agents" / "skills" / "run-local-quant-research"
-    claude = repo_root / ".claude" / "skills" / "run-local-quant-research"
+    source = repo_root / ".agents" / "skills" / "quant-research"
+    claude = repo_root / ".claude" / "skills" / "quant-research"
     assert (source / "SKILL.md").is_file()
     assert (source / "agents" / "openai.yaml").is_file()
     assert claude.is_symlink()
@@ -98,49 +98,47 @@ def test_local_research_and_standard_analysis_skills_do_not_call_each_other(
     repo_root: Path,
 ) -> None:
     local_skill = (
-        repo_root / ".agents" / "skills" / "run-local-quant-research" / "SKILL.md"
+        repo_root / ".agents" / "skills" / "quant-research" / "references/local.md"
     ).read_text(encoding="utf-8")
     analysis_skill = (
-        repo_root / ".agents" / "skills" / "analyze-quant-robustness" / "SKILL.md"
+        repo_root / ".agents" / "skills" / "quant-research" / "references/analysis.md"
     ).read_text(encoding="utf-8")
-    local_runtime = repo_root / "scripts" / "research" / "local_quant_research"
+    local_runtime = repo_root / ".agents/skills/quant-research/scripts" / "research" / "local_quant_research"
     analysis_runtime = (
         repo_root
         / ".agents"
         / "skills"
-        / "analyze-quant-robustness"
-        / "scripts"
+        / "quant-research"
+        / "scripts" / "quant_analysis"
     )
 
-    assert "analyze-quant-robustness" not in local_skill
+    assert "analyze_quant_robustness.py" not in local_skill
     assert "quant_analysis" not in local_skill
-    assert "不得联网、认证、读取凭证或调用 `run-local-quant-research`" in analysis_skill
+    assert "不得联网、认证、读取凭证或调用本地回测" in analysis_skill
     assert all(
-        "analyze-quant-robustness" not in path.read_text(encoding="utf-8")
-        and "quant_analysis" not in path.read_text(encoding="utf-8")
+        "quant_analysis" not in path.read_text(encoding="utf-8")
         and "scripts.research.analysis_data" not in path.read_text(encoding="utf-8")
         for path in local_runtime.rglob("*.py")
     )
     assert all(
-        "run-local-quant-research" not in path.read_text(encoding="utf-8")
-        and "scripts.research.local_quant_research" not in path.read_text(encoding="utf-8")
+        "scripts.research.local_quant_research" not in path.read_text(encoding="utf-8")
         for path in analysis_runtime.rglob("*.py")
     )
 
 
 def test_standard_analysis_skill_is_the_only_public_entry(repo_root: Path) -> None:
-    source = repo_root / ".agents" / "skills" / "analyze-quant-robustness"
-    claude = repo_root / ".claude" / "skills" / "analyze-quant-robustness"
+    source = repo_root / ".agents" / "skills" / "quant-research"
+    claude = repo_root / ".claude" / "skills" / "quant-research"
 
     assert (source / "SKILL.md").is_file()
     assert (source / "agents" / "openai.yaml").is_file()
     assert (source / "scripts" / "analyze_quant_robustness.py").is_file()
     assert (source / "scripts" / "quant_analysis" / "__init__.py").is_file()
     assert claude.is_symlink()
-    assert claude.readlink() == Path("../../.agents/skills/analyze-quant-robustness")
+    assert claude.readlink() == Path("../../.agents/skills/quant-research")
     assert claude.resolve() == source.resolve()
-    skill = (source / "SKILL.md").read_text(encoding="utf-8")
-    assert skill.startswith("---\nname: analyze-quant-robustness\ndescription: Use when ")
+    skill = (source / "references/analysis.md").read_text(encoding="utf-8")
+    assert skill.startswith("---\nname: quant-research\ndescription: Use when ")
     assert "scripts\\analyze_quant_robustness.py" in skill
     assert "`run`" in skill
     assert "`report`" in skill
@@ -171,13 +169,21 @@ def test_build_and_verify_covers_joinquant_docs_sync(repo_root: Path) -> None:
     assert "verify.docs-unit" not in config["verify"]["realChecks"]
 
 
-def test_build_and_verify_covers_local_quant_research_without_local_data(
+def test_build_and_verify_covers_required_checks_without_local_data(
     repo_root: Path,
 ) -> None:
     config = json.loads(
         (repo_root / ".build-and-verify/config.json").read_text(encoding="utf-8")
     )
     checks = {check["id"]: check for check in config["verify"]["checks"]}
+    assert len(checks) == len(config["verify"]["checks"])
+    assert {
+        "verify.sync-unit", "verify.sync-real", "verify.browser-real",
+        "verify.market-unit", "verify.market-real", "verify.skill-layout",
+        "verify.analysis-unit", "verify.analysis-real", "verify.quant-real",
+        "verify.quant-unit", "verify.quant-calculation", "verify.worktree-setup",
+        "verify.docs-unit", "verify.docs-real",
+    } <= checks.keys()
     real = config["verify"]["realChecks"]
     assert config["version"] == 2
     assert config["build"]["checks"] == []
@@ -220,3 +226,19 @@ def test_full_verify_checkout_downloads_git_lfs_objects(repo_root: Path) -> None
     assert '$buildAndVerify.mode -eq "release"' in workflow
     assert "$buildAndVerify.packageVersion" in workflow
     assert 'PYTHONUTF8: "1"' in workflow
+
+
+def test_research_discovery_and_command_reference(repo_root: Path) -> None:
+    for client in (".agents", ".claude"):
+        skill = repo_root / client / "skills/quant-research"
+        entry = (skill / "SKILL.md").read_text("utf8")
+        assert "references/commands.md" in entry
+        assert any(line.startswith("description:") and "研究归档" in line
+                   for line in entry.split("---", 2)[1].splitlines())
+        guide = (skill / "references/commands.md").read_text("utf8")
+        for command in ("catalog", "bind", "receive", "benchmarks", "parity", "--bundle", "--targets"):
+            assert command in guide
+        for script in ("research/market_data/cli.py", "research/local_quant_research/cli.py",
+                       "analyze_quant_robustness.py", "jq_sync.py"):
+            assert (skill / "scripts" / script).is_file()
+            assert "scripts/" + script in guide

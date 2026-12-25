@@ -3,7 +3,7 @@ import pytest
 
 import jq_sync
 from joinquant_sync import rehearsal
-from joinquant_sync.backtest_source import LocalCheckError, prepare_code
+from scripts.research.backtest_source import LocalCheckError, prepare_code
 
 
 def test_reuse_single_assignment_and_isolated_log():
