@@ -379,6 +379,7 @@ def analyze(root, packages, plan=None):
         sources=_benchmark_sources(), start_date=dates[0].date(), end_date=dates.iloc[-1].date())
     if plan is None:
         plan = _standard_plan_document()
+        plan["analyses"]["rolling"]["window_years"] = 3
         plan["analyses"]["position_shocks"][0]["asset_group_shocks"] = {"gold": -.1}
         plan["analyses"]["fixed_periods"] = [dict(id="sample", start=case["start_date"],
                                                 end=case["end_date"])]
@@ -525,3 +526,35 @@ def test_rolling_calendar_and_real_block_sizes(gold, repo_root):
     assert all(row["metrics"]["horizon_days"] == 756 for row in report["bootstrap"])
     assert any("incomplete_challenge_plan" in item["reasons"] for item in result["evidence_rows"])
     assert result["pre_vibe_recommendation"]["decision"] == "revise_before_joinquant"
+
+
+def test_immutable_gate(gold, repo_root):
+    root, run = gold
+    run("G04")
+    plan = json.loads((repo_root / SCRIPTS / "../references/gold-plan.json").read_text())
+    plan["baseline_config"] = "case.json"
+    for section, key, value in [(plan["thresholds"], "max_drawdown_abs_max", .5),
+                                (plan["analyses"]["rolling"], "window_years", 1)]:
+        section[key], old = value, section[key]
+        (root / "plan.json").write_text(json.dumps(plan))
+        assert "threshold" in cli(root, ANALYZE, "expand", "--repository", root,
+                                  "--analysis-plan", "plan.json", ok=False)
+        section[key] = old
+
+    assert "fixed period outside" in cli_with_plan(root, plan)
+
+
+def cli_with_plan(root, plan):
+    (root / "plan.json").write_text(json.dumps(plan))
+    return cli(root, ANALYZE, "expand", "--repository", root, "--analysis-plan", "plan.json", ok=False)
+
+
+def test_tail_too_short(gold, repo_root):
+    root, run = gold
+    base = run("G00", start_date="2019-01-09")
+    plan = json.loads((repo_root / SCRIPTS / "../references/gold-plan.json").read_text())
+    plan["scenarios"] = plan["scenarios"][:1]
+    plan["analyses"]["fixed_periods"] = [dict(id="short", start="2019-01-09", end="2019-01-11")]
+    result = analyze(root, [base], plan)
+    assert all(row["status"] == "evidence_insufficient"
+               for row in result["robustness"]["cvar"] + result["robustness"]["bootstrap"])

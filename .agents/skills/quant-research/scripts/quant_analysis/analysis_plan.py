@@ -141,6 +141,13 @@ def expand_analysis_plan(
     extra = {}
     if "gold_group" in baseline:
         extra["all_challenges"] = single_asset_checks(baseline, scenarios)
+        if (plan["thresholds"] != dict(cagr_min_exclusive=0, max_drawdown_abs_max=.2, calmar_min=.5)
+                or plan["analyses"]["rolling"] != dict(window_years=3, step_months=3,
+                                                        minimum_positive_cagr_fraction=.7)):
+            raise AnalysisPlanError("changed single asset thresholds")
+        for period in plan["analyses"]["fixed_periods"]:
+            if not baseline["start_date"] <= period["start"] <= period["end"] <= baseline["end_date"]:
+                raise AnalysisPlanError("fixed period outside single asset dates")
     expanded_scenarios = expand_rows(baseline, scenarios)
 
     return {

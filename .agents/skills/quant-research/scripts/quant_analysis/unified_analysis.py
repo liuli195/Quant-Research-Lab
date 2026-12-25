@@ -1181,6 +1181,11 @@ def _cvar(
     base = returns.to_numpy(dtype=np.float64)
     for definition in definitions:
         horizon = int(definition["horizon_days"])
+        if len(base) < horizon:
+            row, result = _unavailable_result(str(definition["id"]), "cvar", "insufficient_tail_observations")
+            rows.append(row)
+            evidence.append(result)
+            continue
         samples = base if horizon == 1 else rolling_compound_returns(base, window=horizon)
         tail = float(len(samples) * (1.0 - float(definition["confidence"])))
         sufficient = tail >= float(definition["minimum_tail_observations"])

@@ -340,7 +340,9 @@ def render_standard_analysis_report(
         if single["status"] == "complete":
             lines.append(f"完整持仓 {single['complete']} 轮，胜率 {percent(single['win_rate'])}，"
                          f"平均仓位 {percent(single['exposure'])}。")
-            for event in single["stop_events"]:
+            if "stop_events" not in single:
+                lines.append("止损明细证据不足。")
+            for event in single.get("stop_events", []):
                 if "loss_below_stop" in event:
                     source = "成交" if event["basis"] == "fill" else "卖出受阻，按收盘估值"
                     lines.append(f"- {event['day']} {source}，低于保护价的损失 {event['loss_below_stop']:.2f} 元。")
