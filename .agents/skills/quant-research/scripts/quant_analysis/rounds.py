@@ -5,6 +5,8 @@ import math
 
 import pandas as pd
 
+from scripts.research.market_data.economic_returns import NASDAQ_SPLIT
+
 
 def compound(series):
     return float((1 + series).prod() - 1)
@@ -106,8 +108,7 @@ def _ledger(scenario):
         info = details[day]
         ratio = info.get("split_ratio", 1)
         if ratio != 1:
-            if (ratio != 5 or str(day.date()) != "2022-01-14"
-                    or scenario.params["universe"][0]["security"] != "513100.XSHG"):
+            if (scenario.params["universe"][0]["security"], str(day.date()), ratio) != NASDAQ_SPLIT:
                 raise ValueError("unverified unit change")
             shares *= ratio
         if info["decision"] in (2, 3, 4, 5, 6, 7):

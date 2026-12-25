@@ -9,7 +9,7 @@ import pandas as pd
 import pyarrow as pa
 from numba import njit
 
-from scripts.research.market_data.economic_returns import derive_continuous_prices
+from scripts.research.market_data.economic_returns import NASDAQ_SPLIT, derive_continuous_prices
 from scripts.research.result_contract import ResultExtension
 from .contracts import LedgerInput, OrderBuffer, OrderProgram, PreparedStrategy, StrategyEvidenceError
 
@@ -33,17 +33,17 @@ def instrument(config):
 def _share_units(frame, actions, symbol):
     """Keep the ledger in original units; publish actual lots on each date."""
     units = np.ones(len(frame))
-    if symbol != "513100.XSHG":
-        if actions:
-            raise StrategyEvidenceError("market_mismatch", "unexpected corporate action")
-        return units
-    effective, resumed = "2022-01-13", "2022-01-14"
+    fund, resumed, ratio = NASDAQ_SPLIT
+    effective = "2022-01-13"
+    paused = frame.paused.astype(bool)
+    if (frame.close[paused] != frame.pre_close[paused]).any():
+        raise StrategyEvidenceError("market_mismatch", "paused valuation changed")
     try:
         evidence = derive_continuous_prices(frame.reset_index(drop=True), security=symbol,
                                             corporate_actions=actions)
     except ValueError as exc:
         raise StrategyEvidenceError("market_mismatch", str(exc)) from exc
-    if frame.date.iloc[0] > effective or frame.date.iloc[-1] < effective:
+    if symbol != fund or frame.date.iloc[0] > effective or frame.date.iloc[-1] < effective:
         if actions:
             raise StrategyEvidenceError("market_mismatch", "action outside history")
         return units
@@ -51,10 +51,10 @@ def _share_units(frame, actions, symbol):
         raise StrategyEvidenceError("market_mismatch", "expected one verified split")
     event, = evidence.applications
     if (event.source_event_id != "FUND_DIVIDEND:79074" or event.event_type != "split"
-            or event.split_ratio != 5 or event.effective_date != effective
+            or event.split_ratio != ratio or event.effective_date != effective
             or event.announcement_date != resumed or event.application_date != resumed
             or not event.price_basis_changed or not frame.at[pd.Timestamp(effective), "paused"]
-            or abs(frame.at[pd.Timestamp(effective), "close"] / 5
+            or abs(frame.at[pd.Timestamp(effective), "close"] / ratio
                    - frame.at[pd.Timestamp(resumed), "pre_close"]) > .000500001):
         raise StrategyEvidenceError("market_mismatch", "unverified split basis")
     # Rounded previous-close quotes are evidence, never a fractional share ratio.
@@ -107,9 +107,9 @@ def market(snapshot, config, symbol, group, cutoff, allowed_costs):
         frame[field] = frame[field] * units
     digest = hashlib.sha256()
     before, through = [], []
-    for row in sorted(snapshot.rows, key=lambda item: item["date"]):
+    for step, row in zip(frame.split_ratio, sorted(snapshot.rows, key=lambda item: item["date"])):
         before.append(digest.hexdigest())
-        if frame.split_ratio.iloc[len(before)-1] != 1:
+        if step != 1:
             event, = snapshot.corporate_actions
             digest.update(event["source_record_sha256"].encode("ascii"))
         digest.update(json.dumps(dict(row), sort_keys=True, allow_nan=False).encode("utf8"))
