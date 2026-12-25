@@ -412,7 +412,7 @@ def analyze(root, packages, plan=None, prior=None):
     if plan is None:
         plan = _standard_plan_document()
         plan["analyses"]["rolling"]["window_years"] = 3
-        plan["analyses"]["position_shocks"][0]["asset_group_shocks"] = {"gold": -.1}
+        plan["analyses"]["position_shocks"][0]["asset_group_shocks"] = {case["universe"][0]["asset_group"]: -.1}
         plan["analyses"]["fixed_periods"] = [dict(id="sample", start=case.get("validation_start", case["start_date"]),
                                                 end=case["end_date"])]
     plan.update(strategy_id=case["project_id"], baseline_config="baseline.json")
@@ -476,6 +476,8 @@ def test_ties_and_partial_periods(gold):
 def test_cross_year_round(gold):
     root, run = gold
     study = rounds(root, run("G03"))
+    assert study["rounds"][0]["exit"] == "average"
+    assert study["rounds"][0]["exit_signal"] == "2019-01-04"
     assert study["rounds"][0]["start"] == "2018-12-31"
     assert study["rounds"][0]["end"] == "2019-01-07"
     assert study["rounds"][0]["net"] == pytest.approx(study["net"])
@@ -502,7 +504,7 @@ def test_mixed_pressure_rejected(gold):
                                    "--analysis-plan", "plan.json", ok=False)
 
 
-@pytest.mark.parametrize("group", ["G00", "G01", "G02", "G03", "G04", "G05"])
+@pytest.mark.parametrize("group", ["G00", "G01", "G02", "G03", "G04", "G05", "G06"])
 @pytest.mark.parametrize("gold", [WIDE], indirect=True)
 def test_group_report(gold, repo_root, group):
     root, run = gold
@@ -515,11 +517,16 @@ def test_group_report(gold, repo_root, group):
     plan["analyses"]["bootstrap"].update(paths=24, horizon_days=70)
     if group == "G05":
         plan["scenarios"] = [s for s in plan["scenarios"] if "entry-days" not in s["scenario_id"]]
+    elif group == "G06":
+        plan["scenarios"] = plan["scenarios"][:4] + [
+            dict(scenario_id=key, dimension="parameter", overrides=dict(stop_n=value))
+            for key, value in (("stop-low", 1.5), ("stop-high", 2.5))]
     elif group != "G04":
         plan["scenarios"] = plan["scenarios"][:4]
     (root / "plan.json").write_text(json.dumps(plan))
     expanded = cli(root, ANALYZE, "expand", "--repository", root, "--analysis-plan", "plan.json")
     assert expanded["all_challenges"]
+    assert len(expanded["scenarios"]) == {"G04": 12, "G05": 10, "G06": 6}.get(group, 4)
     packages = [base]
     for entry in expanded["scenarios"][1:]:
         params = entry["params"]
@@ -613,7 +620,7 @@ def test_carry(gold):
     assert study["cross_boundary"]["net"] == pytest.approx(study["net"])
 
 
-@pytest.mark.parametrize("group", ["G00", "G01", "G02", "G03", "G04", "G05"])
+@pytest.mark.parametrize("group", ["G00", "G01", "G02", "G03", "G04", "G05", "G06"])
 @pytest.mark.parametrize("gold", [WIDE], indirect=True)
 def test_two_validation_modes(gold, group):
     root, run = gold
@@ -853,6 +860,7 @@ def test_three_delayed_split(gold):
                   execution=dict(additional_delay_days=1))
     rows = events(package)
     assert rows[1]["decision"] == 2
+    assert rows[2]["decision"] == 1 and rows[2]["units"] == 1
     assert rows[1]["signal"] == rows[2]["action"] == 1
     assert rows[1]["planned"] * 5 == rows[2]["quantity"]
     assert rows[1]["signal_n"] == pytest.approx(rows[2]["frozen_n"] * 5)
@@ -926,6 +934,7 @@ def test_fixed_block_reentry(gold):
     assert rows[8]["units"] == 1 and rows[8]["first_fill"] != rows[1]["first_fill"]
     study = rounds(root, package)
     assert study["rounds"][0]["exit"] == "stop"
+    assert study["rounds"][0]["blocked"] == ["2019-01-08"]
     assert [x["basis"] for x in study["stop_events"]][:2] == ["blocked_close", "fill"]
 
 
@@ -938,3 +947,54 @@ def test_fixed_ignore_channel(gold):
     rows = events(gold[1]("G06"))
     assert rows[5]["units"] == 1 and rows[5]["signal"] == 0
     assert rows[6]["signal"] == -2
+
+
+@pytest.mark.parametrize("gold", [split_case()], indirect=True)
+def test_three_attribution(gold):
+    root, run = gold
+    package = run("G04", next_session="2022-01-24")
+    item, = rounds(root, package)["rounds"]
+    first, addition = item["lots"]
+    assert item["entry_weight"] == pytest.approx(99900*10.005/1000000)
+    assert first["filled"] == 99900 and first["shares"] == 499500
+    assert addition["date"] == "2022-01-14" and addition["shares"] == 100
+    assert addition["cost"] == pytest.approx(100*2.12106 + 5)
+    assert addition["net"] == pytest.approx(100*1.7991*.9999 - addition["cost"])
+    assert first["net"] + addition["net"] == pytest.approx(item["net"])
+    assert item["exit_signal"] == "2022-01-17"
+
+
+@pytest.mark.parametrize("gold", [{"asset": AI}], indirect=True)
+def test_three_wrong_shock(gold, repo_root):
+    root, run = gold
+    run("G04")
+    plan = json.loads((repo_root / SCRIPTS / "../references/gold-plan.json").read_text())
+    plan["baseline_config"] = "case.json"
+    plan["analyses"]["fixed_periods"] = [dict(id="sample", start="2018-12-31", end="2019-01-11")]
+    assert "shock" in cli_with_plan(root, plan)
+
+
+@pytest.mark.parametrize("gold", [split_case(), {**WIDE, "asset": AI}], indirect=True)
+def test_three_report(gold):
+    root, run = gold
+    day = "2022-01-24" if pd.read_csv(root / "prices.csv").security.iloc[0] == NASDAQ[0] else "2019-01-14"
+    held = run("G00", next_session=day)
+    base = run("G04", next_session=day)
+    assert "reference" in rounds(root, base, "--reference", held)
+    result = analyze(root, [base])
+    assert result["robustness"]["position_shocks"][0]["metrics"]["worst_account_loss"] > 0
+    report = root / ".local/standard-strategy-analysis" / result["analysis_id"]
+    content = (report / "standard-strategy-analysis-report.md").read_text(encoding="utf8")
+    assert pd.read_csv(root / "prices.csv").security.iloc[0] in content and "G04" in content
+    assert "分档净贡献" in content and "首笔投入" in content and "止损退出" in content
+
+
+@pytest.mark.parametrize("gold", [{**WIDE, "asset": AI}], indirect=True)
+def test_three_unclosed_lots(gold):
+    root, run = gold
+    package = run("G05", cut="2019-01-03")
+    study = rounds(root, package)
+    assert study["complete"] == 0
+    lots = study["unclosed"]["lots"]
+    assert len(lots) == 4 and all(lot["sell_fee"] == 0 for lot in lots)
+    assert sum(lot["net"] for lot in lots) == pytest.approx(study["net"])

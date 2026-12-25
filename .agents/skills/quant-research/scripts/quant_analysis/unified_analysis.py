@@ -1320,9 +1320,10 @@ def run_standard_analysis(
                                  first_return=first_return)
     benchmark_set, benchmark_data = _validated_benchmark(benchmark_manifest_path)
     input_identity = _analysis_input_identity(packages, expanded, benchmark_set)
+    formula = "single-asset-analysis/2" if "all_challenges" in expanded else _FORMULA_VERSION
     analysis_id = evidence_digest(
         {
-            "formula_version": _FORMULA_VERSION,
+            "formula_version": formula,
             **input_identity,
         }
     )
@@ -1564,7 +1565,7 @@ def run_standard_analysis(
     )
     summary = {
         "schema_version": "standard-strategy-analysis/1",
-        "formula_version": _FORMULA_VERSION,
+        "formula_version": formula,
         "script": {
             "version": _SCRIPT_VERSION,
             "entry": _SCRIPT_ENTRY,
@@ -1648,6 +1649,8 @@ def run_standard_analysis(
         summary["robustness"]["asset_deletion_status"] = "not_applicable"
         from .rounds import study
         summary["single_asset"] = study(baseline, calculate_return_metrics)
+        summary["single_asset"].update(security=next(iter(universe)), group=baseline.params["gold_group"],
+                                       start=baseline.params["start_date"], end=baseline.params["end_date"])
     analysis_path = analysis_root / "deterministic-analysis.json"
     _atomic_json(analysis_path, summary)
     return summary

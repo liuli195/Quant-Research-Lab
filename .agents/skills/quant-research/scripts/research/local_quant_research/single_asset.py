@@ -176,6 +176,8 @@ def events(prepared, execution, name, *, prices=(), quantities=()):
                 "incompatible_position")
     for i, day in enumerate(frame.index):
         details = {key: float(values[i]) for key, values in trace.items()}
+        if "signal" in execution.primary.trace:
+            details["original_signal"] = float(execution.primary.trace["signal"][i])
         units = float(frame.share_units.iloc[i])
         if units != 1:
             for key in prices:
