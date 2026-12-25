@@ -1,5 +1,6 @@
 """One instrument, whole lots and explicit trading dates in the shared runtime."""
 import json
+from dataclasses import replace
 
 import numpy as np
 import pandas as pd
@@ -10,7 +11,18 @@ from scripts.research.result_contract import ResultExtension
 from .contracts import LedgerInput, OrderBuffer, OrderProgram, PreparedStrategy, StrategyEvidenceError
 
 
-def market(snapshot, config, symbol):
+def market(snapshot, config, symbol, group, cutoff, allowed_costs):
+    for key in ("calendar", "phase", "execution", "universe", "start_date", "end_date",
+                "commission", "minimum_fee", "one_way_slippage", "initial_cash", "frequency"):
+        if config.get(key) is None:
+            raise StrategyEvidenceError("missing_" + key, key)
+    if not snapshot.rows:
+        raise StrategyEvidenceError("empty_snapshot", "missing prices")
+    costs = (config["commission"], config["minimum_fee"], config["one_way_slippage"])
+    delay = config["execution"].get("additional_delay_days")
+    if (costs not in allowed_costs or type(delay) is not int or delay not in (0, 1)
+            or "delay_days" in config):
+        raise StrategyEvidenceError("unsupported_execution", "costs or delay")
     frame = pd.DataFrame([dict(row) for row in snapshot.rows])
     frame.index = pd.to_datetime(frame.date)
     frame.sort_index(inplace=True)
@@ -22,9 +34,9 @@ def market(snapshot, config, symbol):
             or not dates or dates != sorted(set(dates)) or dates != calendar
             or end != dates[-1] or not dates[0] <= start <= end
             or config["initial_cash"] <= 0 or config["frequency"] != "day"
-            or config["universe"] != [{"security": symbol, "asset_group": "gold"}]
+            or config["universe"] != [{"security": symbol, "asset_group": group}]
             or phase not in ("experiment", "carry", "independent")
-            or (phase == "experiment" and end > "2025-12-31")
+            or (phase == "experiment" and end > cutoff)
             or not np.isfinite(frame[["open", "high", "low", "close", "money"]].to_numpy(float)).all()
             or (frame[["open", "high", "low", "close"]] <= 0).any().any()):
         raise StrategyEvidenceError("market_mismatch", "single asset evidence mismatch")
@@ -57,20 +69,27 @@ def submit(view, bars, costs, orders, delta):
 
 def prepare(frame, config, callback, filled, finish, inputs, params, state, trace_fields, context):
     costs = (config["commission"], config["minimum_fee"], config["one_way_slippage"],
-             config["delay_days"])
-    if (costs[0:2] not in ((.0001, 5), (.0002, 10)) or costs[2] not in (.0005, .001)
-            or type(costs[3]) is not int or costs[3] not in (0, 1)):
-        raise ValueError("unsupported cost assumptions")
+             config["execution"]["additional_delay_days"])
     bars = frame[["open", "paused", "high_limit", "low_limit"]].to_numpy(float)
     ledger = LedgerInput(frame.index.to_numpy(), (frame.security.iloc[0],),
                          frame.close.to_numpy(float)[:, None], config["initial_cash"],
                          np.zeros(1, dtype=int), True, "1D")
-    orders = OrderBuffer(*(np.zeros(1, dtype=d) for d in
-                           (bool, int, float, float, float, float, bool, int)))
+    orders = order_buffer()
     trace = {name: np.zeros(len(frame)) for name in trace_fields}
     program = OrderProgram("single_asset", callback, filled, finish, (bars, *inputs),
                            (costs, *params), state, trace, orders)
     return PreparedStrategy(ledger, program, (frame, context))
+
+
+def order_buffer():
+    return OrderBuffer(*(np.zeros(1, dtype=d) for d in
+                         (bool, int, float, float, float, float, bool, int)))
+
+
+def replay(program, inputs, state):
+    return replace(program, inputs=inputs, state=state,
+                   trace={k: np.zeros_like(v) for k, v in program.trace.items()},
+                   orders=order_buffer())
 
 
 def events(prepared, execution, name):

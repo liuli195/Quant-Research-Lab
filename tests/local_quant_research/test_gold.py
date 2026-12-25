@@ -7,7 +7,7 @@ import subprocess
 import pandas as pd
 import pytest
 
-from scripts.research.market_data.contracts import SnapshotSelection
+from scripts.research.market_data.contracts import CORPORATE_ACTION_FIELDS, SnapshotSelection
 from scripts.research.market_data.query import MARKET_DATA_FIELDS
 from scripts.research.market_data.storage import create_snapshot, import_batch
 
@@ -32,6 +32,9 @@ def gold(repo_root, isolated_research_repo, request):
     folder = "joinquant/strategies/strategy-001/research"
     shutil.copytree(repo_root / folder, root / folder)
     days = pd.bdate_range(end="2019-01-11", periods=120).strftime("%Y-%m-%d").tolist()
+    options = getattr(request, "param", {})
+    if "days" in options:
+        days = options["days"]
     source = dict(name="joinquant", environment="research")
     market = root / ".local/market-data"
     prices = root / "prices.csv"
@@ -51,11 +54,24 @@ def gold(repo_root, isolated_research_repo, request):
             last = close
     details = dict(source=source, asset_type="etf", frequency="1d",
                    price_semantics=dict(fq=None, skip_paused=False))
-    batch = import_batch(csv_path=prices, root=market, manifest=dict(
+    actions = None
+    if options.get("split"):
+        actions = root / "actions.csv"
+        with actions.open("w", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=CORPORATE_ACTION_FIELDS)
+            writer.writeheader()
+            writer.writerow(dict(source_event_id="FUND_DIVIDEND:101", security=GOLD,
+                                 event_type="split", announcement_date=days[1],
+                                 record_date=days[2], ex_date=days[3], effective_date=days[3],
+                                 status="active", knowledge_cutoff_date=days[-1], split_ratio=2,
+                                 source="joinquant.finance.FUND_DIVIDEND",
+                                 source_record_sha256="b"*64))
+    batch = import_batch(csv_path=prices, corporate_actions_csv_path=actions, root=market,
+                         manifest=dict(
         **details, schema_version=1, fields=list(MARKET_DATA_FIELDS),
         export_code_sha256="a"*64, corporate_actions=dict(
             source=dict(name="joinquant", dataset="finance.FUND_DIVIDEND"),
-            knowledge_cutoff_date=days[-1], status="verified_empty")))
+            knowledge_cutoff_date=days[-1], status="complete" if actions else "verified_empty")))
     selection = SnapshotSelection(**details, securities=(GOLD,), start_date=days[0],
                                   end_date=days[-1], fields=MARKET_DATA_FIELDS)
     snap = create_snapshot(batch_ids=(batch.batch_id,), selection=selection, root=market)
@@ -68,7 +84,7 @@ def gold(repo_root, isolated_research_repo, request):
     scenario.update(initial_cash=1000000, start_date=days[110], end_date=days[-1],
                     universe=[dict(security=GOLD, asset_group="gold")],
                     calendar=days, next_session="2019-01-14", phase="experiment", one_way_slippage=.0005,
-                    minimum_fee=5, delay_days=0)
+                    minimum_fee=5, execution=dict(additional_delay_days=0))
 
     def run(group, ok=True, **changes):
         case = dict(scenario, gold_group=group, **changes)
@@ -80,6 +96,13 @@ def gold(repo_root, isolated_research_repo, request):
         assert result["status"] == "complete"
         return root / result["run_path"]
     return root, run
+
+
+def events(package):
+    data = json.loads((package / "manifest.json").read_text(encoding="utf8"))
+    extension, = data["extensions"].values()
+    return [json.loads(s) for s in pd.read_parquet(
+        package / extension["files"][0]["path"]).details_json]
 
 
 def test_hold(gold):
@@ -102,6 +125,15 @@ def test_hold(gold):
 def test_weekly(gold, group):
     root, run = gold
     package = run(group)
+    cli(root, LOCAL, "verify", "--source", package)
+    cli(root, LOCAL, "read", "--source", package, "--table", "orders")
+    cli(root, SCRIPTS + "research/market_data/cli.py", "coverage",
+        "--root", ".local/market-data", "--config", "run.json")
+    if group == "G01":
+        basis = events(package)[0]["basis"]
+        assert basis["trend_days"] == 100 and basis["crowd_start"] == .8
+        assert basis["single_rank_neutral"] and "crowd" in basis["short_windows"]
+        assert 0 < basis["risk_scale"] <= 1
     orders = pd.read_parquet(package / "data/orders.parquet")
     assert orders.time.iloc[0][:10] == "2018-12-31"
     assert orders.filled.iloc[0] > 0
@@ -111,7 +143,7 @@ def test_weekly(gold, group):
 
 def test_delay_and_reject_overrun(gold):
     root, run = gold
-    package = run("G00", initial_cash=1050, delay_days=1)
+    package = run("G00", initial_cash=1050, execution=dict(additional_delay_days=1))
     order = pd.read_parquet(package / "data/orders.parquet").iloc[0]
     assert order.commission == 5 and order.filled == 100
     assert order.price == pytest.approx(10.4052)
@@ -131,3 +163,43 @@ def test_week_exit(gold):
     orders = pd.read_parquet(run("G03") / "data/orders.parquet")
     assert orders.action.tolist() == ["open", "close"]
     assert orders.price.iloc[-1] == pytest.approx(11.1 * .9995)
+
+
+@pytest.mark.parametrize("gold", [{
+    110: {"high_limit": 10}, 111: {"high_limit": 10.4},
+    112: {"high_limit": 10.6}, 113: {"high_limit": 10.8},
+    114: {"high_limit": 11, "close": 9.5, "low": 9.4}
+}], indirect=True)
+def test_lost_entry_cancels_blocked_buy(gold):
+    _, run = gold
+    assert pd.read_parquet(run("G03") / "data/orders.parquet").empty
+
+
+@pytest.mark.parametrize("gold", [{"split": True}, {"days": pd.bdate_range(
+    end="2026-01-02", periods=120).strftime("%Y-%m-%d").tolist()}], indirect=True)
+def test_refuse_split_and_synthetic_overrun(gold):
+    assert "market_mismatch" in gold[1]("G00", ok=False)
+
+
+@pytest.mark.parametrize("changes,reason", [
+    ({"calendar": None}, "missing_calendar"), ({"next_session": None}, "missing_next_session"),
+    ({"calendar": ["2019-01-11"]}, "market_mismatch")])
+def test_missing_evidence(gold, changes, reason):
+    assert reason in gold[1]("G02", ok=False, **changes)
+
+
+@pytest.mark.parametrize("gold", [{i: {"close": 10} for i in range(120)}], indirect=True)
+def test_equal_average_and_warmup(gold):
+    package = gold[1]("G02", start_date="2018-08-06")
+    assert pd.read_parquet(package / "data/orders.parquet").empty
+    assert events(package)[4]["signal"] is None
+    assert events(package)[-1]["signal"] == 0
+
+
+@pytest.mark.parametrize("gold", [{"days": pd.bdate_range(
+    end="2019-01-10", periods=120).strftime("%Y-%m-%d").tolist()}], indirect=True)
+@pytest.mark.parametrize("next_session,expected", [("2019-01-11", None), ("2019-01-14", 0)])
+def test_truncated_or_holiday_week(gold, next_session, expected):
+    package = gold[1]("G02", next_session=next_session, initial_cash=100)
+    assert pd.read_parquet(package / "data/orders.parquet").empty
+    assert events(package)[-1]["signal"] == expected
