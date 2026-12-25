@@ -25,10 +25,10 @@
 
 路径参数按当前目录解析，跨目录传绝对路径并设 QUANT_PROJECT_ROOT（资料项目根）。浏览器登录信息留在原机。每次检查退出码、状态和缺项，不按输出目录存在推断完成。
 
-- 行情用 catalog --root 仓库 查看各版。coverage --root 仓库 --config 场景 查覆盖，bind --root 仓库 --snapshot 完整编号 --config 原配置 --out 新文件 另存。必要时提供 --calendar 独立交易日历。没有独立日历无法发现所有标的同时缺一天。基准集另选，不自动切换。
+- 行情用 catalog --root 仓库 查看各版。coverage --root 仓库 --config 运行配置（含行情编号和场景路径） 查覆盖，bind --root 仓库 --snapshot 完整编号 --config 原配置 --out 新文件 另存。必要时提供 --calendar 独立交易日历。没有独立日历无法发现所有标的同时缺一天。基准集另选，不自动切换。
 - prepare --security 代码 --end 日期 --out 新目录 可重复指定基金，只生成请求和导出程序。另获批准后才在研究空间运行。按 request.json 和 export.py 核对文件名前缀，取回 market-data.csv 与 corporate-actions.csv，核对字节数和摘要。保留原始 export_result 的 market_data 和 corporate_actions，在确认对应远端临时文件已清理后才补 remote_cleaned 为真，存 receipt.json。其余文件保持原样。receive --source 该目录 --root 隔离仓库，benchmarks --source 含清单的基准目录 --root 隔离仓库，分别执行并用 audit 复核。失败保留旧版，查清原因后原材料重试。
-- 本地 expand --baseline 场景 --axis 'parameters.TopK=[3,2]' 只展开，字段按策略替换。run --config 运行配置 每次一组。deliver --source 历史对象 --config 场景 --out 新目录 交付历史包。coverage --strategy 策略编号 --targets 已保存列表 可附 --cases 展开结果、--id 研究编号、--archive 已存研究。只核对输入页码，不声称远端齐全。受理不明先查状态，断网演练用 offline recover，禁止直接重复提交。
-- 分析 run 分别保存两端确定性报告和 report_sha256。parity --cloud 云包 --local 本地包 --cloud-report 云报告目录 --local-report 本地报告目录 --cloud-sha256 云摘要 --local-sha256 本地摘要 --market 行情仓库 --out 新目录 单列顺序、覆盖、费用与共同指标。人工审核记录在 study review，正式结果以聚宽为准。
+- 本地 expand --baseline 场景 --axis 'parameters.TopK=[3,2]' 只展开，字段按策略替换。run --config 运行配置 每次一组。deliver --source 历史对象 --config 场景 --out 新目录 交付历史包。coverage --strategy 策略编号 --targets 已保存列表 可附 --id 研究编号。传 --cases 展开结果或 --archive 已存研究时必须同时传 --id。只核对输入页码，不声称远端齐全。受理不明先查状态，断网演练用 offline recover，禁止直接重复提交。
+- 分析 expand --repository 项目根 --analysis-plan 计划文件 只展开现有计划。分析 run 分别保存两端确定性报告和 report_sha256。parity --cloud 云包 --local 本地包 --cloud-report 云报告目录 --local-report 本地报告目录 --cloud-sha256 云摘要 --local-sha256 本地摘要 --market 行情仓库 --out 新目录 单列顺序、覆盖、费用与共同指标。人工审核记录在 study review，正式结果以聚宽为准。
 - study question --id 编号 --strategy 策略编号 --text 目标 建档，study link --id 编号 --package 结果目录 逐次关联。study archive --id 编号 --archive 新目录 可重复附 --include 其他编号 和 --bundle 附件清单。探索可以不带附件。study show --id 编号 --archive 归档 或 study find --run-id 执行号 --archive 归档 在新位置重新校验。失败从完好原件另存，不覆盖损坏证据。可查不代表可复跑。
 
 附件清单为结构化文本，例子中的编号和摘要替换为实际值。路径相对清单且禁止越界，限无敏感信息的 UTF-8（统一字符编码）文本。complete 为真时须列全该研究运行并包含 plan、report、summary、conclusion（计划、报告、摘要、结论）四类。摘要校验文件内容，分析是否适用由助手核实。

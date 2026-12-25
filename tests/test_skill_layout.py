@@ -233,7 +233,8 @@ def test_research_discovery_and_command_reference(repo_root: Path) -> None:
         skill = repo_root / client / "skills/quant-research"
         entry = (skill / "SKILL.md").read_text("utf8")
         assert "references/commands.md" in entry
-        assert "研究归档" in entry.splitlines()[2]
+        assert any(line.startswith("description:") and "研究归档" in line
+                   for line in entry.split("---", 2)[1].splitlines())
         guide = (skill / "references/commands.md").read_text("utf8")
         for command in ("catalog", "bind", "receive", "benchmarks", "parity", "--bundle", "--targets"):
             assert command in guide

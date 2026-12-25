@@ -23,6 +23,11 @@ def _parser() -> argparse.ArgumentParser:
         description="Run the read-only standard quant analysis Skill backend"
     )
     commands = parser.add_subparsers(dest="command", required=True)
+    expand = commands.add_parser("expand", help="只展开既有分析计划，不执行回测")
+    expand.add_argument("--repository", type=Path, required=True)
+    expand.add_argument("--analysis-plan", type=Path, required=True)
+    from quant_analysis.analysis_plan import expand_analysis_plan
+    expand.set_defaults(handler=lambda args: expand_analysis_plan(args.repository, args.analysis_plan))
     run = commands.add_parser("run")
     run.add_argument("--repository", type=Path, required=True)
     run.add_argument("--package", type=Path, action="append", required=True)

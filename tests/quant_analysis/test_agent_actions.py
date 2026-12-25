@@ -14,6 +14,16 @@ BASE = STRATEGY / "research/baseline.json"
 SOURCE = STRATEGY / "backtests/115"
 
 
+def test_public_plan_preview(repo_root, capsys):
+    from analyze_quant_robustness import main as analyze
+
+    plan = repo_root / "joinquant/strategies/strategy-003/research/analysis-plan.json"
+    assert analyze(["expand", "--repository", str(repo_root), "--analysis-plan", str(plan)]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert len(result["scenarios"]) == 10
+    assert result["scenarios"][0]["scenario_id"] == "baseline"
+
+
 def test_numeric_expansion():
     cfg = read(BASE)
     axes = ["parameters.TargetVol=0.08:0.10:0.02", "parameters.TopK=[2,3]"]
