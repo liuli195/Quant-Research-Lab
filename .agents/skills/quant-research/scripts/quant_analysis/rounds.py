@@ -79,7 +79,7 @@ def _ledger(scenario):
         return None
     details = {row.date: json.loads(row.details_json or "{}") for row in events.itertuples()}
     fields = {"decision", "open_price"}
-    if scenario.params["gold_group"] in ("G04", "G05"):
+    if scenario.params["gold_group"] in ("G04", "G05", "G06"):
         fields.add("action")
     if any(not isinstance(info, dict) or any(info.get(k) is None for k in fields)
            for info in details.values()):
@@ -151,7 +151,8 @@ def _ledger(scenario):
             if not shares:
                 if "action" in fields and info["action"] not in (-1, -2):
                     raise ValueError("inconsistent exit action")
-                active["exit"] = {-1: "stop", -2: "channel"}.get(info.get("action"), "target")
+                exit_rule = "average" if scenario.params["gold_group"] == "G06" else "channel"
+                active["exit"] = {-1: "stop", -2: exit_rule}.get(info.get("action"), "target")
                 if active.get("carried"):
                     cross = active
                 else:

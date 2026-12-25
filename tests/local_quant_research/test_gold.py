@@ -124,14 +124,17 @@ def gold(repo_root, isolated_research_repo, request):
             new = create_snapshot(batch_ids=(changed.batch_id,), root=market, selection=selection)
             project.update(snapshot_id=new.snapshot_id)
         case = dict(scenario, gold_group=group, **changes)
-        if group in ("G04", "G05"):
+        if group in ("G04", "G05", "G06"):
             project.update(project_id="strategy-003", strategy=dict(
                 root="joinquant/strategies/strategy-003/research",
                 module="turtle_etf.strategy", symbol="MODULE"))
             case.update(project_id="strategy-003")
             case.pop("logic_sha256")
             case.pop("parameters")
-            case.setdefault("turtle", dict(entry_days=55, exit_days=20, stop_n=2., add_n=.5))
+            if group == "G06":
+                case.setdefault("stop_n", 2.)
+            else:
+                case.setdefault("turtle", dict(entry_days=55, exit_days=20, stop_n=2., add_n=.5))
         (root / "case.json").write_text(json.dumps(case))
         (root / "run.json").write_text(json.dumps(project))
         result = cli(root, LOCAL, "run", "--config", "run.json", ok=ok)
@@ -868,3 +871,62 @@ def test_three_blocked_split(gold):
     assert orders.filled.tolist() == [99900, 100, 499600]
     assert orders.action.tolist() == ["open", "open", "close"]
     assert rounds(root, package)["complete"] == 1
+
+
+@pytest.mark.parametrize("gold", [{**{i: {"low": 8} for i in range(80, 110)}, "asset": AI}], indirect=True)
+@pytest.mark.parametrize("delay", [0, 1])
+def test_fixed_entry(gold, delay):
+    root, run = gold
+    package = run("G06", execution=dict(additional_delay_days=delay))
+    cli(root, LOCAL, "verify", "--source", package)
+    cli(root, LOCAL, "read", "--source", package, "--table", "orders")
+    orders = pd.read_parquet(package / "data/orders.parquet")
+    assert orders.action.tolist() == ["open", "close"]
+    assert orders.filled.iloc[0] == (96000 if delay else 99900)
+    rows = events(package)
+    entry = rows[delay]
+    stop = orders.price.iloc[0] - 2*entry["frozen_n"]
+    assert all(row["stop"] == pytest.approx(stop) for row in rows[delay:6+delay])
+    assert all(row["units"] == 1 for row in rows[delay:6+delay])
+    assert rounds(root, package)["rounds"][0]["exit"] == "average"
+
+
+@pytest.mark.parametrize("gold", [split_case()], indirect=True)
+def test_fixed_split_stop(gold):
+    root, run = gold
+    package = run("G06", next_session="2022-01-24")
+    rows = events(package)
+    assert rows[4]["stop"] == pytest.approx(rows[0]["stop"] / 5)
+    assert rows[5]["signal"] == -1
+    orders = pd.read_parquet(package / "data/orders.parquet")
+    assert orders.filled.tolist() == [99900, 499500]
+    study = rounds(root, package)
+    assert study["rounds"][0]["exit"] == "stop"
+    assert study["stop_events"][0]["price"] == pytest.approx(1.8 * .9995)
+
+
+@pytest.mark.parametrize("gold", [{110: {"high_limit": 10}, 116: {"low_limit": 9},
+                                   117: {"high": 12, "close": 12}}], indirect=True)
+def test_fixed_block_reentry(gold):
+    root, run = gold
+    package = run("G06")
+    rows = events(package)
+    assert rows[0]["decision"] == 3 and rows[0]["stop"] == 0
+    assert rows[1]["units"] == 1
+    assert rows[6]["decision"] == 3 and rows[6]["stop"] == rows[1]["stop"]
+    assert rows[7]["units"] == 0 and rows[7]["stop"] == 0
+    assert rows[8]["units"] == 1 and rows[8]["first_fill"] != rows[1]["first_fill"]
+    study = rounds(root, package)
+    assert study["rounds"][0]["exit"] == "stop"
+    assert [x["basis"] for x in study["stop_events"]][:2] == ["blocked_close", "fill"]
+
+
+def test_fixed_reject_turtle(gold):
+    assert "invalid_fixed_stop" in gold[1]("G06", turtle={"add_n": .5}, ok=False)
+
+
+@pytest.mark.parametrize("gold", [{90: {"high": 150}, 115: {"close": 9.4}}], indirect=True)
+def test_fixed_ignore_channel(gold):
+    rows = events(gold[1]("G06"))
+    assert rows[5]["units"] == 1 and rows[5]["signal"] == 0
+    assert rows[6]["signal"] == -2
