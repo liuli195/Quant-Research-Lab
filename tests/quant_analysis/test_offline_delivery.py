@@ -155,3 +155,100 @@ def test_wrong_archive_fee_and_missing_field(tmp_path):
     cfg.pop("commission")
     with pytest.raises(ValueError):
         check_scenario(cfg, doc, root)
+
+
+def sim_command(project, tmp_path):
+    source = project / "simulations/simulation-001"
+    doc = read(source / "manifest.json")
+    cfg = read(PROJECT / "research/simulation.json")
+    if project != PROJECT:
+        cfg.pop("initial_cash")
+    snap = doc["streams"]["data"]["cursor"]
+    cfg.update(project_id=project.name, snapshot=snap, logic_sha256=doc["code"]["sha256"],
+               history=doc["code"]["history_versions"], start_date=read(source / "params.json")["start_date"],
+               end_date=doc["streams"]["data"]["cursors"]["results"][:10])
+    from scripts.research.delivery import save
+    path = tmp_path / "input.json"
+    save(path, cfg)
+    return ["deliver", "--source", str(source), "--snapshot", snap,
+            "--config", str(path), "--out", str(tmp_path / "result")]
+
+
+@pytest.mark.real
+def test_simulation_delivery_keeps_raw_and_closes_once(tmp_path, capsys):
+    from scripts.research.local_quant_research.cli import main
+    command = sim_command(PROJECT, tmp_path)
+    assert main(command) == 0
+    receipt = json.loads(capsys.readouterr().out)
+    out = Path(command[-1])
+    doc = read(out / "manifest.json")
+    assert receipt["package"]["coverage"] == doc["coverage"]
+    raw = pd.read_parquet(next((out / "source").rglob("results.parquet")))
+    closed = raw.time[raw.time.str[11:13] >= "15"].str[:10]
+    assert doc["coverage"]["end"] == closed.max()
+    assert doc["coverage"]["excluded"] == sorted(set(raw.time.str[:10]) - set(closed))
+    assert doc["rows"]["results"] == doc["rows"]["balances"] == closed.nunique()
+    assert not doc["coverage"]["missing"]["positions"]
+    assert doc["cash_flow"]["events"][0]["amount"] == 700000
+    assert main(["verify", "--source", str(out)]) == 0
+    capsys.readouterr()
+    assert main(command) == 0
+    assert json.loads(capsys.readouterr().out)["reused"]
+
+    from scripts.research.delivery import inventory
+
+    def reseal():
+        doc.pop("package_sha256")
+        doc["files"] = inventory(out)
+        doc["package_sha256"] = digest(doc)
+        (out / "manifest.json").write_text(json.dumps(doc), encoding="utf8")
+
+    doc["coverage"]["end"] = "1900-01-01"
+    reseal()
+    with pytest.raises(ValueError, match="coverage"):
+        validate(out)
+    doc["coverage"] = receipt["package"]["coverage"]
+    raw.loc[0, "returns"] += 1
+    raw.to_parquet(out / "data/results.parquet", index=False)
+    doc["rows"]["results"] = len(raw)
+    reseal()
+    with pytest.raises(ValueError, match="facts"):
+        validate(out)
+
+
+def test_close_projection_and_restored_tail():
+    from scripts.research.delivery import simulation_tables
+    dates = ["2026-01-05 15:00", "2026-01-06 08:00"]
+    frames = dict(results=pd.DataFrame(dict(time=dates)),
+                  balances=pd.DataFrame(dict(time=dates, cash=[1, 2], total_value=[2, 2])),
+                  positions=pd.DataFrame(dict(time=["2026-01-05 09:00", dates[0], dates[0]],
+                                              security=["x", "y", "z"], side="long", pindex=0)),
+                  orders=pd.DataFrame(dict(time=["2026-01-05 09:30", dates[1]])))
+    params = dict(start_date="2026-01-05", end_date="2026-01-06")
+    tables, scope = simulation_tables(frames, params)
+    assert tables["positions"].security.tolist() == ["y", "z"]
+    assert len(tables["orders"]) == 1 and scope["excluded"] == ["2026-01-06"]
+    for name in ("results", "balances"):
+        frames[name].loc[1, "time"] = "2026-01-06 16:00"
+    tables, scope = simulation_tables(frames, params)
+    assert len(tables["orders"]) == 2 and not scope["missing"]["positions"]
+    frames["results"].loc[0, "time"] = "2026-01-05 08:00"
+    with pytest.raises(ValueError, match="missing close"):
+        simulation_tables(frames, params)
+
+
+@pytest.mark.real
+def test_publish_failure_is_retryable(tmp_path, monkeypatch):
+    from scripts.research.market_data import storage
+    command = sim_command(PROJECT, tmp_path)
+    out = Path(command[-1])
+    def publish():
+        return deliver(Path(command[2]), out, Path(command[6]), command[4])
+    def fail(*args):
+        raise OSError("interrupted")
+    with monkeypatch.context() as patch:
+        patch.setattr(storage, "publish_directory", fail)
+        with pytest.raises(OSError, match="interrupted"):
+            publish()
+    assert not out.exists()
+    assert publish()["delivery_id"] == validate(out)["delivery_id"]

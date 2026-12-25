@@ -4,6 +4,7 @@ import hashlib
 import json
 import shutil
 import uuid
+from tempfile import TemporaryDirectory
 from pathlib import Path
 
 import pandas as pd
@@ -13,6 +14,8 @@ from scripts.research.result_contract import is_valid_scenario_id
 from scripts.research.result_package import validate_result_package
 
 VERSION = "research-delivery/1"
+SIM_VERSION = "research-delivery/2"
+VERSIONS = (VERSION, SIM_VERSION)
 TABLES = ("results", "balances", "positions", "orders")
 
 
@@ -55,7 +58,7 @@ def check_tree(root):
         if item.is_file():
             files.add(item.relative_to(root).as_posix())
     doc = read(root / "manifest.json")
-    expected = (set(doc["files"]) if doc["schema_version"] == VERSION
+    expected = (set(doc["files"]) if doc["schema_version"] in VERSIONS
                 else {f["path"] for f in references(doc)})
     if files != expected | {"manifest.json"}:
         raise ValueError("unlisted or missing package files")
@@ -79,16 +82,104 @@ def inventory(root):
     return files
 
 
-def daily(frame):
+def _times(frame):
     times = pd.to_datetime(frame.time, format="mixed", errors="raise")
-    if times.isna().any() or times.duplicated().any():
+    if times.isna().any():
         raise ValueError("ambiguous observation")
-    ordered = frame.loc[times.sort_values().index]
-    days = times.loc[ordered.index].dt.normalize()
-    result = ordered.loc[~days.duplicated(keep="last")]
-    if (times.loc[result.index].dt.hour < 15).any():
+    return times
+
+
+def daily(frame):
+    times = _times(frame)
+    if times.duplicated().any():
+        raise ValueError("ambiguous observation")
+    ordered = times.sort_values()
+    last = ordered[~ordered.dt.normalize().duplicated(keep="last")]
+    if (last.dt.hour < 15).any():
         raise ValueError("missing close")
-    return result.reset_index(drop=True)
+    return frame.loc[last.index].reset_index(drop=True)
+
+
+def simulation_tables(frames, params):
+    """Project verified observations once for both publishing and reopening."""
+    returns = frames["results"]
+    times = _times(returns)
+    if returns.empty or times.duplicated().any():
+        raise ValueError("empty or ambiguous returns")
+    tail = times.max()
+    if str(tail.date()) != params["end_date"]:
+        raise ValueError("unexpected last observation")
+    excluded = []
+    if tail.hour < 15:
+        excluded.append(str(tail.date()))
+        returns = returns[times < tail.normalize()]
+    if returns.empty:
+        raise ValueError("missing close")
+    results = daily(returns)
+    days = set(results.time.str[:10])
+    start, end = min(days), max(days)
+    if start != params["start_date"]:
+        raise ValueError("missing opening observation")
+
+    def in_period(name):
+        frame = frames[name]
+        dates = _times(frame).dt.strftime("%Y-%m-%d")
+        if set(dates) - days - set(excluded):
+            raise ValueError("unmatched return dates: " + name)
+        return frame[dates.isin(days)].reset_index(drop=True)
+
+    balances = daily(in_period("balances"))
+    if set(balances.time.str[:10]) != days:
+        raise ValueError("missing balance close")
+    positions = in_period("positions")
+    stamp = _times(positions)
+    last = stamp.groupby(stamp.dt.normalize()).transform("max")
+    positions = positions[(stamp == last) & (stamp.dt.hour >= 15)].reset_index(drop=True)
+    keys = ["time", "security", "side", "pindex"]
+    if not positions.empty and positions.duplicated(keys).any():
+        raise ValueError("ambiguous position")
+    empty = balances[balances.total_value == balances.cash].time.str[:10]
+    missing = sorted(days - set(positions.time.str[:10]) - set(empty))
+    if missing:
+        raise ValueError("missing position close")
+    scope = dict(start=start, end=end, source_end=params["end_date"], excluded=excluded,
+                 missing=dict(balances=[], positions=[]))
+    return dict(results=results, balances=balances, positions=positions,
+                orders=in_period("orders")), scope
+
+
+def _source_tables(db, raw):
+    frames = {}
+    for name in TABLES:
+        path = raw / db.source.data_prefix / (name + ".parquet")
+        frame = pd.read_parquet(path) if path.exists() else db.connection.table(name).df()
+        if len(frame) != db.source.manifest["datasets"][name]["rows"]:
+            raise ValueError("row count mismatch")
+        frames[name] = frame
+    return frames
+
+
+def _events(raw, original, results):
+    logs = original["datasets"].get("attribution_log", {})
+    if logs.get("status") != "complete" or not logs.get("rows"):
+        return None, []
+    path, = [raw / f["path"] for f in logs["files"] if f["path"].endswith(".parquet")]
+    events = pd.read_parquet(path)
+    days = results.time.astype(str).str[:10]
+    table = pd.DataFrame(dict(time=events.current_dt, event_type=events.event,
+        event_id=[str(i) for i in range(len(events))], security=events.get("etf"),
+        reason_code=events.get("action"), details_json=events.apply(
+            lambda row: row.dropna().to_json(force_ascii=False, double_precision=15), axis=1)))
+    mask = table.time.str[:10].between(days.min(), days.max())
+    flows = [dict(time=v.current_dt, amount=v.amount)
+             for v in events[mask & (events.event == "cash_adjustment")].itertuples()]
+    return table[mask].reset_index(drop=True), flows
+
+
+def _opening(params, results, balances):
+    opening = params.get("initial_cash")
+    return bool(opening and not balances.empty and results.time[0][:10] == balances.time[0][:10]
+                and abs(balances.total_value[0]/opening-1-results.returns[0]) <= 1e-6)
 
 
 def references(value):
@@ -185,7 +276,7 @@ def check_scenario(params, doc, raw, proof=None):
 
 def validate(root):
     doc = read(root / "manifest.json")
-    if doc.get("schema_version") != VERSION:
+    if doc.get("schema_version") not in VERSIONS:
         return validate_result_package(root)
     if "events_contract" in doc and doc["events_contract"] != "events/1":
         raise ValueError("unknown event contract")
@@ -221,6 +312,27 @@ def validate(root):
             observed = event_metadata(pd.read_parquet(root / "data/events.parquet"))
             if any(ext.get(k) != value for k, value in observed.items()):
                 raise ValueError("event metadata mismatch")
+        if doc["schema_version"] == SIM_VERSION:
+            if src.kind != "joinquant_simulation" or not doc["snapshot_id"]:
+                raise ValueError("wrong simulation identity")
+            expected, scope = simulation_tables(_source_tables(db, raw), params)
+            if doc.get("coverage") != scope:
+                raise ValueError("changed simulation coverage")
+            events, flows = _events(raw, src.manifest, expected["results"])
+            if (doc["cash_flow"] != flow_evidence(doc["snapshot_id"], flows)
+                    or doc["opening_verified"] != _opening(params, expected["results"], expected["balances"])):
+                raise ValueError("changed account evidence")
+            if events is not None:
+                if not ext or not events.equals(pd.read_parquet(root / "data/events.parquet")):
+                    raise ValueError("changed simulation events")
+            elif ext:
+                raise ValueError("unexpected simulation events")
+        elif "coverage" in doc:
+            raise ValueError("unexpected coverage")
+        elif src.kind == "joinquant_simulation":
+            # Old packages could only have been published with both daily series closed.
+            for key in ("results", "balances"):
+                daily(pd.read_parquet(raw / src.data_prefix / (key + ".parquet")))
         for name in TABLES:
             if not (root / "data" / (name + ".parquet")).is_file():
                 raise ValueError("missing common table")
@@ -229,6 +341,10 @@ def validate(root):
             original = raw / src.data_prefix / data.name
             if len(frame) != doc["rows"][name]:
                 raise ValueError("wrong delivered row count")
+            if doc["schema_version"] == SIM_VERSION:
+                if not expected[name].equals(frame):
+                    raise ValueError("delivered facts differ from source: " + name)
+                continue
             if original.exists() and sha(data) != sha(original):
                 if not doc["snapshot_id"] or name not in ("results", "balances") or not (
                         daily(pd.read_parquet(original)).equals(frame)):
@@ -249,6 +365,18 @@ def deliver(source, out, config, snapshot=None, proof=None):
     source, out = source.resolve(), out.resolve()
     if out.exists() or source in out.parents:
         raise ValueError("need a new independent destination")
+    from .market_data.storage import publish_directory
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=out.parent) as tmp:
+        stage = Path(tmp) / "package"
+        doc = _build(source, stage, config, snapshot, proof)
+        if out.exists():
+            raise FileExistsError(out)
+        publish_directory(stage, out)
+    return doc
+
+
+def _build(source, out, config, snapshot, proof):
     with open_analysis_database(source, snapshot_id=snapshot) as db:
         src = db.source
         if src.kind == "local_research":
@@ -277,49 +405,28 @@ def deliver(source, out, config, snapshot=None, proof=None):
         save(out / "config/scenario.json", params)
         data = out / "data"
         data.mkdir()
-        rows = {}
-        for name in TABLES:
+        frames = _source_tables(db, raw)
+        simulation = src.kind == "joinquant_simulation"
+        if simulation:
+            frames, scope = simulation_tables(frames, params)
+        for name, frame in frames.items():
             target = data / (name + ".parquet")
             path = raw / src.data_prefix / target.name
-            if path.exists():
+            if not simulation and name in ("results", "balances") and len(daily(frame)) != len(frame):
+                raise ValueError("unexpected intraday results")
+            if not simulation and path.exists():
                 shutil.copyfile(path, target)
             else:
-                db.connection.table(name).df().to_parquet(target, index=False)
-            frame = pd.read_parquet(target)
-            if len(frame) != original["datasets"][name]["rows"]:
-                raise ValueError("row count mismatch")
-            if name in ("results", "balances"):
-                reduced = daily(frame)
-                if len(frame) != len(reduced):
-                    if not snapshot:
-                        raise ValueError("unexpected intraday results")
-                    reduced.to_parquet(target, index=False)
-                frame = reduced
-            rows[name] = len(frame)
+                frame.to_parquet(target, index=False)
+        rows = {name: len(frame) for name, frame in frames.items()}
         extensions = {}
-        flows = []
-        logs = original["datasets"].get("attribution_log", {})
-        if logs.get("status") == "complete" and logs.get("rows"):
-            path, = [raw / f["path"] for f in logs["files"] if f["path"].endswith(".parquet")]
-            events = pd.read_parquet(path)
-            for event in events[events.event == "cash_adjustment"].itertuples():
-                flows.append(dict(time=event.current_dt, amount=event.amount))
-            table = pd.DataFrame(dict(time=events.current_dt, event_type=events.event,
-                event_id=[str(i) for i in range(len(events))], security=events.get("etf"),
-                reason_code=events.get("action"), details_json=events.apply(
-                    lambda row: row.dropna().to_json(force_ascii=False, double_precision=15), axis=1)))
-            # Lifecycle events can fall before the first trading day. Keep them in source.
-            days = pd.read_parquet(data / "results.parquet").time.astype(str).str[:10]
-            table = table[table.time.str[:10].between(days.min(), days.max())]
+        table, flows = _events(raw, original, frames["results"])
+        if table is not None:
             dest = data / "events.parquet"
             table.to_parquet(dest, index=False)
             extensions["events"] = dict(**event_metadata(table), status="complete", schema=[dict(name=k) for k in table],
                 files=[dict(path="data/events.parquet", sha256=sha(dest))])
-        results = pd.read_parquet(data / "results.parquet")
-        balances = pd.read_parquet(data / "balances.parquet")
-        opening = params.get("initial_cash")
-        verified = bool(opening and results.time[0][:10] == balances.time[0][:10]
-                        and abs(balances.total_value[0]/opening-1-results.returns[0]) <= 1e-6)
+        verified = _opening(params, frames["results"], frames["balances"])
         flow = flow_evidence(snapshot, flows)
         doc = dict(opening_verified=verified, cash_flow=flow, schema_version=VERSION, condition=digest(params), rows=rows,
             object=dict(kind=src.kind, status="complete", strategy_id=params["project_id"],
@@ -327,6 +434,8 @@ def deliver(source, out, config, snapshot=None, proof=None):
             delivery_id=uuid.uuid4().hex,
             snapshot_id=snapshot, source_sha256=sha(raw / "manifest.json"),
             extensions=extensions, files=inventory(out))
+        if simulation:
+            doc.update(schema_version=SIM_VERSION, coverage=scope)
         if extensions:
             doc["events_contract"] = "events/1"
         if proof is not None:
