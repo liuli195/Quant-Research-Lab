@@ -201,14 +201,14 @@ TBD - created by archiving change add-joinquant-archive-sync. Update Purpose aft
 - **WHEN** 调用者指定策略、运行、数据集、字段和时间范围
 - **THEN** 系统只生成该范围的 CSV，并记录来源文件摘要和过滤条件
 ### Requirement: 仓库 Skill 必须提供统一同步入口
-仓库 MUST 只在 `.agents/skills/joinquant-archive-sync/` 保存一份真实 Skill（技能）目录，并在其中自包含 `SKILL.md`、Python CLI（命令行接口）、运行依赖和参考资料。`.claude/skills/joinquant-archive-sync` MUST 使用同仓库相对 SymbolicLink（符号链接）指向该目录；不得创建 Plugin（插件）、marketplace（市场）、第二份同步脚本或缓存更新层。认证、抓取、解析、落盘、完整性校验和查询逻辑 MUST 只实现一次，Codex、Claude 和人工命令 MUST 调用该同一入口；系统 MUST NOT 提供 Windows 任务计划程序调用入口。
+仓库 MUST 只在 `.agents/skills/quant-research/` 保存一份真实 Skill（技能）目录，并在其中自包含 `SKILL.md`、Python CLI（命令行接口）、运行依赖和参考资料。`.claude/skills/quant-research` MUST 使用同仓库相对 SymbolicLink（符号链接）指向该目录；不得创建 Plugin（插件）、marketplace（市场）、第二份同步脚本或缓存更新层。认证、抓取、解析、落盘、完整性校验和查询逻辑 MUST 只实现一次，Codex、Claude 和人工命令 MUST 调用该同一入口；系统 MUST NOT 提供 Windows 任务计划程序调用入口。
 
 #### Scenario: Agent 调用 Skill 同步回测
 - **WHEN** Agent 通过 Skill 传入策略和一个回测详情链接
 - **THEN** Skill 调用同一 CLI 完成同步并返回对象目录、各数据集状态和例外，不包含第二套抓取逻辑
 
 #### Scenario: Codex 和 Claude 发现同一 Skill
-- **WHEN** 分别从 Codex 和 Claude 项目入口加载 `joinquant-archive-sync`
+- **WHEN** 分别从 Codex 和 Claude 项目入口加载 `quant-research`
 - **THEN** 两端解析到同一仓库目录，且 `SKILL.md` 与执行脚本的 SHA256 完全一致
 ### Requirement: 正式运行必须保持在聚宽云端
 系统 MUST 只进行策略编写辅助、资料同步、本地归档、查询和复盘，不得在本地把任何结果声明为正式回测或模拟交易结果。

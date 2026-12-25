@@ -45,3 +45,7 @@ study question --id demo07 --strategy strategy-001 --text 仅验归档，study l
 08 复核。两端从 input8 收到相同 b02c0c96，在隔离工作区行情根再次接收同材料获同编号。用各自 bound.json（两份内容相同）和 expand --baseline 原场景 --axis 'parameters.TopK=[3,2]' --select case-1 --out .local/finish/sel8.json，另存场景路径已替换的 selected8.json。两端 run --config 该文件，执行 63b45542 首次新算、另端复用。用同一场景 deliver 115，study link 绑定 18fd571b 和 63b45542。原完整分析计划只接受 baseline，传 case-1 明确拒绝，未冒充原计划。改用 compare --package 云包 --other 本地包 --table 逐表核对，结果和余额各 1289、持仓 2386 全同，成交 376/378，仅两笔顺序不同。两端 study archive --id bound08 --bundle 指向演练场景、四表摘要报告、汇总、结论。复制到新位置后 study show 核验两份结果与四附件，行情可读。[第一端](../../../.local/finish/recover.agents.json)和[第二端](../../../.local/finish/recover.claude.json)仅本机验证期可用。
 
 分析公开入口 expand --repository . --analysis-plan joinquant/strategies/strategy-003/research/analysis-plan.json 复用原函数，得到[十组独立参数](../../../.local/finish/turtle.json)（仅本机验证期），未执行回测。
+
+## 门禁二确认
+
+08 两项独立审查均复核到 3cbdcdb。真实文件导入检查归入已有写盘组，固定基线的 14 组本机检查通过，另跑全部测试 497 项通过，4 条依赖库日期单位弃用提示。两端均能读回归档，损坏附件拒绝，完整副本恢复。正式规格与批准预览一致，5 份规格增 8 条、改 5 条，共 97 条，通过校验。验证期临时回执仅在独立工作区保留至清理，本文记录为长期摘要。
