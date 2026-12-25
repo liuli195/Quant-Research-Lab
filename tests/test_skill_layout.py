@@ -171,7 +171,7 @@ def test_build_and_verify_covers_joinquant_docs_sync(repo_root: Path) -> None:
     assert "verify.docs-unit" not in config["verify"]["realChecks"]
 
 
-def test_build_and_verify_covers_local_quant_research_without_local_data(
+def test_build_and_verify_covers_required_checks_without_local_data(
     repo_root: Path,
 ) -> None:
     config = json.loads(

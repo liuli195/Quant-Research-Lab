@@ -27,7 +27,7 @@
 
 |票|沿用与调整处|核对结果和最高层验证|
 |---|---|---|
-|01|tests/test_skill_layout.py、.build-and-verify/config.json、四份 SKILL.md|原固定总数断言已移除。补必要检查集合，真实帮助及旧档读回作迁移基线。|
+|01|[tests/test_skill_layout.py](../../../tests/test_skill_layout.py)、[.build-and-verify/config.json](../../../.build-and-verify/config.json)、四份 SKILL.md|原固定总数断言已移除。补必要检查集合，真实帮助及旧档读回作迁移基线。|
 |02|scripts/research 下 runner.py 473、488～556、604 附近及 cli.py 动作表，三个策略的本地导入，delivery.py 与聚宽 trial.py|迁入包内保留 scripts.research 逻辑名。纯参数、源码生成和回执校验共用，浏览器与写入保留原入口，避免双向引用。分别从两端独立运行。|
 |03|market_data 的 query、cli、benchmark_sets 和原场景检查|保留严格选版，命令证明旧新版独立，日期不齐时披露。|
 |04|joinquant_export、storage、economic_returns 与基准构建|导出请求与材料导入独立。明确核对 corporate_actions.status 与编号，分红撤销不猜日期。重读后才发布。|
@@ -36,9 +36,9 @@
 |07|study_archive.py、result_package、原 archive.py 和 history|复用既有研究登记及去重。增加自愿附件和完整分析核验，在新目录查回，区分可查与可复跑。|
 |08|两端发现路径、技能元数据、命令参考、项目指引、验证触发范围|聚宽旧入口缺 agents/openai.yaml，动作说明不全。新包覆盖准备、演练、预检、创建、检查、上传、提交、查询、收取及停止条件。两端分别验收。|
 
-迁移同时检查 requirements.txt 和 scripts/setup-worktree.ps1 对旧聚宽清单的引用。复用依赖版本，先校验环境，不隐式升级或刷新主环境。用户已确认仓库外没有必须保留的旧路径。本机计划任务未发现直接匹配。第 02 票一次迁移内部调用和两端入口，交付旧路径、旧动作、新命令、参数变化对照表，不留转发。第 08 票逐行复验。失败切回原入口和只读旧材料，保留失败证据。
+迁移同时检查 [requirements.txt](../../../requirements.txt) 和 [scripts/setup-worktree.ps1](../../../scripts/setup-worktree.ps1) 对旧聚宽清单的引用。复用依赖版本，先校验环境，不隐式升级或刷新主环境。用户已确认仓库外没有必须保留的旧路径。本机计划任务未发现直接匹配。第 02 票一次迁移内部调用和两端入口，交付旧路径、旧动作、新命令、参数变化对照表，不留转发。第 08 票逐行复验。失败切回原入口和只读旧材料，保留失败证据。
 
-现行 myspec/specs/local-quant-research-workflow/spec.md 第 10、160 行涉及目录和隔离。门禁二预览调整物理存放要求，保留单次单场景、本地不依赖分析、策略不导入分析、分析不联网。同步盘点行情、归档、分析与文档规格，逐项说明变更或不变。当前只写需求。
+现行 [myspec/specs/local-quant-research-workflow/spec.md](../../../myspec/specs/local-quant-research-workflow/spec.md) 第 10、160 行涉及目录和隔离。门禁二预览调整物理存放要求，保留单次单场景、本地不依赖分析、策略不导入分析、分析不联网。同步盘点行情、归档、分析与文档规格，逐项说明变更或不变。当前只写需求。
 
 ## 流程证据与恢复点
 
