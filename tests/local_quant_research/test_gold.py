@@ -673,3 +673,14 @@ def test_prior_dates_and_opening(gold):
     other = run("G00", initial_cash=1230000, **common)
     assert "frozen settings" in cli(root, ANALYZE, "metric", "--metric", "rounds",
         "--package", other, "--prior-package", prior, ok=False)
+
+
+def test_unverified_initial_balance(gold):
+    from tests.local_quant_research.test_analysis_data_views import _write_result_package
+    root, _ = gold
+    case = dict(project_id="minimal", scenario_id="baseline", gold_group="G02",
+                initial_cash=101, calendar=["2024-01-02", "2024-01-03"],
+                universe=[dict(security=GOLD, asset_group="gold")])
+    package = _write_result_package(root / "wrong-opening", strategy_id="minimal", scenario=case)
+    assert "unverified opening" in cli(root, ANALYZE, "metric", "--package", package,
+                                        "--metric", "rounds", ok=False)
