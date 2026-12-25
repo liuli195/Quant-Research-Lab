@@ -514,10 +514,108 @@ def weekly(dates):
     return np.flatnonzero(~weeks.duplicated(keep="last"))
 
 
+from scripts.research.local_quant_research import single_asset
+from scripts.research.local_quant_research.single_asset import submit
+
+
+def place_target(view, inputs, params, state, trace, orders):
+    bars, targets = inputs
+    costs, threshold, hold = params
+    decision, requested = trace
+    pending, = state
+    i = view.row
+    if not np.isnan(targets[i]):
+        pending[0] = targets[i]
+    weight = pending[0]
+    if np.isnan(weight):
+        return
+    requested[i] = weight
+    held = view.positions[0]
+    opening = bars[i, 0]
+    equity = view.cash + held * opening
+    if ((hold and weight > 0 and held > 0) or (weight == 0 and held == 0)
+            or abs(weight - held * opening / equity) < threshold):
+        decision[i] = 6
+        pending[0] = np.nan
+        return
+    decision[i] = submit(view, bars, costs, orders, int(equity * weight / opening) - held)
+    if decision[i] == 4 and weight > 0 and held > 0:
+        pending[0] = np.nan
+
+
+def target_filled(event, inputs, params, state, trace, orders):
+    if event.status == 1:
+        state[0][0] = np.nan
+    else:
+        trace[0][event.row] = 5
+
+
+def gold_target(group, series, params):
+    close = series.close
+    if group == "G01":
+        prices = history({"518880.XSHG": series}, series.index[-1], params)
+        return float(signal(prices, params)["final_weights"][0])
+    if len(close) < 100:
+        return None
+    if close.iloc[-1] <= close.iloc[-100:].mean():
+        return 0.
+    if group == "G03" and any(close.iloc[-1] <= close.iloc[-n:].mean() for n in (20, 40)):
+        return None
+    return 1.
+
+
+def prepare_gold(snapshot, config):
+    group = config["gold_group"]
+    if group not in ("G00", "G01", "G02", "G03"):
+        raise ValueError("invalid rotation group")
+    symbol = "518880.XSHG"
+    full, frame = single_asset.market(snapshot, config, symbol)
+    params = dict(config["parameters"])
+    if group == "G01":
+        if (params["ExecutionTimingMode"] != "weekend-close-signal-next-open"
+                or params["fq_mode"] is not None or params["use_real_price"]):
+            raise ValueError("unsupported execution conditions")
+        index = params["etf_pool"].index(symbol)
+        for key, value in list(params.items()):
+            if key.endswith("_by_etf") and value is not None:
+                params[key] = [value[index]]
+        params.update(etf_pool=[symbol], MaxWeight=1., MaxTotalWeight=1.)
+    delay = config["delay_days"]
+    offset = len(full) - len(frame)
+    targets = np.full(len(frame), np.nan)
+    context = [dict(signal=None, due=None) for _ in frame.index]
+    if group == "G00":
+        if delay < len(frame):
+            targets[delay] = 1.
+    else:
+        days = full.index
+        next_day = pd.Timestamp(config["next_session"])
+        if next_day <= days[-1]:
+            raise ValueError("invalid next session")
+        weeks = days.append(pd.DatetimeIndex([next_day])).to_period("W-FRI")
+        tradable = full.loc[~full.paused.astype(bool)]
+        for i in range(max(0, offset - 1), len(full)):
+            if weeks[i] == weeks[i + 1] or full.paused.iloc[i]:
+                continue
+            target = gold_target(group, tradable.loc[:days[i]], params)
+            if i >= offset:
+                context[i-offset]["signal"] = target
+            due = i + 1 + delay - offset
+            if target is not None and due < len(frame):
+                targets[due] = target
+                context[due]["due"] = str(days[i].date())
+    threshold = params["RebalanceThreshold"] if group == "G01" else 0.
+    return single_asset.prepare(frame, config, place_target, target_filled, None,
+                                (targets,), (threshold, group != "G01"),
+                                (np.array([np.nan]),), ("decision", "requested"), context)
+
+
 class Rotation:
     descriptor = StrategyDescriptor("strategy-001", "1", ("rotation",), {"frequency": "1d"})
 
     def prepare(self, snapshot, config):
+        if "gold_group" in config:
+            return prepare_gold(snapshot, config)
         params = config["parameters"]
         pool = tuple(params["etf_pool"])
         if (params["ExecutionTimingMode"] != "weekend-close-signal-next-open"
@@ -568,6 +666,8 @@ class Rotation:
         return None
 
     def build_extensions(self, prepared, execution):
+        if prepared.primary_program.program_id == "single_asset":
+            return single_asset.events(prepared, execution, "rotation")
         dates, plans = prepared.context
         trace = execution.final.trace
         values = execution.final.ledger.value["total_value"]
