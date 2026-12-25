@@ -262,7 +262,14 @@ def package_returns(package: PackageSource) -> pd.Series:
         index=times.loc[comparable].dt.normalize(),
         name="return",
     )
-    if package.capabilities.get("opening", {}).get("verified"):
+    verified = package.capabilities.get("opening", {}).get("verified")
+    if "gold_group" in package.params:
+        initial = float(package.params["initial_cash"])
+        values = pq.read_table(data / "balances.parquet", columns=["total_value"]).to_pandas()
+        if not np.allclose(values.total_value, initial * (1 + cumulative), atol=.01, rtol=0):
+            raise UnifiedAnalysisError("unverified opening value")
+        verified = True
+    if verified:
         opening = results.iloc[0]
         day = pd.Timestamp(opening.time).normalize()
         if day not in returns.index:
@@ -316,7 +323,12 @@ def _package_attribution_events(package: PackageSource) -> pd.DataFrame:
     return events
 
 
-def load_package_scenario(package: PackageSource) -> ScenarioInput:
+def load_package_scenario(package: PackageSource, prior_path=None) -> ScenarioInput:
+    from .holdout import validation
+    return validation(package, _full_scenario(package), prior_path, _full_scenario)
+
+
+def _full_scenario(package: PackageSource) -> ScenarioInput:
     returns, balances, positions, orders = _load_common_facts(package)
     attribution_status = str(package.capabilities["attribution"]["status"])
     return ScenarioInput(
@@ -900,6 +912,9 @@ def _fixed_and_rolling(
     rolling = analyses["rolling"]
     start = baseline.returns.index.min()
     last = baseline.returns.index.max()
+    if "gold_group" in baseline.params:
+        start = pd.Timestamp(baseline.params["start_date"])
+        last = pd.Timestamp(baseline.params["end_date"])
     rolling_metrics: list[Mapping[str, object]] = []
     while True:
         stop = start + pd.DateOffset(years=int(rolling["window_years"])) - pd.Timedelta(days=1)
@@ -1009,6 +1024,12 @@ def _bootstrap(
     evidence: list[ScenarioResult] = []
     thresholds = definition["thresholds"]
     for block_size in definition["block_sizes"]:
+        if len(returns) < block_size:
+            row, result = _unavailable_result(f"bootstrap-block-{block_size}", "block_bootstrap",
+                                             "insufficient_block_observations")
+            rows.append(row)
+            evidence.append(result)
+            continue
         paths = block_bootstrap(
             returns.to_numpy(dtype=np.float64),
             block_size=int(block_size),
@@ -1165,6 +1186,11 @@ def _cvar(
     base = returns.to_numpy(dtype=np.float64)
     for definition in definitions:
         horizon = int(definition["horizon_days"])
+        if len(base) < horizon:
+            row, result = _unavailable_result(str(definition["id"]), "cvar", "insufficient_tail_observations")
+            rows.append(row)
+            evidence.append(result)
+            continue
         samples = base if horizon == 1 else rolling_compound_returns(base, window=horizon)
         tail = float(len(samples) * (1.0 - float(definition["confidence"])))
         sufficient = tail >= float(definition["minimum_tail_observations"])
@@ -1275,6 +1301,7 @@ def run_standard_analysis(
     package_paths: Sequence[Path],
     analysis_plan_path: Path,
     benchmark_manifest_path: Path,
+    prior_path: Path | None = None,
 ) -> dict[str, object]:
     root = Path(repo_root).resolve()
     try:
@@ -1322,8 +1349,12 @@ def run_standard_analysis(
             raise UnifiedAnalysisError(
                 f"result package parameters differ from analysis plan: {package.scenario_id}"
             )
+    if "all_challenges" in expanded:
+        from .holdout import provenance
+        if any(provenance(package) != provenance(packages[0]) for package in packages[1:]):
+            raise UnifiedAnalysisError("single asset snapshot or code mismatch")
     scenarios = {
-        package.scenario_id: load_package_scenario(package) for package in packages
+        package.scenario_id: load_package_scenario(package, prior_path) for package in packages
     }
     analysis_root = root / ".local" / "standard-strategy-analysis" / analysis_id
     package_document = _standard_package_document(packages)
@@ -1412,7 +1443,9 @@ def run_standard_analysis(
     evidence.append(attribution_evidence)
     analyses = expanded["analyses"]
     period_rows, period_evidence = _fixed_and_rolling(baseline, analyses, thresholds)
-    if baseline.attribution_status == "available" and not _valuation_facts(baseline).empty:
+    if "gold_group" in baseline.params:
+        deletion_rows, deletion_evidence = [], []
+    elif baseline.attribution_status == "available" and not _valuation_facts(baseline).empty:
         deletion_rows, deletion_evidence = _deletion_sensitivity(
             baseline, security_pnl, universe, thresholds
         )
@@ -1426,7 +1459,9 @@ def run_standard_analysis(
     bootstrap_rows, bootstrap_evidence = _bootstrap(baseline.returns, analyses["bootstrap"])
     stress_rows, stress_evidence = _historical_stress(
         baseline.returns, analyses["historical_stress"],
-        packages[package_ids.index("baseline")].capabilities.get("coverage"),
+        (dict(start=baseline.params["start_date"], end=baseline.params["end_date"])
+         if "gold_group" in baseline.params else
+         packages[package_ids.index("baseline")].capabilities.get("coverage")),
     )
     shock_rows, shock_evidence = _position_shocks(
         baseline_positions, analyses["position_shocks"]
@@ -1464,6 +1499,10 @@ def run_standard_analysis(
             reasons=tuple(cross_scenario["reasons"]),
         )
     evidence.append(cross_evidence)
+    if expanded.get("all_challenges") is False and baseline.params.get("phase") == "experiment":
+        _, missing = _unavailable_result("challenge-coverage", "cost_execution",
+                                         "incomplete_challenge_plan")
+        evidence.append(missing)
 
     series = _benchmark_series(benchmark_data)
     gaps = {}
@@ -1505,6 +1544,10 @@ def run_standard_analysis(
     ]
     try:
         final_packages = open_package_sources(package_paths)
+        if prior_path is not None:
+            from .package_source import open_package_source
+            if open_package_source(prior_path).content_sha256 != baseline.params["prior_sha256"]:
+                raise UnifiedAnalysisError("prior package changed")
         final_expanded = expand_analysis_plan(root, analysis_plan_path)
         final_benchmark, _ = _validated_benchmark(benchmark_manifest_path)
         final_identity = _analysis_input_identity(
@@ -1593,6 +1636,18 @@ def run_standard_analysis(
         },
         "next_action": "generate_standard_strategy_analysis_report",
     }
+    if "gold_group" in baseline.params:
+        if baseline.params["phase"] in ("carry", "independent"):
+            summary["pre_vibe_recommendation"]["decision"] = "validation_only"
+            summary["validation"] = dict(phase=baseline.params["phase"],
+                                         prior_sha256=baseline.params["prior_sha256"],
+                                         start=baseline.params["start_date"],
+                                         end=baseline.params["end_date"])
+        elif baseline.params["gold_group"] == "G00":
+            summary["pre_vibe_recommendation"]["decision"] = "reference_only"
+        summary["robustness"]["asset_deletion_status"] = "not_applicable"
+        from .rounds import study
+        summary["single_asset"] = study(baseline, calculate_return_metrics)
     analysis_path = analysis_root / "deterministic-analysis.json"
     _atomic_json(analysis_path, summary)
     return summary

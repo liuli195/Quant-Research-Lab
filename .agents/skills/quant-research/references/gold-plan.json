@@ -1,0 +1,235 @@
+{
+  "schema_version": "strategy-analysis-plan/2",
+  "strategy_id": "strategy-003",
+  "baseline_config": "baseline.json",
+  "scenarios": [
+    {
+      "scenario_id": "baseline",
+      "dimension": "baseline",
+      "overrides": {}
+    },
+    {
+      "scenario_id": "commission",
+      "dimension": "cost_execution",
+      "overrides": {
+        "commission": 0.0002,
+        "minimum_fee": 10
+      }
+    },
+    {
+      "scenario_id": "slippage",
+      "dimension": "cost_execution",
+      "overrides": {
+        "one_way_slippage": 0.001
+      }
+    },
+    {
+      "scenario_id": "delay",
+      "dimension": "cost_execution",
+      "overrides": {
+        "execution": {
+          "additional_delay_days": 1
+        }
+      }
+    },
+    {
+      "scenario_id": "entry-days-low",
+      "dimension": "parameter",
+      "overrides": {
+        "turtle": {
+          "entry_days": 50
+        }
+      }
+    },
+    {
+      "scenario_id": "entry-days-high",
+      "dimension": "parameter",
+      "overrides": {
+        "turtle": {
+          "entry_days": 60
+        }
+      }
+    },
+    {
+      "scenario_id": "exit-days-low",
+      "dimension": "parameter",
+      "overrides": {
+        "turtle": {
+          "exit_days": 15
+        }
+      }
+    },
+    {
+      "scenario_id": "exit-days-high",
+      "dimension": "parameter",
+      "overrides": {
+        "turtle": {
+          "exit_days": 25
+        }
+      }
+    },
+    {
+      "scenario_id": "stop-n-low",
+      "dimension": "parameter",
+      "overrides": {
+        "turtle": {
+          "stop_n": 1.5
+        }
+      }
+    },
+    {
+      "scenario_id": "stop-n-high",
+      "dimension": "parameter",
+      "overrides": {
+        "turtle": {
+          "stop_n": 2.5
+        }
+      }
+    },
+    {
+      "scenario_id": "add-n-low",
+      "dimension": "parameter",
+      "overrides": {
+        "turtle": {
+          "add_n": 0.4
+        }
+      }
+    },
+    {
+      "scenario_id": "add-n-high",
+      "dimension": "parameter",
+      "overrides": {
+        "turtle": {
+          "add_n": 0.6
+        }
+      }
+    }
+  ],
+  "analyses": {
+    "fixed_periods": [
+      {
+        "id": "2014-2017",
+        "start": "2014-01-01",
+        "end": "2017-12-31"
+      },
+      {
+        "id": "2018-2021",
+        "start": "2018-01-01",
+        "end": "2021-12-31"
+      },
+      {
+        "id": "2022-2025",
+        "start": "2022-01-01",
+        "end": "2025-12-31"
+      },
+      {
+        "id": "2014-2024",
+        "start": "2014-01-01",
+        "end": "2024-12-31"
+      }
+    ],
+    "rolling": {
+      "window_years": 3,
+      "step_months": 3,
+      "minimum_positive_cagr_fraction": 0.7
+    },
+    "bootstrap": {
+      "block_sizes": [
+        5,
+        20,
+        60
+      ],
+      "paths": 10000,
+      "horizon_days": 756,
+      "seed": 20260714,
+      "thresholds": {
+        "probability_drawdown_over_20pct_max": 0.05,
+        "probability_drawdown_over_30pct_max": 0.01,
+        "median_terminal_return_min_exclusive": 0.0
+      }
+    },
+    "historical_stress": [
+      {
+        "id": "history-2015-a-share-volatility",
+        "start": "2015-06-12",
+        "end": "2015-09-30",
+        "max_drawdown_abs_max": 0.15
+      },
+      {
+        "id": "history-2018-global-risk",
+        "start": "2018-01-01",
+        "end": "2018-12-31",
+        "max_drawdown_abs_max": 0.15
+      },
+      {
+        "id": "history-2020-pandemic",
+        "start": "2020-02-03",
+        "end": "2020-04-30",
+        "max_drawdown_abs_max": 0.15
+      },
+      {
+        "id": "history-2022-rate-hikes",
+        "start": "2022-01-04",
+        "end": "2022-10-31",
+        "max_drawdown_abs_max": 0.15
+      },
+      {
+        "id": "history-2024-liquidity",
+        "start": "2024-01-02",
+        "end": "2024-02-08",
+        "max_drawdown_abs_max": 0.15
+      }
+    ],
+    "position_shocks": [
+      {
+        "id": "gold-drop-5",
+        "asset_group_shocks": {
+          "gold": -0.05
+        },
+        "maximum_loss_abs_max": 0.15
+      },
+      {
+        "id": "gold-drop-10",
+        "asset_group_shocks": {
+          "gold": -0.1
+        },
+        "maximum_loss_abs_max": 0.15
+      },
+      {
+        "id": "gold-drop-15",
+        "asset_group_shocks": {
+          "gold": -0.15
+        },
+        "maximum_loss_abs_max": 0.15
+      }
+    ],
+    "cvar": [
+      {
+        "id": "cvar-1d-95",
+        "horizon_days": 1,
+        "confidence": 0.95,
+        "maximum_loss_abs_max": 0.025,
+        "minimum_tail_observations": 20
+      },
+      {
+        "id": "cvar-1d-99",
+        "horizon_days": 1,
+        "confidence": 0.99,
+        "maximum_loss_abs_max": 0.04,
+        "minimum_tail_observations": 20
+      },
+      {
+        "id": "cvar-5d-95",
+        "horizon_days": 5,
+        "confidence": 0.95,
+        "maximum_loss_abs_max": 0.05,
+        "minimum_tail_observations": 20
+      }
+    ]
+  },
+  "thresholds": {
+    "cagr_min_exclusive": 0.0,
+    "max_drawdown_abs_max": 0.2,
+    "calmar_min": 0.5
+  }
+}
