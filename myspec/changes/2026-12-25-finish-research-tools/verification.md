@@ -33,3 +33,11 @@
 
 study question --id demo07 --strategy strategy-001 --text 仅验归档，study link 分别登记旧验证包 capital115 的 6c51、b968 两包。study archive --id demo07 --archive .local/finish/full07 --bundle .local/finish/b07/bundle.json 两次，2 包 4 附件，第二次复用。附件为原计划、历史报告与注明演练的摘要和结论，仅验证搬运。复制到 replay07 并把项目根指到该空白环境，study show --id demo07 --archive .local/finish/replay07 查回 29d172eb、18fd571b 和分析 demo，标明缺行情及需云端。旧包原格式 capital115 同样可读。verify --source joinquant/strategies/strategy-001/simulations/simulation-001 --snapshot 分别传 5cc582a778eca2ddc481282b 拒绝过时登记、1340fa820a24fd0bea2decf5 通过。仅预览。缺运行、缺角色、同名异内容、越界、损坏拒绝，恢复用完好副本重试。
 07 复核。破坏 damage07 副本一份附件后，study show 明确拒绝 changed attachment。用同输入改存 retry07 成功。逐路径逐文件比较 full07、replay07、retry07 共 52 份摘要全部相同，含两份 scenario.json、运行配置、代码身份、源证据、四份附件。records.json 摘要 bf9f3dd0317ab72dc6894f2125c76a6c09508ef4a0281c1a013b80c11d36cb5b。另验虚构密码字段拒发、独立越界样本、带附件批注可修订。
+
+## 08 双端实测
+
+- 安装的 Codex（编程助手）本地服务 skills/list 和 Claude Code（另一编程助手）仅初始化 commands 均列出 quant-research、joinquant-docs-sync。使用隔离客户端目录，未发出模型请求。逐行重放 commands-before.md 的帮助，每端 45 组成功，旧长参数无丢失。未执行付费或线上动作。
+- 两端从自己的入口各复制两个包到 .local/finish/demo8a/0 和 1，切至其他工作目录并显式指定隔离项目。每端 21 条回执见 demo8a/events.jsonl。文档 self-test 通过，19 只基金离线还原材料 input8 经 receive、benchmarks、bind 得 b02c0c96 和基准 0140e5。只测试绑定，不替换原研究版本。展开两组，按原场景 project-run.json 和 e88238 执行多因子 ff926ffb、动态调仓 72281a95，首次新算、另一端复用。原分析计划展开函数另验海龟 10 组，未做十次回测。
+- 两端累计收益读取、断网页面演练（06 同序，收费、超时、再提交各按预期拒绝）、第 115 次重新交付、旧档双包对照、带四附件研究另存再移动读回均通过。旧档 records.json 前后摘要与 01 相同。破坏和中断恢复见 01、04、06、07。
+- 再用本轮重新交付的 historical 和新跑的 ff926ffb 分别分析后 parity，回执 .local/finish/fresh.json。1289 日结果和余额、2386 持仓、272 调仓信号一致，成交 376/378 逐行一致，保留两条差异。现金调整无样本。正式结果以聚宽为准。无新线上验证。
+- 01～07 规范与需求两轴分别独立复核到 265f5e6、d8885b8、84af266、246465e、6775b53、4c87797、69fa01d。08 审查、整体验证与规格预览在门禁二汇总。

@@ -1,4 +1,4 @@
 interface:
   display_name: "量化研究"
-  short_description: "行情、单次本地回测、聚宽归档与离线分析"
+  short_description: "行情选版、本地与聚宽回测、差异分析、研究归档与恢复"
   default_prompt: "使用 $quant-research 按明确目标选择命令，默认离线。"

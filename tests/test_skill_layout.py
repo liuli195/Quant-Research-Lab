@@ -226,3 +226,18 @@ def test_full_verify_checkout_downloads_git_lfs_objects(repo_root: Path) -> None
     assert '$buildAndVerify.mode -eq "release"' in workflow
     assert "$buildAndVerify.packageVersion" in workflow
     assert 'PYTHONUTF8: "1"' in workflow
+
+
+def test_research_discovery_and_command_reference(repo_root: Path) -> None:
+    for client in (".agents", ".claude"):
+        skill = repo_root / client / "skills/quant-research"
+        entry = (skill / "SKILL.md").read_text("utf8")
+        assert "references/commands.md" in entry
+        assert "研究归档" in entry.splitlines()[2]
+        guide = (skill / "references/commands.md").read_text("utf8")
+        for command in ("catalog", "bind", "receive", "benchmarks", "parity", "--bundle", "--targets"):
+            assert command in guide
+        for script in ("research/market_data/cli.py", "research/local_quant_research/cli.py",
+                       "analyze_quant_robustness.py", "jq_sync.py"):
+            assert (skill / "scripts" / script).is_file()
+            assert "scripts/" + script in guide

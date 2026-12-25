@@ -34,3 +34,5 @@
 ## 标明规格冲突
 
 如果输出与现有规格冲突，必须明确指出，不得静默覆盖。
+
+研究工具见[研究技能和命令对照](../../.agents/skills/quant-research/references/commands.md)，平台资料见[文档同步技能](../../.agents/skills/joinquant-docs-sync/SKILL.md)。
