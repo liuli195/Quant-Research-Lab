@@ -177,6 +177,13 @@ def events(prepared, execution, name):
     for i, day in enumerate(frame.index):
         details = {key: float(values[i]) for key, values in trace.items()}
         units = float(frame.share_units.iloc[i])
+        if units != 1:
+            for key in ("first_fill", "first_n", "frozen_n", "stop", "signal_n", "protecting"):
+                if key in details:
+                    details[key] /= units
+            for key in ("quantity", "planned"):
+                if key in details:
+                    details[key] *= units
         details.update(context[i], open_price=float(frame.open.iloc[i]) / units,
                        split_ratio=float(frame.split_ratio.iloc[i]),
                        history_before=frame.history_before.iloc[i],

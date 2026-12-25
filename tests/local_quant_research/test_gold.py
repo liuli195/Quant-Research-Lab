@@ -783,3 +783,61 @@ def test_three_paused_hold(gold):
 ], indirect=True)
 def test_three_unexplained(gold):
     assert "market_mismatch" in gold[1]("G00", ok=False)
+
+
+@pytest.mark.parametrize("gold,trend", [({"asset": AI}, 20), (split_case(), 40)], indirect=["gold"])
+def test_three_weekly(gold, trend):
+    root, run = gold
+    package = run("G01", next_session="2022-01-24" if trend == 40 else "2019-01-14")
+    basis = events(package)[0]["basis"]
+    assert (basis["trend_days"], basis["crowd_start"]) == (trend, .6)
+    assert basis["single_rank_neutral"] and "crowd" in basis["short_windows"]
+    assert rounds(root, package)["status"] == "complete"
+
+
+@pytest.mark.parametrize("gold", [{**split_case(), **WIDE}], indirect=True)
+@pytest.mark.parametrize("group,delay", [("G04", 0), ("G05", 1)])
+def test_three_turtle(gold, group, delay):
+    root, run = gold
+    package = run(group, next_session="2022-01-24", execution=dict(additional_delay_days=delay))
+    rows = events(package)
+    assert rows[3]["units"] == rows[2]["units"] > 0
+    assert rows[4]["first_fill"] == pytest.approx(rows[2]["first_fill"] / 5)
+    assert rows[4]["first_n"] == pytest.approx(rows[2]["first_n"] / 5)
+    assert rows[4]["stop"] >= rows[2]["stop"] / 5 - 1e-9
+    orders = pd.read_parquet(package / "data/orders.parquet")
+    assert not orders.time.str.startswith("2022-01-13").any()
+    assert (orders.filled % 100 == 0).all()
+    assert orders.action.iloc[-1] == "close"
+    assert orders.price.iloc[-1] == pytest.approx(1.8 * .9995 if not delay else 1.6 * .9995)
+    study = rounds(root, package)
+    assert study["complete"] == 1 and study["rounds"][0]["buys"] >= 2
+    assert study["stop_events"][0]["stop"] < 3
+
+
+@pytest.mark.parametrize("gold", [split_case()], indirect=True)
+@pytest.mark.parametrize("group", ["G02", "G03"])
+def test_three_weekly_hold_through_split(gold, group):
+    root, run = gold
+    package = run(group, next_session="2022-01-24")
+    verify_hold(root, package)
+
+
+@pytest.mark.parametrize("gold", [{**WIDE, "asset": AI}], indirect=True)
+def test_three_ai_entry(gold):
+    root, run = gold
+    package = run("G05")
+    assert rounds(root, package)["rounds"][0]["buys"] == 4
+    assert pd.read_parquet(package / "data/orders.parquet").security.unique().tolist() == [AI[0]]
+
+
+@pytest.mark.parametrize("gold", [split_case()], indirect=True)
+def test_three_wait_for_resumption(gold):
+    root, run = gold
+    package = run("G05", start_date="2022-01-13", next_session="2022-01-24")
+    rows = events(package)
+    assert rows[0]["decision"] == 2 and rows[0]["units"] == 0
+    assert rows[1]["units"] == 1
+    assert rows[1]["first_n"] == pytest.approx(rows[0]["frozen_n"] / 5)
+    assert rows[1]["quantity"] == rows[0]["quantity"] * 5
+    assert rounds(root, package)["status"] == "complete"

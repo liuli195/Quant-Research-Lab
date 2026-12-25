@@ -13,7 +13,7 @@ FIELDS = ("decision", "action", "quantity", "frozen_n", "units", "stop",
 
 @njit
 def plan(bar, equity, units, first_fill, first_n, stop, step):
-    close, n, entry, low, paused = bar
+    close, n, entry, low, paused, lot = bar
     if paused or not np.isfinite(n) or n <= 0:
         return 0, 0., 0.
     if units:
@@ -25,7 +25,7 @@ def plan(bar, equity, units, first_fill, first_n, stop, step):
             return 0, 0., 0.
     elif not close > entry:
         return 0, 0., 0.
-    return ADD if units else ENTER, int(equity * .01 / n / 100) * 100., n
+    return ADD if units else ENTER, int(equity * .01 / n / lot) * lot, n
 
 
 def send(view, inputs, params, state, trace, orders):
@@ -34,7 +34,7 @@ def send(view, inputs, params, state, trace, orders):
     position, pending = state
     i = view.row
     if frozen.size:
-        if pending[0] >= 0:
+        if pending[0] >= 0 and not (i and trace[0][i-1] == 2 and pending[0] and not frozen[i, 0]):
             pending[:] = frozen[i]
         if (pending[0] == ENTER and position[0]) or (pending[0] == ADD and
                 (not position[0] or position[0] >= 4)):
@@ -77,7 +77,7 @@ def finish(view, inputs, params, state, trace, orders):
     units, first_fill, first_n, stop = position
     trace[4][i], trace[5][i] = units, stop
     trace[9][i], trace[10][i] = first_fill, first_n
-    if not frozen.size and pending[0] >= 0:
+    if not frozen.size and pending[0] >= 0 and not bars[i, 1]:
         bar = indicators[i]
         equity = view.cash + view.positions[0] * bar[0]
         action, quantity, n = plan(bar, equity, units, first_fill, first_n, stop, params[2])
@@ -92,7 +92,7 @@ def prepare(snapshot, config):
     group = config["gold_group"]
     if group not in ("G04", "G05"):
         raise ValueError("invalid turtle group")
-    full, frame = single_asset.market(snapshot, config, "518880.XSHG", "gold", "2025-12-31",
+    full, frame = single_asset.market(snapshot, config, *single_asset.instrument(config), "2025-12-31",
         ((.0001, 5, .0005), (.0002, 10, .0005), (.0001, 5, .001)))
     if any(key in config for key in ("risk", "costs", "signal", "research")):
         raise single_asset.StrategyEvidenceError("conflicting_turtle_config", group)
@@ -107,8 +107,9 @@ def prepare(snapshot, config):
     traded = full.loc[~full.paused.astype(bool)]
     levels = breakout_levels(traded, rules["entry_days"], rules["exit_days"])
     entry = levels.entry_high if group == "G04" else traded.close.rolling(100).mean()
-    indicators = full.assign(n=turtle_n(traded), entry=entry, low_line=levels.exit_low)
-    values = indicators[["close", "n", "entry", "low_line", "paused"]].to_numpy(float)
+    indicators = full.assign(n=turtle_n(traded), entry=entry, low_line=levels.exit_low,
+                             lot=100. / full.share_units)
+    values = indicators[["close", "n", "entry", "low_line", "paused", "lot"]].to_numpy(float)
     start = len(full) - len(frame)
     pending = np.zeros(3)
     if start and config["phase"] != "independent":
