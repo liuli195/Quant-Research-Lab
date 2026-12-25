@@ -873,7 +873,7 @@ def test_three_blocked_split(gold):
     assert rounds(root, package)["complete"] == 1
 
 
-@pytest.mark.parametrize("gold", [{**{i: {"low": 8} for i in range(80, 110)}, "asset": AI}], indirect=True)
+@pytest.mark.parametrize("gold", [{**{i: {"low": 9, "high": 10} for i in range(110)}, "asset": AI}], indirect=True)
 @pytest.mark.parametrize("delay", [0, 1])
 def test_fixed_entry(gold, delay):
     root, run = gold
@@ -885,7 +885,12 @@ def test_fixed_entry(gold, delay):
     assert orders.filled.iloc[0] == (96000 if delay else 99900)
     rows = events(package)
     entry = rows[delay]
-    stop = orders.price.iloc[0] - 2*entry["frozen_n"]
+    # The entire warm-up range is exactly one; the fill day has a different range.
+    assert entry["frozen_n"] == pytest.approx(1.)
+    stop = 8.4052 if delay else 8.005
+    buy, sell = (10.4052, 7.996) if delay else (10.005, 8.9955)
+    qty = 96000 if delay else 99900
+    assert orders.commission.tolist() == pytest.approx([qty * buy * .0001, qty * sell * .0001])
     assert all(row["stop"] == pytest.approx(stop) for row in rows[delay:6+delay])
     assert all(row["units"] == 1 for row in rows[delay:6+delay])
     assert rounds(root, package)["rounds"][0]["exit"] == "average"
@@ -900,6 +905,7 @@ def test_fixed_split_stop(gold):
     assert rows[5]["signal"] == -1
     orders = pd.read_parquet(package / "data/orders.parquet")
     assert orders.filled.tolist() == [99900, 499500]
+    assert orders.commission.tolist() == pytest.approx([99.94995, 499500 * 1.7991 * .0001])
     study = rounds(root, package)
     assert study["rounds"][0]["exit"] == "stop"
     assert study["stop_events"][0]["price"] == pytest.approx(1.8 * .9995)
@@ -911,6 +917,8 @@ def test_fixed_block_reentry(gold):
     root, run = gold
     package = run("G06")
     rows = events(package)
+    cash = pd.read_parquet(package / "data/balances.parquet").cash
+    assert cash.iloc[0] == 1000000 and cash.iloc[6] == cash.iloc[5]
     assert rows[0]["decision"] == 3 and rows[0]["stop"] == 0
     assert rows[1]["units"] == 1
     assert rows[6]["decision"] == 3 and rows[6]["stop"] == rows[1]["stop"]
