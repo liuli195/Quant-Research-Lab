@@ -1052,17 +1052,24 @@ def _bootstrap(
 
 
 def _historical_stress(
-    returns: pd.Series, definitions: Sequence[Mapping[str, object]]
+    returns: pd.Series, definitions: Sequence[Mapping[str, object]], scope=None
 ) -> tuple[list[dict[str, object]], list[ScenarioResult]]:
     rows: list[dict[str, object]] = []
     evidence: list[ScenarioResult] = []
     for definition in definitions:
         selected = returns.loc[str(definition["start"]): str(definition["end"])]
-        if selected.empty:
+        reason = "period_has_no_observations" if selected.empty else None
+        if scope and not selected.empty:
+            try:
+                require_coverage(scope, start=definition["start"], end=definition["end"],
+                                 first_return=returns.index.min())
+            except PackageSourceError:
+                reason = "incomplete_closing_period"
+        if reason:
             row, result = _unavailable_result(
                 str(definition["id"]),
                 "historical_stress",
-                "period_has_no_observations",
+                reason,
             )
             rows.append(row)
             evidence.append(result)
@@ -1418,7 +1425,8 @@ def run_standard_analysis(
     ]
     bootstrap_rows, bootstrap_evidence = _bootstrap(baseline.returns, analyses["bootstrap"])
     stress_rows, stress_evidence = _historical_stress(
-        baseline.returns, analyses["historical_stress"]
+        baseline.returns, analyses["historical_stress"],
+        packages[package_ids.index("baseline")].capabilities.get("coverage"),
     )
     shock_rows, shock_evidence = _position_shocks(
         baseline_positions, analyses["position_shocks"]

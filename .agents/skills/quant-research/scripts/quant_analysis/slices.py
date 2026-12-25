@@ -16,7 +16,7 @@ from scripts.research.parity import (
     records,
 )
 from scripts.research.parameters import condition
-from .package_source import open_package_source, require_coverage
+from .package_source import analysis_scope, open_package_source, require_coverage
 from . import unified_analysis as core
 from .unified_analysis import common_intervals
 
@@ -65,7 +65,7 @@ def compare_table(args):
         raise ValueError("different experimental conditions")
     periods = set()
     for doc in docs:
-        scope = doc.get("coverage")
+        scope = analysis_scope(doc)
         require_coverage(scope, [args.table])
         periods.add((scope["start"], scope["end"]) if scope else None)
     if len(periods) > 1:

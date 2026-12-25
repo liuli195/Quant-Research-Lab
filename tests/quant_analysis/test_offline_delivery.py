@@ -309,6 +309,10 @@ def test_closed_legacy_funding_must_match(tmp_path):
         (root / "manifest.json").write_text(json.dumps(doc), encoding="utf8")
     write()
     validate(root)
+    from analyze_quant_robustness import main as analyze
+    assert analyze(["metric", "--package", str(root), "--metric", "invested"]) == 2
+    assert analyze(["compare", "--package", str(root), "--other", str(root),
+                    "--table", "balances"]) == 2
     doc["cash_flow"]["events"][0]["amount"] = 0
     write()
     with pytest.raises(ValueError, match="account evidence"):
@@ -381,3 +385,13 @@ def test_events_and_cash_follow_return_period(tmp_path):
     table, flows = _events(tmp_path, doc, pd.DataFrame(dict(time=["2026-01-05 16:00"])))
     assert table.event_id.tolist() == ["1"]
     assert flows == [dict(time="2026-01-05T09:30", amount=2)]
+
+
+def test_partial_stress_period_is_not_a_verdict():
+    from quant_analysis.unified_analysis import _historical_stress
+    returns = pd.Series([0.02, -0.01], index=pd.to_datetime(["2026-12-23", "2026-12-24"]))
+    scope = dict(start="2026-12-23", end="2026-12-24", missing={})
+    period = dict(id="partial", start=scope["start"], end="2026-12-25", max_drawdown_abs_max=0.2)
+    rows, evidence = _historical_stress(returns, [period], scope)
+    assert rows[0]["status"] == "evidence_insufficient"
+    assert not evidence[0].metrics

@@ -135,6 +135,13 @@ def _attribution_capability(
     }
 
 
+def analysis_scope(manifest):
+    scope = manifest.get("coverage")
+    if manifest["object"]["kind"] == "joinquant_simulation" and not scope:
+        raise PackageSourceError("legacy simulation: deliver again to verify closing coverage")
+    return scope
+
+
 def require_coverage(scope, tables=(), start=None, end=None, *, first_return=None):
     """Reject only missing facts used by this request, without trimming its dates."""
     if not scope:
@@ -144,10 +151,10 @@ def require_coverage(scope, tables=(), start=None, end=None, *, first_return=Non
     last = pd.Timestamp(end).date().isoformat() if end else upper
     if (start and first != start) or (end and last != end):
         raise PackageSourceError("expected YYYY-MM-DD for closing period")
-    if start and first_return is not None and pd.Timestamp(first) < first_return:
-        raise PackageSourceError("unverified opening return: " + lower)
     if first < lower or last > upper or first > last:
         raise PackageSourceError(f"outside closing period {lower}..{upper}")
+    if start and first_return is not None and pd.Timestamp(first) < first_return:
+        raise PackageSourceError("unverified opening return: " + lower)
     problems = []
     for name in tables:
         missing = [d for d in scope["missing"].get(name, ()) if first <= d <= last]
@@ -172,8 +179,9 @@ def _capabilities(
                 keys = ["algorithm_return", "annual_algo_return", "max_drawdown", "algorithm_volatility"]
                 if len(frame) == 1:
                     risk = {"status": "available", **json.loads(frame.filter(items=keys).to_json(orient="records"))[0]}
-    if "coverage" in manifest:
-        extra["coverage"] = manifest["coverage"]
+    scope = analysis_scope(manifest)
+    if scope:
+        extra["coverage"] = scope
         if risk["status"] == "available":
             risk = {"status": "period_unverified"}
     return {
