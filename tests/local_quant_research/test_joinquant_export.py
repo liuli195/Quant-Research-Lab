@@ -366,6 +366,8 @@ def test_verified_transfer_snapshot_query_smoke(
         view.corporate_actions[0]["cash_per_share"] = 1.0
     assert not tuple(tmp_path.rglob("*.duckdb"))
 
+
+@pytest.mark.real
 def test_offline_receipt_rejects_damage_and_publishes_once(tmp_path, repo_root, capsys):
     import json
     from scripts.research.market_data.cli import main
