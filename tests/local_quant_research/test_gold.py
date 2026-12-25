@@ -397,7 +397,7 @@ def test_seven_exclusions(gold):
     assert cuts["round_3"]["days"] == len(pd.bdate_range("2023-01-01", "2025-12-31")) - 18
 
 
-def analyze(root, packages, plan=None, prior=None):
+def analyze(root, packages, plan=None, prior=None, reference=None, reference_prior=None):
     from scripts.research.market_data.benchmark_sets import BENCHMARK_IDS, write_benchmark_set
     from tests.quant_analysis.test_unified_analysis import _benchmark_sources, _standard_plan_document
 
@@ -422,6 +422,8 @@ def analyze(root, packages, plan=None, prior=None):
     output = cli(root, ANALYZE, "run", "--repository", root, "--analysis-plan", "plan.json",
                  "--benchmark-manifest", data.root / "manifest.json",
                  *(("--prior-package", prior) if prior else ()),
+                 *(("--reference", reference) if reference else ()),
+                 *(("--reference-prior", reference_prior) if reference_prior else ()),
                  *(arg for path in packages for arg in ("--package", path)))
     folder = root / ".local/standard-strategy-analysis" / output["analysis_id"]
     delivery = cli(root, ANALYZE, "report", "--repository", root, "--workspace", folder)
@@ -537,6 +539,8 @@ def test_group_report(gold, repo_root, group):
     assert len(report["cost_execution"]) == len(report["bootstrap"]) == 3
     assert len(report["position_shocks"]) == len(report["cvar"]) == 3
     assert report["asset_deletion_status"] == "not_applicable"
+    if group != "G00":
+        assert any("missing_hold_reference" in row["reasons"] for row in result["evidence_rows"])
     assert len(result["challenge_results"]) == len(packages)-1
     assert result["pre_vibe_recommendation"]["decision"] != "recommend_joinquant_confirmation"
     assert len(result["single_asset"]["exclusions"]) == 7
@@ -673,6 +677,8 @@ def test_validated_comparison(gold):
     result = cli(root, ANALYZE, *query, "--metric", "rounds", "--reference", held,
                  "--reference-prior", original)["study"]
     assert result["reference"]["reference"]["observations"] == 9
+    full = analyze(root, [package], prior=prior, reference=held, reference_prior=original)
+    assert full["single_asset"] == result
     assert result["performance"]["cumulative_return"] == value["rows"][0]["value"]
     for settings in (dict(initial_cash=2000000), dict(start_date="2018-12-28")):
         other, wrong = carry("G00", **settings)
@@ -981,7 +987,8 @@ def test_three_report(gold):
     held = run("G00", next_session=day)
     base = run("G04", next_session=day)
     assert "reference" in rounds(root, base, "--reference", held)
-    result = analyze(root, [base])
+    result = analyze(root, [base], reference=held)
+    assert result["single_asset"]["reference"]["input"] == signature(held)
     assert result["robustness"]["position_shocks"][0]["metrics"]["worst_account_loss"] > 0
     report = root / ".local/standard-strategy-analysis" / result["analysis_id"]
     content = (report / "standard-strategy-analysis-report.md").read_text(encoding="utf8")
@@ -998,3 +1005,79 @@ def test_three_unclosed_lots(gold):
     lots = study["unclosed"]["lots"]
     assert len(lots) == 4 and all(lot["sell_fee"] == 0 for lot in lots)
     assert sum(lot["net"] for lot in lots) == pytest.approx(study["net"])
+
+
+@pytest.mark.parametrize("asset,start", [
+    ((GOLD, "gold"), "2014-01-01"), (NASDAQ, "2014-01-01"),
+    ((GOLD, "gold"), "2021-02-26"), (NASDAQ, "2021-02-26"), (AI, "2021-02-26"),
+])
+def test_three_plan_counts(repo_root, isolated_research_repo, asset, start):
+    root = isolated_research_repo
+    shutil.copytree(repo_root / SCRIPTS, root / SCRIPTS, dirs_exist_ok=True,
+                    ignore=shutil.ignore_patterns("__pycache__"))
+    template = repo_root / SCRIPTS / "../references/gold-plan.json"
+    total = 0
+    for i, expected in enumerate((4, 4, 4, 4, 12, 10, 6)):
+        plan = json.loads(template.read_text())
+        project = "strategy-001" if i < 4 else "strategy-003"
+        plan.update(strategy_id=project)
+        plan["analyses"]["fixed_periods"] = [dict(id="study", start=start, end="2025-12-31")]
+        for shock in plan["analyses"]["position_shocks"]:
+            shock["asset_group_shocks"] = {asset[1]: shock["asset_group_shocks"]["gold"]}
+        base = dict(project_id=project, scenario_id="baseline", phase="experiment", gold_group=f"G0{i}",
+                    universe=[dict(security=asset[0], asset_group=asset[1])], start_date=start,
+                    end_date="2025-12-31", initial_cash=1000000, commission=.0001, minimum_fee=5,
+                    one_way_slippage=.0005, execution=dict(additional_delay_days=0))
+        if i in (4, 5):
+            base["turtle"] = dict(entry_days=55, exit_days=20, stop_n=2., add_n=.5)
+            if i == 5:
+                plan["scenarios"] = [s for s in plan["scenarios"] if "entry-days" not in s["scenario_id"]]
+        else:
+            plan["scenarios"] = plan["scenarios"][:4]
+            if i == 6:
+                base["stop_n"] = 2.
+                plan["scenarios"].extend(dict(scenario_id=key, dimension="parameter", overrides=dict(stop_n=value))
+                                         for key, value in (("stop-low", 1.5), ("stop-high", 2.5)))
+        (root / "baseline.json").write_text(json.dumps(base))
+        (root / "plan.json").write_text(json.dumps(plan))
+        result = cli(root, ANALYZE, "expand", "--repository", root, "--analysis-plan", "plan.json")
+        assert result["all_challenges"] and len(result["scenarios"]) == expected
+        total += len(result["scenarios"])
+    assert total == 44
+
+
+TREND_DAYS = pd.bdate_range("2013-07-01", "2021-03-05").strftime("%Y-%m-%d").tolist()
+TREND = dict(days=TREND_DAYS, cycle=[])
+for index in range(len(TREND_DAYS)):
+    price = 9 + index * .002
+    TREND[index] = dict(open=price, high=price+.01, low=price-.01, close=price)
+
+
+@pytest.mark.parametrize("gold", [TREND], indirect=True)
+def test_three_independent_starts_and_diagnostic(gold, repo_root):
+    root, run = gold
+    common = run("G00", start_date="2021-02-26", next_session="2021-03-08")
+    long = run("G00", start_date="2014-01-01", next_session="2021-03-08")
+    for package, first in [(common, "2021-02-26"), (long, "2014-01-01")]:
+        buys = pd.read_parquet(package / "data/orders.parquet")
+        assert buys.time.iloc[0][:10] == first
+        assert 998000 < buys.price.iloc[0]*buys.filled.iloc[0] <= 1000000
+    base = run("G02", start_date="2014-01-01", next_session="2021-03-08")
+    assert "reference differs" in cli(root, ANALYZE, "metric", "--metric", "rounds", "--package",
+                                      base, "--reference", common, ok=False)
+    plan = json.loads((repo_root / SCRIPTS / "../references/gold-plan.json").read_text())
+    plan.update(strategy_id="strategy-001", baseline_config="case.json")
+    plan["scenarios"] = plan["scenarios"][:4]
+    plan["analyses"]["position_shocks"] = plan["analyses"]["position_shocks"][:1]
+    plan["analyses"]["fixed_periods"] = [dict(id="study", start="2014-01-01", end="2021-03-05")]
+    plan["analyses"]["bootstrap"].update(paths=24, horizon_days=70)
+    (root / "plan.json").write_text(json.dumps(plan))
+    expanded = cli(root, ANALYZE, "expand", "--repository", root, "--analysis-plan", "plan.json")
+    assert expanded["all_challenges"]
+    packages = [base]
+    for entry in expanded["scenarios"][1:]:
+        params = entry["params"]
+        packages.append(run(params.pop("gold_group"), **params))
+    result = analyze(root, packages, plan, reference=long)
+    assert any("incomplete_position_shocks" in row["reasons"] for row in result["evidence_rows"])
+    assert result["pre_vibe_recommendation"]["decision"] == "recommend_joinquant_confirmation"

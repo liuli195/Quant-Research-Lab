@@ -164,7 +164,7 @@ def expand_analysis_plan(
     if "gold_group" in baseline:
         challenges = single_asset_checks(baseline, scenarios)
         shocks = check_single_shocks(universe, plan["analyses"]["position_shocks"])
-        extra["all_challenges"] = challenges and shocks
+        extra.update(all_challenges=challenges, complete_position_shocks=shocks)
         if baseline["phase"] != "experiment" and len(scenarios) != 1:
             raise AnalysisPlanError("validation only accepts frozen baseline")
         if (plan["thresholds"] != dict(cagr_min_exclusive=0, max_drawdown_abs_max=.2, calmar_min=.5)

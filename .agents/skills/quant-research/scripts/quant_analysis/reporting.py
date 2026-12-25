@@ -348,6 +348,14 @@ def render_standard_analysis_report(
         lines.extend(["## 完整持仓与集中度", ""])
         if "security" in single:
             lines.append(f"{single['security']} · {single['group']} · {single['start']} 至 {single['end']}。")
+        if "group" in single and single["group"] != "G00":
+            if single.get("reference"):
+                difference = single["reference"]["difference"] * 100
+                lines.append(f"与同基金同期持有相比，累计收益相差 {difference:+.2f} 个百分点。")
+            else:
+                lines.append("缺少同基金同期持有对照，不能判通过。")
+        if analysis["robustness"].get("complete_position_shocks") is False:
+            lines.append("持仓冲击诊断不完整，不计入硬条件。")
         if "validation" in analysis:
             validation = analysis["validation"]
             mode = "延续持仓" if validation["phase"] == "carry" else "独立起步"

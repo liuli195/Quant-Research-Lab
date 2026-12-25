@@ -224,13 +224,16 @@ def study(scenario, metrics):
     following = pd.Timestamp(params["next_session"]) if params.get("next_session") else None
     years = periods(series, "Y", previous, following)
     months = periods(series, "M", previous, following)
+    identity = dict(security=params["universe"][0]["security"], group=params["gold_group"],
+                    start=params.get("start_date", series.index[0].date().isoformat()),
+                    end=params.get("end_date", series.index[-1].date().isoformat()))
     result = _ledger(scenario)
     if result is None:
-        return dict(status="evidence_insufficient", reason="missing_daily_details",
+        return dict(**identity, status="evidence_insufficient", reason="missing_daily_details",
                     performance=metrics(series), years=years, months=months,
                     exclusions=exclusions(series, years, months, [], metrics,
                                           params["gold_group"] == "G00"))
-    result["status"] = "complete"
+    result.update(identity, status="complete")
     completed = result["rounds"]
     wins = [r["net"] for r in completed if r["net"] > 0]
     losses = [-r["net"] for r in completed if r["net"] < 0]
