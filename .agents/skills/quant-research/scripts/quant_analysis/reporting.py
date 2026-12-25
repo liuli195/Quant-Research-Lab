@@ -323,12 +323,28 @@ def render_standard_analysis_report(
     )
     if "single_asset" in analysis:
         single = analysis["single_asset"]
-        lines.extend(["## 完整持仓与集中度", "",
-                      f"完整持仓 {single['complete']} 轮，期末未平仓 {int(bool(single['unclosed']))} 轮。",
-                      "未平仓只计入账户收益。以下各项均从原始结果独立剔除。", ""])
+        lines.extend(["## 完整持仓与集中度", ""])
+
         def percent(value):
             return "无法计算" if value is None else f"{value:.2%}"
-        lines.append(f"胜率 {percent(single['win_rate'])}，平均仓位 {percent(single['exposure'])}。")
+
+        def describe(item):
+            if isinstance(item, str):
+                return item
+            return (f"{item['start']} 至 {item['end']}，净额 {item['net']:.2f} 元，"
+                    f"占期初 {percent(item['contribution'])}")
+
+        if single["status"] == "complete":
+            lines.append(f"完整持仓 {single['complete']} 轮，胜率 {percent(single['win_rate'])}，"
+                         f"平均仓位 {percent(single['exposure'])}。")
+            for item in single["rounds"]:
+                lines.append(f"- {describe(item)}，持有 {item['days']} 天，"
+                             f"最大浮盈 {item['peak']:.2f} 元，回吐 {item['giveback']:.2f} 元。")
+            if single["unclosed"]:
+                lines.append("未平仓只计入账户收益。" + describe(single["unclosed"]))
+        else:
+            lines.append("逐日交易证据不足，保留收益和分期统计。")
+        lines.append("以下各项均从原始结果独立剔除。")
         rows = []
         for key, item in single["exclusions"].items():
             data = item.get("metrics", {})
@@ -337,9 +353,14 @@ def render_standard_analysis_report(
                      "round_1": "最佳一轮", "round_3": "最佳三轮"}[key]
             if not data:
                 label += "（不适用）" if item["status"] == "not_applicable" else "（样本不足）"
-            rows.append([label, str(item.get("days", "—")), percent(data.get("cumulative_return")),
-                         percent(data.get("cagr")), percent(data.get("max_drawdown"))])
-        lines.extend(["", *_table(["剔除项", "剩余天数", "收益", "年化", "最大回撤"], rows), ""])
+            excluded = "、".join(map(describe, item.get("removed", [])))
+            positive = ("是" if item.get("positive") else "否") if data else "—"
+            ratio = data.get("calmar")
+            rows.append([label, excluded, str(item.get("days", "—")), percent(data.get("cumulative_return")),
+                         percent(data.get("cagr")), percent(data.get("max_drawdown")),
+                         "—" if ratio is None else f"{ratio:.2f}", positive])
+        lines.extend(["", *_table(["剔除项", "剔除对象", "剩余天数", "收益", "年化",
+                                    "最大回撤", "年化与回撤比", "仍盈利"], rows), ""])
     return "\n".join(lines)
 
 

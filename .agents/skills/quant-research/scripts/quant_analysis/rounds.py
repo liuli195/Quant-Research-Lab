@@ -13,8 +13,11 @@ def compound(series):
 def periods(series, frequency, previous, following):
     rows = {}
     for period, values in series.groupby(series.index.to_period(frequency)):
-        complete = (previous is not None and previous < period.start_time
-                    and following is not None and following > period.end_time)
+        left = series.index[0] < period.start_time or (
+            previous is not None and previous < period.start_time)
+        right = series.index[-1] > period.end_time or (
+            following is not None and following > period.end_time)
+        complete = left and right
         rows[str(period)] = dict(complete=complete, net_return=compound(values),
                                  days=len(values))
     return rows
@@ -66,11 +69,19 @@ def _ledger(scenario):
     opening = float(scenario.params["initial_cash"])
     equity = scenario.balances.set_index("date").total_value
     events = scenario.events
-    if (not series.index.equals(equity.index) or events.empty or
-            not events.date.is_unique or set(events.date) != set(series.index)
-            or set(events.event_type) != {"single_asset_day"}):
-        raise ValueError("missing daily single asset evidence")
-    details = {row.date: json.loads(row.details_json) for row in events.itertuples()}
+    if not series.index.equals(equity.index):
+        raise ValueError("equity dates disagree")
+    required = {"date", "event_type", "details_json", "reason_code"}
+    if (not required.issubset(events) or not events.date.is_unique
+            or set(events.date) != set(series.index) or set(events.event_type) != {"single_asset_day"}):
+        return None
+    details = {row.date: json.loads(row.details_json or "{}") for row in events.itertuples()}
+    fields = {"decision", "open_price"}
+    if scenario.params["gold_group"] in ("G04", "G05"):
+        fields.add("action")
+    if any(not isinstance(info, dict) or any(info.get(k) is None for k in fields)
+           for info in details.values()):
+        return None
     orders = scenario.orders
     if not orders.date.is_unique or not orders.date.isin(series.index).all():
         raise ValueError("expected at most one fill per trading day")
@@ -88,7 +99,7 @@ def _ledger(scenario):
     events_by_day = events.set_index("date").reason_code
     for day, value in equity.items():
         info = details[day]
-        if info["decision"] in (2, 3, 4, 5, 7):
+        if info["decision"] in (2, 3, 4, 5, 6, 7):
             reasons[events_by_day.at[day]] += 1
         order = fills.get(day)
         if (order is not None) != (info["decision"] == 1):
@@ -117,6 +128,8 @@ def _ledger(scenario):
                           giveback=peak-profit, contribution=profit/opening,
                           days=len(series.loc[active["start"]:day]))
             if not shares:
+                if "action" in fields and info["action"] not in (-1, -2):
+                    raise ValueError("inconsistent exit action")
                 active["exit"] = {-1: "stop", -2: "channel"}.get(info.get("action"), "target")
                 completed.append(active)
                 active = None
@@ -137,7 +150,19 @@ def study(scenario, metrics):
     series = scenario.returns
     if "gold_group" not in params or series.empty:
         raise ValueError("single asset plan required")
+    calendar = pd.DatetimeIndex(params["calendar"])
+    before = calendar[calendar < series.index[0]]
+    previous = before[-1] if len(before) else None
+    following = pd.Timestamp(params["next_session"]) if params.get("next_session") else None
+    years = periods(series, "Y", previous, following)
+    months = periods(series, "M", previous, following)
     result = _ledger(scenario)
+    if result is None:
+        return dict(status="evidence_insufficient", reason="missing_daily_details",
+                    performance=metrics(series), years=years, months=months,
+                    exclusions=exclusions(series, years, months, [], metrics,
+                                          params["gold_group"] == "G00"))
+    result["status"] = "complete"
     completed = result["rounds"]
     wins = [r["net"] for r in completed if r["net"] > 0]
     losses = [-r["net"] for r in completed if r["net"] < 0]
@@ -146,12 +171,6 @@ def study(scenario, metrics):
         streak = streak + 1 if row["net"] < 0 else 0
         worst = max(worst, streak)
     count = len(completed)
-    calendar = pd.DatetimeIndex(params["calendar"])
-    before = calendar[calendar < series.index[0]]
-    previous = before[-1] if len(before) else None
-    following = pd.Timestamp(params["next_session"]) if params.get("next_session") else None
-    years = periods(series, "Y", previous, following)
-    months = periods(series, "M", previous, following)
     missing = []
     if not count:
         missing.append("no_closed_round")

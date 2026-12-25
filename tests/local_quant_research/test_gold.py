@@ -321,6 +321,22 @@ def test_seven_exclusions(gold):
     assert result["reference"]["up_month_count"] > 0
     cuts = result["exclusions"]
     assert all(item["status"] == "complete" for item in cuts.values())
+    ledger = pd.read_parquet(package / "data/balances.parquet")
+    equity = pd.Series(ledger.total_value.to_numpy(), index=pd.to_datetime(ledger.time).dt.normalize())
+    factors = equity / equity.shift(fill_value=1000000)
+    for key, cut in cuts.items():
+        kept = factors.copy()
+        for item in cut["removed"]:
+            if isinstance(item, str):
+                kept = kept.drop(kept.loc[item].index)
+            else:
+                kept = kept.drop(kept.loc[item["start"]:item["end"]].index)
+        wealth = kept.cumprod()
+        assert cut["days"] == len(kept)
+        assert cut["metrics"]["cumulative_return"] == pytest.approx(wealth.iloc[-1]-1)
+        assert cut["metrics"]["cagr"] == pytest.approx(wealth.iloc[-1] ** (252/len(kept))-1)
+        assert cut["metrics"]["max_drawdown"] == pytest.approx(
+            (wealth / wealth.cummax().clip(lower=1) - 1).min())
     assert cuts["year_1"]["removed"] == ["2024"]
     assert cuts["fixed_2025"]["removed"] == ["2025"]
     assert cuts["month_3"]["metrics"]["cumulative_return"] == pytest.approx(
@@ -354,7 +370,8 @@ def analyze(root, packages, plan=None):
                  *(arg for path in packages for arg in ("--package", path)))
     folder = root / ".local/standard-strategy-analysis" / output["analysis_id"]
     delivery = cli(root, ANALYZE, "report", "--repository", root, "--workspace", folder)
-    assert "完整持仓与集中度" in (root / delivery["report"]).read_text(encoding="utf8")
+    report = (root / delivery["report"]).read_text(encoding="utf8")
+    assert "完整持仓与集中度" in report and "仍盈利" in report and "年化与回撤比" in report
     return json.loads((folder / "deterministic-analysis.json").read_text(encoding="utf8"))
 
 
@@ -374,3 +391,41 @@ def test_empty_account(gold):
     result = rounds(root, run("G02", initial_cash=100))
     assert result["complete"] == 0 and result["unclosed"] is None
     assert result["unfilled"]["lot_or_cash"] > 0 and result["exposure"] == 0
+
+
+def test_missing_attribution_preserves_performance(gold):
+    from tests.local_quant_research.test_analysis_data_views import _write_result_package
+    root, _ = gold
+    case = dict(project_id="minimal", scenario_id="baseline", gold_group="G02",
+                initial_cash=100, calendar=["2024-01-02", "2024-01-03"],
+                universe=[dict(security=GOLD, asset_group="gold")])
+    package = _write_result_package(root / "no-events", strategy_id="minimal", scenario=case)
+    study = rounds(root, package)
+    assert study["status"] == "evidence_insufficient"
+    assert study["performance"]["cumulative_return"] == pytest.approx(.1)
+
+
+@pytest.mark.parametrize("gold", [{**CYCLE, "cycle": []}], indirect=True)
+def test_ties_and_partial_periods(gold):
+    root, run = gold
+    study = rounds(root, run("G00", start_date="2022-07-01", next_session=None,
+                             initial_cash=100))
+    assert study["exclusions"]["year_2"]["removed"] == ["2023", "2024"]
+    assert study["exclusions"]["month_1"]["removed"] == ["2022-08"]
+
+
+@pytest.mark.parametrize("gold", [{**WIDE, 114: {"close": 8, "low": 7.9}}], indirect=True)
+def test_cross_year_round(gold):
+    root, run = gold
+    study = rounds(root, run("G03"))
+    assert study["rounds"][0]["start"] == "2018-12-31"
+    assert study["rounds"][0]["end"] == "2019-01-07"
+    assert study["rounds"][0]["net"] == pytest.approx(study["net"])
+
+
+@pytest.mark.parametrize("gold", [{110: {"close": 12, "high": 12}}], indirect=True)
+def test_partial_reduction(gold):
+    root, run = gold
+    result = rounds(root, run("G01"))
+    assert result["unclosed"]["sells"] == 1 and not result["complete"]
+    assert result["unclosed"]["net"] == pytest.approx(result["net"])
