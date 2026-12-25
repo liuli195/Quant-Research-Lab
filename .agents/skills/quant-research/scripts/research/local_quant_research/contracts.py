@@ -78,6 +78,7 @@ class LedgerInput:
     group_ids: np.ndarray
     cash_sharing: bool
     frequency: str
+    share_units: np.ndarray | None = None
 
 
 @dataclass(frozen=True, slots=True)

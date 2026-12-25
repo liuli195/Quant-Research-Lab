@@ -577,8 +577,8 @@ def prepare_gold(snapshot, config):
     group = config["gold_group"]
     if group not in ("G00", "G01", "G02", "G03"):
         raise ValueError("invalid rotation group")
-    symbol = "518880.XSHG"
-    full, frame = single_asset.market(snapshot, config, symbol, "gold", "2025-12-31",
+    symbol, category = single_asset.instrument(config) if group == "G00" else ("518880.XSHG", "gold")
+    full, frame = single_asset.market(snapshot, config, symbol, category, "2025-12-31",
         ((.0001, 5, .0005), (.0002, 10, .0005), (.0001, 5, .001)))
     params = dict(config["parameters"])
     if group == "G01":

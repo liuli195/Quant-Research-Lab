@@ -104,6 +104,12 @@ def _ledger(scenario):
     events_by_day = events.set_index("date").reason_code
     for day, value in equity.items():
         info = details[day]
+        ratio = info.get("split_ratio", 1)
+        if ratio != 1:
+            if (ratio != 5 or str(day.date()) != "2022-01-14"
+                    or scenario.params["universe"][0]["security"] != "513100.XSHG"):
+                raise ValueError("unverified unit change")
+            shares *= ratio
         if info["decision"] in (2, 3, 4, 5, 6, 7):
             reasons[events_by_day.at[day]] += 1
         order = fills.get(day)

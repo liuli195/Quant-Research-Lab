@@ -35,6 +35,7 @@ def gold(repo_root, isolated_research_repo, request):
     options = getattr(request, "param", {})
     if "days" in options:
         days = options["days"]
+    symbol, category = options.get("asset", (GOLD, "gold"))
     source = dict(name="joinquant", environment="research")
     market = root / ".local/market-data"
     prices = root / "prices.csv"
@@ -53,7 +54,7 @@ def gold(repo_root, isolated_research_repo, request):
                     overrides = {"open": 8, "low": 8}
                 if i >= 6 and days[i-6] in options["cycle"]:
                     overrides = {"open": 10, "high": 10}
-            row = dict(date=day, security=GOLD, open=last, close=close,
+            row = dict(date=day, security=symbol, open=last, close=close,
                                  pre_close=last, high=max(last, close)+.01,
                                  low=min(last, close)-.01, paused=0, volume=10000,
                                  money=100000, factor=1, high_limit=15, low_limit=5)
@@ -67,19 +68,20 @@ def gold(repo_root, isolated_research_repo, request):
         with actions.open("w", newline="") as f:
             writer = csv.DictWriter(f, fieldnames=CORPORATE_ACTION_FIELDS)
             writer.writeheader()
-            writer.writerow(dict(source_event_id="FUND_DIVIDEND:101", security=GOLD,
+            action = dict(source_event_id="FUND_DIVIDEND:101", security=symbol,
                                  event_type="split", announcement_date=days[1],
                                  record_date=days[2], ex_date=days[3], effective_date=days[3],
                                  status="active", knowledge_cutoff_date=days[-1], split_ratio=2,
                                  source="joinquant.finance.FUND_DIVIDEND",
-                                 source_record_sha256="b"*64))
+                                 source_record_sha256="b"*64)
+            writer.writerow({**action, **options.get("event", {})})
     batch = import_batch(csv_path=prices, corporate_actions_csv_path=actions, root=market,
                          manifest=dict(
         **details, schema_version=1, fields=list(MARKET_DATA_FIELDS),
         export_code_sha256="a"*64, corporate_actions=dict(
             source=dict(name="joinquant", dataset="finance.FUND_DIVIDEND"),
             knowledge_cutoff_date=days[-1], status="complete" if actions else "verified_empty")))
-    selection = SnapshotSelection(**details, securities=(GOLD,), start_date=days[0],
+    selection = SnapshotSelection(**details, securities=(symbol,), start_date=days[0],
                                   end_date=days[-1], fields=MARKET_DATA_FIELDS)
     snap = create_snapshot(batch_ids=(batch.batch_id,), selection=selection, root=market)
     project = json.loads((root / folder / "project-run.json").read_text())
@@ -89,7 +91,7 @@ def gold(repo_root, isolated_research_repo, request):
     scenario = json.loads((root / folder / "baseline.json").read_text(encoding="utf8"))
     scenario.pop("quote_unit")
     scenario.update(initial_cash=1000000, start_date=days[110], end_date=days[-1],
-                    universe=[dict(security=GOLD, asset_group="gold")],
+                    universe=[dict(security=symbol, asset_group=category)],
                     calendar=days, next_session="2019-01-14", phase="experiment", one_way_slippage=.0005,
                     minimum_fee=5, execution=dict(additional_delay_days=0))
 
@@ -684,3 +686,71 @@ def test_unverified_initial_balance(gold):
     package = _write_result_package(root / "wrong-opening", strategy_id="minimal", scenario=case)
     assert "unverified opening" in cli(root, ANALYZE, "metric", "--package", package,
                                         "--metric", "rounds", ok=False)
+
+
+AI = ("159819.XSHE", "china_sync_equity")
+NASDAQ = ("513100.XSHG", "cross_border_tech_equity")
+
+
+@pytest.mark.parametrize("gold", [{"asset": AI}], indirect=True)
+def test_three_hold(gold):
+    root, run = gold
+    package = run("G00")
+    cli(root, LOCAL, "verify", "--source", package)
+    cli(root, LOCAL, "read", "--source", package, "--table", "positions")
+    orders = pd.read_parquet(package / "data/orders.parquet")
+    assert orders.security.tolist() == [AI[0]]
+    assert orders.filled.tolist() == [99900]
+    assert "market_mismatch" in run("G00", ok=False, universe=[dict(security=AI[0], asset_group="gold")])
+
+
+def split_case(**event):
+    days = pd.bdate_range(end="2022-01-21", periods=120).strftime("%Y-%m-%d").tolist()
+    options = dict(asset=NASDAQ, days=days, split=True, event=dict(
+        source_event_id="FUND_DIVIDEND:79074", record_date=days[112], effective_date=days[113],
+        ex_date=days[113], announcement_date=days[114], split_ratio=5))
+    options["event"].update(event)
+    options[113] = dict(open=10.6, high=10.6, low=10.6, close=10.6, paused=1, money=0, volume=0)
+    for i, (prev, close) in enumerate(zip([2.12, 2.2, 1.8, 1.6, 1.6, 1.6],
+                                           [2.2, 1.8, 1.6, 1.6, 1.6, 1.6]), 114):
+        options[i] = dict(open=prev, pre_close=prev, high=max(prev, close)+.002,
+                          low=min(prev, close)-.002, close=close, high_limit=3, low_limit=1)
+    return options
+
+
+@pytest.mark.parametrize("gold", [split_case()], indirect=True)
+def test_three_split(gold):
+    root, run = gold
+    package = run("G00", next_session="2022-01-24")
+    cli(root, LOCAL, "verify", "--source", package)
+    positions = pd.read_parquet(package / "data/positions.parquet")
+    assert positions.amount.tolist() == [99900]*4 + [499500]*6
+    assert positions.iloc[4].avg_cost == pytest.approx(2.001)
+    assert positions.iloc[4].today_amount == 0
+    assert positions.iloc[4].price == pytest.approx(2.2)
+    assert len(pd.read_parquet(package / "data/orders.parquet")) == 1
+    result = cli(root, ANALYZE, "metric", "--metric", "rounds", "--package", package)["study"]
+    assert result["unclosed"]["buys"] == 1
+    assert result["net"] == pytest.approx(499500*1.6 - 99900*10.005*1.0001)
+
+
+@pytest.mark.parametrize("gold", [
+    split_case(split_ratio=4), split_case(announcement_date="2022-01-17"),
+    split_case(source_event_id="unknown"), {**split_case(), "split": False},
+    {**split_case(), 114: {**split_case()[114], "pre_close": 2.0}},
+], indirect=True)
+def test_three_refuse_split(gold):
+    assert "market_mismatch" in gold[1]("G00", ok=False)
+
+
+@pytest.mark.parametrize("gold", [split_case()], indirect=True)
+def test_three_paused_hold(gold):
+    root, run = gold
+    package = run("G00", start_date="2022-01-13", next_session="2022-01-24")
+    orders = pd.read_parquet(package / "data/orders.parquet")
+    assert orders.match_time.str[:10].tolist() == ["2022-01-14"]
+    assert orders.filled.tolist() == [471400]
+    assert orders.price.iloc[0] == pytest.approx(2.12106)
+    coverage = cli(root, SCRIPTS + "research/market_data/cli.py", "coverage",
+                   "--root", ".local/market-data", "--config", "run.json")
+    assert coverage["missing"] == []
