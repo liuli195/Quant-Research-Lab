@@ -20,3 +20,5 @@
 ## 05 分析入口逐项核对
 
 原分析入口拒绝 parity。用第 01 票旧包 0d9ebf、6c51e0 分别执行 run，传 strategy-001/research/analysis-plan.json 和基准 0140e5。再执行 parity --cloud 聚宽包 --local 本地包 --cloud-report 2a2267分析目录 --local-report 9825d6分析目录 --market .local/market-data --out .local/finish/p5a。1289 日结果及余额、2386 条持仓、272 条调仓信号一致。378 笔成交中 376 条完全一致，2023-11-27 09:30 的 513100 与 518880 两笔仅顺序不同。未观察到现金调整事件，普通日志止于 2022-03-11，基准缺 58 日。只输出差异、证据和未审状态，正式以聚宽为准。互换报告拒绝且无输出，恢复正确报告可重试。36 项回归通过，包括真实成交副本改 1 元后单列非顺序差异。
+
+05 复核。分析 run 回执新增 report_sha256。parity 增传 --cloud-sha256 和 --local-sha256 使用两次运行返回值，读取同一份已验字节，报告摘要不符拒绝。复现输出写入输入副本子目录问题后修正，现对所有输入目录提前拒绝，未生成目录。再用原包及正确摘要运行成功。test_command_separates_fee_change_from_order_sequence 从分析 compare --table orders 子进程实测仅改一元，首差 commission，非顺序差异一笔。行情不符也纳入差异清单。

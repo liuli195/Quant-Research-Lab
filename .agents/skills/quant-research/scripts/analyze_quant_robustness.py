@@ -37,6 +37,8 @@ def _parser() -> argparse.ArgumentParser:
     for key in ("cloud", "local", "out", "cloud-report", "local-report", "market"):
         parity.add_argument("--" + key, type=Path, required=True)
     from scripts.research.parity import parity_action
+    for side in ("cloud", "local"):
+        parity.add_argument("--" + side + "-sha256", required=True, help="对应分析命令返回的报告摘要")
     parity.set_defaults(handler=parity_action)
     return parser
 
@@ -54,10 +56,14 @@ def main(argv: list[str] | None = None) -> int:
             args.analysis_plan,
             args.benchmark_manifest,
         )
+        from scripts.research.delivery import sha
+        report = (args.repository / ".local/standard-strategy-analysis"
+                  / result["analysis_id"] / "deterministic-analysis.json")
         print(
             json.dumps(
                 {
                     "analysis_id": result["analysis_id"],
+                    "report_sha256": sha(report),
                     "status": "complete",
                     "next_action": result["next_action"],
                     "baseline": result["baseline"],

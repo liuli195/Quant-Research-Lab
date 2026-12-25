@@ -180,3 +180,23 @@ def test_standard_analysis_skill_runs_only_the_read_only_package_flow(
     assert pq.read_table(packages[0] / "data/positions.parquet").num_rows == 0
     assert "market_snapshot_missing_at_source" not in report
     assert all(_tree_sha(package) == digest for package, digest in before.items())
+
+@pytest.mark.real
+def test_command_separates_fee_change_from_order_sequence(tmp_path, repo_root):
+    from tests.local_quant_research.test_result_package import CountingLedger, _orders, _result_request
+    from scripts.research.result_package import write_result_package
+    import sys
+
+    code = repo_root / "tests/local_quant_research/fixtures/minimal_strategy/strategy.py"
+    for i in (0, 1):
+        orders = _orders()
+        orders["commission"][0] += i
+        write_result_package(_result_request(code, tmp_path / str(i), CountingLedger(orders=orders)))
+    result = subprocess.run([
+        sys.executable, str(repo_root / ".agents/skills/quant-research/scripts/analyze_quant_robustness.py"),
+        "compare", "--table", "orders", "--package", str(tmp_path / "0"),
+        "--other", str(tmp_path / "1")
+    ], capture_output=True, text=True, check=True)
+    data = json.loads(result.stdout)
+    assert data["order_only"] == [] and data["other_differences"] == 1
+    assert data["details"][0]["fields"] == ["commission"]

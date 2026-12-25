@@ -101,7 +101,7 @@ def records(frame):
 
 
 def performance(frames, report, package):
-    analysis = read(report / "deterministic-analysis.json")
+    analysis = report
     item, = analysis["sources"]["packages"]
     if item["content_sha256"] != package["package_sha256"]:
         raise ValueError("wrong analysis result")
@@ -165,11 +165,10 @@ def market_evidence(config, snapshot, frames):
                        raw=raw, expected=price, actual=entry.price, match=price == entry.price)
 
 
-def compare_runs(cloud, local, out, cloud_report, local_report, market):
+def compare_runs(cloud, local, out, reports, market):
     a, b = validate(cloud), validate(local)
     if a["object"]["kind"] != "joinquant_backtest" or b["object"]["kind"] != "local_research":
         raise ValueError("expected formal and local results")
-    reports = [read(report / "deterministic-analysis.json") for report in (cloud_report, local_report)]
     def analysis_basis(report):
         return (report["formula_version"], report["sources"]["benchmark"],
                 report["analysis_configuration"]["analysis_plan"]["sha256"])
@@ -223,7 +222,7 @@ def compare_runs(cloud, local, out, cloud_report, local_report, market):
     x, y = [list(contributions(f, symbols)) for f in frames]
     check("contributions", x, y, ["security"], ["gross", "commission"])
     x, y = [dict(series="daily", **performance(f, r, doc))
-            for f, r, doc in zip(frames, (cloud_report, local_report), (a,b))]
+            for f, r, doc in zip(frames, reports, (a,b))]
     check("performance", [x], [y], ["series"], list(x))
     summary["checks"] = checks
     summary["analysis_ids"] = [report["analysis_id"] for report in reports]
@@ -234,7 +233,9 @@ def compare_runs(cloud, local, out, cloud_report, local_report, market):
                                   for report in reports]
     summary["excluded_dates"] = [report["coverage_gaps"] for report in reports]
     differing = [name for name, check in checks.items() if check["differences"]]
-    summary["status"] = "differences" if differing or summary["market"]["errors"] else "indirect_market_evidence"
+    if summary["market"]["errors"]:
+        differing.append("market")
+    summary["status"] = "differences" if differing else "indirect_market_evidence"
     from .log_coverage import normal_log_coverage
     source = cloud / "source"
     summary.update(normal_log_coverage(source, read(source / "manifest.json")))
@@ -253,12 +254,23 @@ def order_differences(errors):
 def parity_action(args):
     from .market_data.storage import publish_directory
 
+    import hashlib
+
+    sources = [args.cloud, args.local, args.cloud_report, args.local_report, args.market]
+    if any(args.out.resolve().is_relative_to(path.resolve()) for path in sources):
+        raise ValueError("output cannot modify comparison inputs")
+    reports = []
+    for folder, expected in [(args.cloud_report, args.cloud_sha256),
+                             (args.local_report, args.local_sha256)]:
+        payload = (folder / "deterministic-analysis.json").read_bytes()
+        if hashlib.sha256(payload).hexdigest() != expected.lower():
+            raise ValueError("analysis digest mismatch")
+        reports.append(json.loads(payload))
     if args.out.exists():
         raise FileExistsError(args.out)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=args.out.parent) as temp:
         stage = Path(temp) / "evidence"
-        summary = compare_runs(args.cloud, args.local, stage, args.cloud_report,
-                               args.local_report, args.market)
+        summary = compare_runs(args.cloud, args.local, stage, reports, args.market)
         publish_directory(stage, args.out)
     return {"comparison": summary, "out": str(args.out)}

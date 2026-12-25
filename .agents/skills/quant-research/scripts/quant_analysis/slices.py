@@ -95,7 +95,10 @@ def compare_table(args):
         for p in pairs
         if p["errors"]
     ]
+    from scripts.research.parity import order_differences
+    breakdown = order_differences([pair for pair in pairs if pair["errors"]]) if args.table == "orders" else {}
     return dict(
+        **breakdown,
         table=args.table,
         formula="parity/1",
         unit="row",
