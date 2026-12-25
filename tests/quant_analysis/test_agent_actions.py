@@ -317,6 +317,31 @@ def test_portable_study(tmp_path, monkeypatch, capsys):
     export = ["study", "archive", "--id", "a", "--include", "b", "--include", "pending", "--archive", out]
     assert call(*export)["packages"] == 1
     assert call(*export)["reused"]
+    from hashlib import sha256
+    source = tmp_path / "report.md"
+    source.write_bytes(b"offline")
+    bundle = tmp_path / "bundle.json"
+    files = [dict(role=r, path=source.name, sha256=sha256(b"offline").hexdigest())
+             for r in ("plan", "report", "conclusion", "summary")]
+    data = dict(study="a", analysis_id="first", complete=True, run_ids=[], files=files)
+    full = tmp_path / "full"
+    command = [*export[:-1], full, "--bundle", bundle]
+    alternate = tmp_path / "alt"
+    alternate.mkdir()
+    (alternate / source.name).write_bytes(b"different")
+    clash = dict(files[0], path="alt/report.md", sha256=sha256(b"different").hexdigest())
+    valid = dict(data, run_ids=[link["run_id"]])
+    for invalid in (data, dict(valid, files=files[:-1]), dict(valid, files=files+[clash]),
+                    dict(valid, files=files+[dict(clash, path="../report.md")])):
+        bundle.write_text(json.dumps(invalid), "utf8")
+        call(*command, status=2)
+        assert not full.exists()
+    bundle.write_text(json.dumps(dict(data, run_ids=[link["run_id"]])), "utf8")
+    assert call(*command)["attachments"] == 1
+    assert call(*command)["reused"]
+    only, = (full / "attachments").iterdir()
+    only.write_bytes(b"broken")
+    call("study", "show", "--id", "a", "--archive", full, status=2)
     moved = tmp_path / "moved"
     out.rename(moved)
     pkg.rename(tmp_path / "unavailable")

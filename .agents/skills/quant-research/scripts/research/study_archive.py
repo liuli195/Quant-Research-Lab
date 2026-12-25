@@ -5,7 +5,7 @@ import re
 import shutil
 from tempfile import TemporaryDirectory
 
-from .delivery import check_tree, digest, read, safe, save
+from .delivery import check_tree, digest, read, safe, save, sha
 from .local_quant_research.archive import _scan_tree, _validate_analysis_views
 
 
@@ -28,6 +28,62 @@ def inspect_package(path, ref, identity):
     return tree.digest
 
 
+def attachments(records, root=None):
+    names, analyses, sources = {}, set(), {}
+    roles = {"plan", "report", "conclusion", "summary"}
+    for row in records:
+        if row["op"] != "analysis":
+            continue
+        key = row["study"], row["analysis_id"]
+        linked = {r["run_id"] for r in records if r["study"] == key[0] and r["op"] == "link"}
+        runs, files = row["run_ids"], row["files"]
+        if (not re.fullmatch("[a-z0-9][a-z0-9._-]{0,63}", key[1]) or key in analyses
+                or not isinstance(runs, list) or not runs or len(set(runs)) != len(runs)
+                or not set(runs) <= linked or not isinstance(row["complete"], bool)
+                or not isinstance(files, list) or not files):
+            raise ValueError("invalid analysis links")
+        analyses.add(key)
+        present = {f["role"] for f in files}
+        if not present <= roles or (row["complete"] and (present != roles or set(runs) != linked)):
+            raise ValueError("incomplete analysis")
+        for item in files:
+            name, checksum = item["name"], item["sha256"]
+            if (Path(name).name != name or Path(name).suffix.lower() not in {".md", ".json", ".csv", ".txt"}
+                    or ":" in name or names.setdefault((*key, name.casefold()), checksum) != checksum
+                    or not re.fullmatch("[a-f0-9]{64}", checksum)):
+                raise ValueError("invalid or conflicting attachment")
+            relative = "attachments/" + checksum
+            if root is None:
+                path = item.pop("source")
+                item["path"] = relative
+            else:
+                if item["path"] != relative:
+                    raise ValueError("unexpected attachment path")
+                path = safe(root, relative)
+                item["path"] = str(path)
+            if sha(path) != checksum:
+                raise ValueError("changed attachment")
+            check_text(path.read_text("utf-8-sig"))
+            sources[checksum] = path
+    if root is not None:
+        folder = safe(root, "attachments")
+        if folder.exists() and {p.name for p in folder.iterdir()} != set(sources):
+            raise ValueError("unexpected attachments")
+    return sources
+
+
+def analysis(bundle):
+    doc = read(safe(bundle.absolute().parent, bundle.name))
+    files = []
+    for entry in doc["files"]:
+        source = safe(bundle.absolute().parent, entry["path"])
+        if Path(entry["path"]).anchor or ":" in entry["path"]:
+            raise ValueError("relative attachment required")
+        files.append(dict(role=entry["role"], name=source.name, source=source, sha256=entry["sha256"]))
+    return dict(op="analysis", study=doc["study"], analysis_id=doc["analysis_id"],
+                complete=doc["complete"], run_ids=doc["run_ids"], files=files)
+
+
 def load(root, identity, repo):
     root = root.absolute()
     for name in ("records.json", "complete.json", "revisions.jsonl"):
@@ -36,6 +92,7 @@ def load(root, identity, repo):
     seal = read(safe(root, "complete.json"))
     if not records or digest(records) != seal["records"]:
         raise ValueError("changed study archive")
+    attachments(records, root)
     seen = set()
     for row in records:
         if row["op"] != "link":
@@ -65,7 +122,7 @@ def load(root, identity, repo):
     return records
 
 
-def export(rows, ids, target, identity, repo):
+def export(rows, ids, target, identity, repo, bundles=()):
     if not target or not ids or not ids <= {r["study"] for r in rows}:
         raise ValueError("need known studies and --archive")
     target = target.absolute()
@@ -88,6 +145,8 @@ def export(rows, ids, target, identity, repo):
             raise ValueError("conflicting source trees")
         sources[key] = (path, checksum)
         ref["path"] = "packages/" + key
+    records.extend(analysis(bundle) for bundle in bundles)
+    documents = attachments(records)
     check_text(records)
     seal = dict(records=digest(records), packages={k: v[1] for k, v in sources.items()})
     reused = target.exists()
@@ -100,9 +159,13 @@ def export(rows, ids, target, identity, repo):
             stage = Path(tmp) / "study"
             for key, (path, _) in sources.items():
                 shutil.copytree(path, stage / "packages" / key, symlinks=True)
+            if documents:
+                (stage / "attachments").mkdir(parents=True)
+                for checksum, source in documents.items():
+                    shutil.copyfile(source, stage / "attachments" / checksum)
             save(stage / "records.json", records)
             save(stage / "complete.json", seal)
             load(stage, identity, repo)
             from .market_data.storage import publish_directory
             publish_directory(stage, target)
-    return dict(packages=len(sources), records=len(records), reused=reused, archive=str(target))
+    return dict(packages=len(sources), attachments=len(documents), records=len(records), reused=reused, archive=str(target))

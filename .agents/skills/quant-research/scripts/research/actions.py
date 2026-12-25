@@ -35,6 +35,7 @@ def register(commands):
         p.add_argument("--" + key)
     p.add_argument("--package", type=Path)
     p.add_argument("--archive", type=Path)
+    p.add_argument("--bundle", type=Path, action="append", default=[])
     p.add_argument("--include", action="append", default=[])
     p = command("expand", expand)
     p.add_argument("--baseline", required=True, type=Path)
@@ -152,8 +153,10 @@ def study(args):
             raise ValueError("invalid archived revision")
         rows = archived + rows
     op = args.operation
+    if getattr(args, "bundle", None) and op != "archive":
+        raise ValueError("--bundle requires archive")
     if op == "archive":
-        return export(rows, {args.id, *args.include}, args.archive, identity, ROOT)
+        return export(rows, {args.id, *args.include}, args.archive, identity, ROOT, args.bundle)
     if op == "find":
         if not args.run_id:
             raise ValueError("need --run-id")
@@ -182,6 +185,8 @@ def study(args):
             raise ValueError("wrong strategy")
         for old in prior:
             if old.get("run_id")==ref["run_id"] and old["op"]=="link":
+                if old["reference"]["content"] != ref["content"]:
+                    raise ValueError("conflicting execution")
                 return dict(record=old,path=str(path),reused=True)
         row.update(run_id=ref["run_id"], reference=ref)
     else:
