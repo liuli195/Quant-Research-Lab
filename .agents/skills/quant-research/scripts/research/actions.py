@@ -44,6 +44,12 @@ def register(commands):
     p.add_argument("--product", action="store_true")
     p.add_argument("--select")
     p.add_argument("--out", type=Path)
+    p = command("coverage", coverage)
+    p.add_argument("--strategy", required=True)
+    p.add_argument("--targets", type=Path, required=True)
+    p.add_argument("--cases", type=Path)
+    p.add_argument("--archive", type=Path)
+    p.add_argument("--id")
     p = command("history", history)
     p.add_argument("--config", type=Path, required=True)
     p.add_argument("--package", type=Path, action="append")
@@ -235,6 +241,37 @@ def expand(args):
     for row in rows:
         row.pop("params")
     return dict(count=len(rows), unique=len({r["condition"] for r in rows}), cases=rows)
+
+
+def coverage(args):
+    from .coverage import reconcile
+    from .delivery import read
+    from types import SimpleNamespace
+
+    if not re.fullmatch(r"strategy-[0-9]+", args.strategy):
+        raise ValueError("expected local strategy id")
+    if (args.archive or args.cases) and not args.id:
+        raise ValueError("need --id to match study executions")
+    references = []
+    if args.id:
+        query = SimpleNamespace(id=args.id, archive=args.archive, operation="show")
+        records = study(query)["records"]
+        if records[0]["strategy"] != args.strategy:
+            raise ValueError("study strategy mismatch")
+        for row in records:
+            if row["op"] == "link":
+                ref = row["reference"]
+                if identity(Path(ref["path"])) != ref:
+                    raise ValueError("changed registered evidence")
+                references.append(ref)
+    cases = []
+    if args.cases:
+        preview = read(args.cases)
+        cases = preview["cases"]
+        if not cases or preview["status"] != "complete" or preview["count"] != len(cases):
+            raise ValueError("invalid parameter preview")
+    return reconcile(ROOT / "joinquant/strategies" / args.strategy,
+                     read(args.targets), references, cases)
 
 
 def history(args):

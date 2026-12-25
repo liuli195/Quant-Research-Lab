@@ -384,3 +384,37 @@ def test_dynamic_replay_uses_archived_targets():
         replay.MODULE.prepare(SimpleNamespace(rows=rows[1:]), scene)
     with pytest.raises(ValueError, match="unexpected replay input"):
         replay.MODULE.prepare(SimpleNamespace(rows=rows), dict(scene, parameters={"source": "../wrong"}))
+
+
+@pytest.mark.real
+def test_saved_targets_are_not_remote_inventory(tmp_path, monkeypatch, capsys):
+    import io
+    import shutil
+    import zipfile
+    from joinquant_sync.rehearsal import bundle
+
+    project = tmp_path / "joinquant/strategies" / STRATEGY.name
+    page = project / "backtests/115"
+    page.mkdir(parents=True)
+    shutil.copy2(STRATEGY / "manifest.json", project)
+    with zipfile.ZipFile(io.BytesIO(bundle(True))) as sample:
+        sample.extractall(page)
+    monkeypatch.setattr(actions, "ROOT", tmp_path)
+    targets = tmp_path / "targets.json"
+
+    def call(*numbers, expected=0):
+        targets.write_text(json.dumps(dict(status="complete",
+            strategy=read(project / "manifest.json")["object"]["name"],
+            targets=[dict(page_ordinal=n) for n in numbers])))
+        assert main(["coverage", "--strategy", STRATEGY.name, "--targets", str(targets)]) == expected
+        return json.loads(capsys.readouterr().out)
+
+    report = call("115", "116", "117", "117")
+    assert report["scope"] == "provided_targets_only"
+    assert report["totals"]["partial"] == report["totals"]["missing"] == report["totals"]["conflict"] == 1
+    assert call("116")["pages"]["115"]["state"] == "extra"
+    (page / "code.py").unlink()
+    assert call("115")["totals"]["damaged"] == 1
+    call("all", expected=2)
+    call("latest", expected=2)
+    call(expected=2)
