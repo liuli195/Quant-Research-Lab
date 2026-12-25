@@ -53,7 +53,9 @@ class TransferEvidence:
     reasons: tuple[str, ...]
 
 
-def render_export_program(request: ExportRequest) -> str:
+def render_export_program(request: ExportRequest, *, prefix: str = "") -> str:
+    if prefix and not re.fullmatch(r"[0-9a-f]{32}-", prefix):
+        raise ValueError("invalid export prefix")
     securities = list(request.securities)
     fields = list(request.fields)
     return textwrap.dedent(
@@ -71,8 +73,8 @@ def render_export_program(request: ExportRequest) -> str:
             field for field in OUTPUT_FIELDS if field not in ('date', 'security')
         ]
         SNAPSHOT_END_DATE = {request.snapshot_end_date!r}
-        REMOTE_PATH = 'market-data.csv'
-        CORPORATE_ACTIONS_PATH = 'corporate-actions.csv'
+        REMOTE_PATH = '{prefix}market-data.csv'
+        CORPORATE_ACTIONS_PATH = '{prefix}corporate-actions.csv'
         CORPORATE_ACTION_FIELDS = [
             'source_event_id', 'security', 'event_type', 'announcement_date',
             'record_date', 'ex_date', 'effective_date', 'pay_date', 'status',
@@ -197,7 +199,9 @@ def render_export_program(request: ExportRequest) -> str:
                     raise ValueError('FUND_DIVIDEND query may be truncated')
                 for _, row in raw.iterrows():
                     announcement_date = _text(row.get('pub_date'))
-                    if not announcement_date or announcement_date > SNAPSHOT_END_DATE:
+                    if not announcement_date:
+                        raise ValueError('missing announcement date: ' + security + ':' + _text(row.get('id')))
+                    if announcement_date > SNAPSHOT_END_DATE:
                         continue
                     event_code = int(row.get('event_id'))
                     if event_code == 404001:
@@ -212,7 +216,7 @@ def render_export_program(request: ExportRequest) -> str:
                     record_date = _text(row.get('record_date'))
                     effective_date = ex_date or record_date
                     if not effective_date:
-                        raise ValueError('FUND_DIVIDEND event has no effective date')
+                        raise ValueError('FUND_DIVIDEND event has no effective date: ' + security + ':' + _text(row.get('id')))
                     cancel_date = _text(row.get('dividend_cancel_date'))
                     status = _status_at_cutoff(
                         row.get('process_id'), row.get('dividend_cancel_date')
@@ -257,7 +261,9 @@ def render_export_program(request: ExportRequest) -> str:
                 output = output.sort_values(
                     ['source_event_id'], kind='mergesort'
                 )
-            return _write_verified(CORPORATE_ACTIONS_PATH, output)
+            receipt = _write_verified(CORPORATE_ACTIONS_PATH, output)
+            receipt['status'] = 'verified_empty' if output.empty else 'complete'
+            return receipt
 
 
         def cleanup_export(delete_file):

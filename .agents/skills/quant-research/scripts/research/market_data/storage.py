@@ -265,7 +265,7 @@ def _validate_manifest_input(
                 "corporate_actions.knowledge_cutoff_date must use YYYY-MM-DD"
             ) from exc
         status = corporate_actions.get("status")
-        if status not in {None, "complete", "verified_empty"}:
+        if status not in {"complete", "verified_empty"}:
             raise MarketDataIntegrityError(
                 "corporate_actions.status must be complete or verified_empty"
             )

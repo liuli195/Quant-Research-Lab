@@ -30,6 +30,8 @@ def _parser() -> argparse.ArgumentParser:
         bind.add_argument("--" + name, type=Path, required=True)
     bind.add_argument("--snapshot", required=True)
     bind.add_argument("--calendar", type=Path)
+    from .transfer import register
+    register(subparsers)
     return parser
 
 
@@ -130,6 +132,13 @@ def catalog(root, securities):
 
 def main(argv: Sequence[str] | None = None) -> int:
     arguments = _parser().parse_args(argv)
+    if hasattr(arguments, "handler"):
+        try:
+            print(json.dumps(arguments.handler(arguments), ensure_ascii=False))
+            return 0
+        except (ValueError, KeyError, OSError, RuntimeError, TypeError) as exc:
+            print(json.dumps(dict(status="failed", reason=str(exc)), ensure_ascii=False))
+            return 2
     if arguments.command in {"coverage", "catalog", "bind"}:
         try:
             if arguments.command == "catalog":

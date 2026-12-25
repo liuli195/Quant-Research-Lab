@@ -688,6 +688,11 @@ def build_official_benchmark_set(
     market_data_root: Path, start_date: date, end_date: date
 ) -> BenchmarkSet:
     sources = fetch_official_sources(start_date, end_date)
+    return from_sources(market_data_root, start_date, end_date, sources)
+
+
+def from_sources(market_data_root, start_date, end_date, sources):
+    _validate_sources(sources)
     by_name = {source.name: source for source in sources}
     rows = build_benchmark_rows(
         csi_levels=parse_csi300_levels(by_name["csi300_total_return"].data),

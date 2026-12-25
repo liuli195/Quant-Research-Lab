@@ -10,3 +10,7 @@
 行情入口原先不识别 catalog 和 bind。catalog --root .local/market-data 实测列出 11、17、19 只三个版本。按两只新增基金同时筛选只余 19 只版本，512890 和 511090 首行分别为 2019-01-18、2023-06-13。两条基准 0140e5 集分别止于 12 月 24 日、18 日。bind --config 指向第 115 次原场景，指定 22e7e6b 完整编号另存，1289 个已观察日期无缺口，history 成功读取新配置，未启动新研究。未传独立日历时不担保整日缺失。原始配置未动。旧多因子样本的 metric benchmark_coverage 确认纳指缺 58 日，excess --intersection（明确取交集）列出排除日期，扣除首个锚点后剩 1230 个区间，2021-01-05 至 2026-04-30。选择、越界、冲突、市场存储和拆分检查合计 16 项通过。
 
 03 复核。用项目环境调用包内 scripts/research/market_data/cli.py bind --root .local/market-data --config joinquant/strategies/strategy-001/research/project-run.json --snapshot 22e7e6b288d89ea3664b03bf9467361214be19c2b499ea71168ac7ed010a0d0a --out .local/finish/bound2.json，再从本地入口 history --config .local/finish/bound2.json 读回。一次返回逐标的价格缺口和基准 0140e5b5438314621f23eaefe7b727488c540905a379839158ab37983fa0a3c2 及旧版的缺日表。原配置的隔离副本把结束日延到 2027-01-01，列出 159819、513100、518880 并拒绝。拆分比从 5 改 4 报 split mismatch 513100.XSHG 2022-01-14。两次均未写目标，恢复后同一输出位置绑定成功，历史查询完成。补测旧转新、无匹配和非法策略输入。
+
+## 04 导出请求、回送和基准重建
+
+行情命令原不识别 prepare。现用 prepare --security 多次传入 19 只基金、--end 2026-12-25 --out .local/finish/input，产生唯一文件名前缀和程序摘要。用 22e7e6b 对应的存储表还原两张表和模拟回执，仅用于隔离演练，未上云。receive --source .local/finish/input --root .local/finish/received 两次返回 8546b537cf8ad4de50515d63ed0a4b8f3d936bb8285ac84399a51997c9182af5，40138 行、55 个事件。benchmarks 指向原 0140e5 基准目录从来源重算，编号保持一致。bind 重读 1289 日无缺价。复用原 18 项导出和存储验证，新增一项多轮真实入口检查，缺状态、清理未确认、重复分红、撤销无日期、摘要损坏均拒绝，同材料可恢复重导。导入前先在临时目录核对；完整批次与快照分别不可变发布，中断可重用已完整批次。行情和基准分别提交，禁止自动选取最新版。
