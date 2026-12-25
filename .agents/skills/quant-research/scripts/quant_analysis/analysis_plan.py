@@ -66,6 +66,37 @@ def _validate_plan(document: dict[str, Any]) -> None:
         raise AnalysisPlanError(f"analysis plan schema validation failed at {paths}")
 
 
+def single_asset_checks(base, scenarios):
+    """Validate one controlled change per comparison. Partial plans are diagnostic only."""
+    group = base["gold_group"]
+    if group not in ("G00", "G01", "G02", "G03", "G04", "G05"):
+        raise AnalysisPlanError("unknown group")
+    if (base["commission"], base["minimum_fee"], base["one_way_slippage"],
+            base["execution"]["additional_delay_days"]) != (.0001, 5, .0005, 0):
+        raise AnalysisPlanError("invalid single asset baseline costs")
+    costs = [
+        {"commission": base["commission"] * 2, "minimum_fee": base["minimum_fee"] * 2},
+        {"one_way_slippage": base["one_way_slippage"] * 2},
+        {"execution": {"additional_delay_days": 1}},
+    ]
+    parameters = []
+    if group in ("G04", "G05"):
+        if base["turtle"] != dict(entry_days=55, exit_days=20, add_n=.5, stop_n=2):
+            raise AnalysisPlanError("invalid turtle baseline")
+        axes = dict(exit_days=(15, 25), stop_n=(1.5, 2.5), add_n=(.4, .6))
+        if group == "G04":
+            axes["entry_days"] = (50, 60)
+        parameters = [{"turtle": {key: value}} for key, pair in axes.items() for value in pair]
+    if scenarios[0]["dimension"] != "baseline":
+        raise AnalysisPlanError("expected baseline dimension")
+    for row in scenarios[1:]:
+        allowed = {"cost_execution": costs, "parameter": parameters}.get(row["dimension"], [])
+        if row["overrides"] not in allowed:
+            raise AnalysisPlanError("expected a single change per distinct scenario")
+        allowed.remove(row["overrides"])
+    return not costs and not parameters
+
+
 def expand_analysis_plan(
     repo_root: str | Path, plan_path: str | Path
 ) -> dict[str, Any]:
@@ -107,9 +138,13 @@ def expand_analysis_plan(
     if scenarios[0]["scenario_id"] != "baseline" or scenarios[0]["overrides"]:
         raise AnalysisPlanError("baseline must be first and have empty overrides")
 
+    extra = {}
+    if "gold_group" in baseline:
+        extra["all_challenges"] = single_asset_checks(baseline, scenarios)
     expanded_scenarios = expand_rows(baseline, scenarios)
 
     return {
+        **extra,
         "schema_version": "analysis-scenarios/1",
         "strategy_id": plan["strategy_id"],
         "analysis_plan": plan_file.relative_to(root).as_posix()

@@ -907,6 +907,9 @@ def _fixed_and_rolling(
     rolling = analyses["rolling"]
     start = baseline.returns.index.min()
     last = baseline.returns.index.max()
+    if "gold_group" in baseline.params:
+        start = pd.Timestamp(baseline.params["start_date"])
+        last = pd.Timestamp(baseline.params["end_date"])
     rolling_metrics: list[Mapping[str, object]] = []
     while True:
         stop = start + pd.DateOffset(years=int(rolling["window_years"])) - pd.Timedelta(days=1)
@@ -1016,6 +1019,12 @@ def _bootstrap(
     evidence: list[ScenarioResult] = []
     thresholds = definition["thresholds"]
     for block_size in definition["block_sizes"]:
+        if len(returns) < block_size:
+            row, result = _unavailable_result(f"bootstrap-block-{block_size}", "block_bootstrap",
+                                             "insufficient_block_observations")
+            rows.append(row)
+            evidence.append(result)
+            continue
         paths = block_bootstrap(
             returns.to_numpy(dtype=np.float64),
             block_size=int(block_size),
@@ -1329,6 +1338,14 @@ def run_standard_analysis(
             raise UnifiedAnalysisError(
                 f"result package parameters differ from analysis plan: {package.scenario_id}"
             )
+    if "all_challenges" in expanded:
+        def provenance(package):
+            config = package.root / "config"
+            code = _load_json(config / "code-identity.json", label="source identity")
+            project = _load_json(config / "project-run.json", label="project")
+            return project["snapshot_id"], project["strategy"], code["files"], code["inputs"]["declared_inputs"]
+        if any(provenance(package) != provenance(packages[0]) for package in packages[1:]):
+            raise UnifiedAnalysisError("single asset snapshot or code mismatch")
     scenarios = {
         package.scenario_id: load_package_scenario(package) for package in packages
     }
@@ -1419,7 +1436,9 @@ def run_standard_analysis(
     evidence.append(attribution_evidence)
     analyses = expanded["analyses"]
     period_rows, period_evidence = _fixed_and_rolling(baseline, analyses, thresholds)
-    if baseline.attribution_status == "available" and not _valuation_facts(baseline).empty:
+    if "gold_group" in baseline.params:
+        deletion_rows, deletion_evidence = [], []
+    elif baseline.attribution_status == "available" and not _valuation_facts(baseline).empty:
         deletion_rows, deletion_evidence = _deletion_sensitivity(
             baseline, security_pnl, universe, thresholds
         )
@@ -1433,7 +1452,9 @@ def run_standard_analysis(
     bootstrap_rows, bootstrap_evidence = _bootstrap(baseline.returns, analyses["bootstrap"])
     stress_rows, stress_evidence = _historical_stress(
         baseline.returns, analyses["historical_stress"],
-        packages[package_ids.index("baseline")].capabilities.get("coverage"),
+        (dict(start=baseline.params["start_date"], end=baseline.params["end_date"])
+         if "gold_group" in baseline.params else
+         packages[package_ids.index("baseline")].capabilities.get("coverage")),
     )
     shock_rows, shock_evidence = _position_shocks(
         baseline_positions, analyses["position_shocks"]
@@ -1471,6 +1492,10 @@ def run_standard_analysis(
             reasons=tuple(cross_scenario["reasons"]),
         )
     evidence.append(cross_evidence)
+    if expanded.get("all_challenges") is False:
+        _, missing = _unavailable_result("challenge-coverage", "cost_execution",
+                                         "incomplete_challenge_plan")
+        evidence.append(missing)
 
     series = _benchmark_series(benchmark_data)
     gaps = {}
@@ -1601,6 +1626,9 @@ def run_standard_analysis(
         "next_action": "generate_standard_strategy_analysis_report",
     }
     if "gold_group" in baseline.params:
+        if baseline.params["gold_group"] == "G00":
+            summary["pre_vibe_recommendation"]["decision"] = "reference_only"
+        summary["robustness"]["asset_deletion_status"] = "not_applicable"
         from .rounds import study
         summary["single_asset"] = study(baseline, calculate_return_metrics)
     analysis_path = analysis_root / "deterministic-analysis.json"

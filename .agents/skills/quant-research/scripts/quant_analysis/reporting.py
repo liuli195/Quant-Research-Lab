@@ -304,6 +304,9 @@ def render_standard_analysis_report(
         ("持仓冲击", "position_shocks"),
         ("CVaR（条件风险价值）", "cvar"),
     ):
+        if key == "asset_deletions" and robustness.get("asset_deletion_status") == "not_applicable":
+            lines.extend([f"### {title}", "", "单基金不适用。", ""])
+            continue
         lines.extend([f"### {title}", "", _count_status(robustness.get(key)), ""])
     lines.extend(
         [
@@ -337,6 +340,12 @@ def render_standard_analysis_report(
         if single["status"] == "complete":
             lines.append(f"完整持仓 {single['complete']} 轮，胜率 {percent(single['win_rate'])}，"
                          f"平均仓位 {percent(single['exposure'])}。")
+            for event in single["stop_events"]:
+                if "loss_below_stop" in event:
+                    source = "成交" if event["basis"] == "fill" else "卖出受阻，按收盘估值"
+                    lines.append(f"- {event['day']} {source}，低于保护价的损失 {event['loss_below_stop']:.2f} 元。")
+                else:
+                    lines.append(f"- {event['day']} 止损证据不足。")
             for item in single["rounds"]:
                 lines.append(f"- {describe(item)}，持有 {item['days']} 天，"
                              f"最大浮盈 {item['peak']:.2f} 元，回吐 {item['giveback']:.2f} 元。")

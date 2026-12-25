@@ -95,6 +95,7 @@ def _ledger(scenario):
     previous = expected_cash = opening
     active = None
     completed = []
+    stop_events = []
     reasons = Counter()
     events_by_day = events.set_index("date").reason_code
     for day, value in equity.items():
@@ -104,6 +105,15 @@ def _ledger(scenario):
         order = fills.get(day)
         if (order is not None) != (info["decision"] == 1):
             raise ValueError("order and decision disagree")
+        if info.get("action") == -1:
+            stop = info.get("protecting")
+            price = order.price if order else (positions.at[day, "price"] if shares else None)
+            if stop and price is not None and shares:
+                stop_events.append(dict(day=day.date().isoformat(), stop=stop, price=float(price),
+                                        basis="fill" if order else "blocked_close",
+                                        loss_below_stop=max(0., (stop-price)*shares)))
+            else:
+                stop_events.append(dict(day=day.date().isoformat(), status="evidence_insufficient"))
         if order:
             if order.action not in ("open", "close") or order.filled <= 0:
                 raise ValueError("invalid single asset fill")
@@ -139,7 +149,7 @@ def _ledger(scenario):
     net = sum(r["net"] for r in completed) + (active["net"] if active else 0)
     if abs(opening + net - equity.iloc[-1]) > .01:
         raise ValueError("rounds do not reconcile")
-    return dict(rounds=completed, unclosed=active, fees=fees, slippage=slippage,
+    return dict(stop_events=stop_events, rounds=completed, unclosed=active, fees=fees, slippage=slippage,
                 traded_value=turnover, turnover=turnover/float(equity.mean()),
                 held_days=int((holdings > 0).sum()), exposure=float((1 - cash/equity).mean()),
                 unfilled=dict(reasons), net=net)

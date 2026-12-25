@@ -385,6 +385,7 @@ def analyze(root, packages, plan=None):
     plan.update(strategy_id=case["project_id"], baseline_config="baseline.json")
     (root / "baseline.json").write_text(json.dumps(case))
     (root / "plan.json").write_text(json.dumps(plan))
+    (root / "benchmark-location").write_text(str(data.root / "manifest.json"))
     output = cli(root, ANALYZE, "run", "--repository", root, "--analysis-plan", "plan.json",
                  "--benchmark-manifest", data.root / "manifest.json",
                  *(arg for path in packages for arg in ("--package", path)))
@@ -401,6 +402,7 @@ def test_round_report(gold):
     package = run("G04")
     study = analyze(root, [package])["single_asset"]
     assert study == rounds(root, package)
+    assert study["stop_events"][0]["loss_below_stop"] > 0
     assert study["complete"] == 1 and study["longest_loss_streak"] == 1
     assert study["rounds"][0]["buys"] == 4 and study["rounds"][0]["exit"] == "stop"
     assert study["rounds"][0]["giveback"] > 0
@@ -449,3 +451,77 @@ def test_partial_reduction(gold):
     result = rounds(root, run("G01"))
     assert result["unclosed"]["sells"] == 1 and not result["complete"]
     assert result["unclosed"]["net"] == pytest.approx(result["net"])
+
+
+def test_mixed_pressure_rejected(gold):
+    from tests.quant_analysis.test_unified_analysis import _standard_plan_document
+    root, run = gold
+    run("G04")
+    plan = _standard_plan_document()
+    plan.update(strategy_id="strategy-003", baseline_config="case.json")
+    plan["scenarios"].append(dict(scenario_id="bad", dimension="parameter",
+                                   overrides={"turtle": {"entry_days": 50, "exit_days": 25}}))
+    (root / "plan.json").write_text(json.dumps(plan))
+    assert "single change" in cli(root, ANALYZE, "expand", "--repository", root,
+                                   "--analysis-plan", "plan.json", ok=False)
+
+
+@pytest.mark.parametrize("group", ["G00", "G01", "G02", "G03", "G04", "G05"])
+@pytest.mark.parametrize("gold", [WIDE], indirect=True)
+def test_group_report(gold, repo_root, group):
+    root, run = gold
+    template = repo_root / SCRIPTS / "../references/gold-plan.json"
+    plan = json.loads(template.read_text())
+    base = run(group, start_date="2018-08-27")
+    scenario = json.loads((base / "config/scenario.json").read_text())
+    plan.update(strategy_id=scenario["project_id"], baseline_config="case.json")
+    plan["analyses"]["fixed_periods"] = [dict(id="fixture", start="2018-08-27", end="2019-01-11")]
+    plan["analyses"]["bootstrap"].update(paths=24, horizon_days=70)
+    if group == "G05":
+        plan["scenarios"] = [s for s in plan["scenarios"] if "entry-days" not in s["scenario_id"]]
+    elif group != "G04":
+        plan["scenarios"] = plan["scenarios"][:4]
+    (root / "plan.json").write_text(json.dumps(plan))
+    expanded = cli(root, ANALYZE, "expand", "--repository", root, "--analysis-plan", "plan.json")
+    assert expanded["all_challenges"]
+    packages = [base]
+    for entry in expanded["scenarios"][1:]:
+        params = entry["params"]
+        assert params.pop("gold_group") == group
+        packages.append(run(group, **params))
+    result = analyze(root, packages, plan)
+    report = result["robustness"]
+    assert len(report["cost_execution"]) == len(report["bootstrap"]) == 3
+    assert len(report["position_shocks"]) == len(report["cvar"]) == 3
+    assert report["asset_deletion_status"] == "not_applicable"
+    assert len(result["challenge_results"]) == len(packages)-1
+    assert result["pre_vibe_recommendation"]["decision"] != "recommend_joinquant_confirmation"
+    assert len(result["single_asset"]["exclusions"]) == 7
+    assert any(item["dimension"] == "rolling_gate" and item["status"] == "evidence_insufficient"
+               for item in result["evidence_rows"])
+    if group == "G00":
+        def first(i):
+            return pd.read_parquet(packages[i] / "data/orders.parquet").iloc[0]
+        assert first(1).commission / first(1).filled == pytest.approx(2*first(0).commission/first(0).filled)
+        assert first(2).price > first(0).price
+        assert first(3).time > first(0).time
+        failure = cli(root, ANALYZE, "run", "--repository", root, "--analysis-plan", "plan.json",
+                      "--benchmark-manifest", (root / "benchmark-location").read_text(),
+                      "--package", base, ok=False)
+        assert "missing=" in failure
+
+
+@pytest.mark.parametrize("gold", [CYCLE], indirect=True)
+def test_rolling_calendar_and_real_block_sizes(gold, repo_root):
+    root, run = gold
+    package = run("G02", start_date="2023-01-01", next_session="2026-01-01")
+    plan = json.loads((repo_root / SCRIPTS / "../references/gold-plan.json").read_text())
+    plan["scenarios"] = plan["scenarios"][:1]
+    plan["analyses"]["fixed_periods"] = [dict(id="full", start="2023-01-01", end="2025-12-31")]
+    result = analyze(root, [package], plan)
+    report = result["robustness"]
+    assert report["periods"][-1]["metrics"]["window_count"] == 1
+    assert all(row["metrics"]["paths"] == 10000 for row in report["bootstrap"])
+    assert all(row["metrics"]["horizon_days"] == 756 for row in report["bootstrap"])
+    assert any("incomplete_challenge_plan" in item["reasons"] for item in result["evidence_rows"])
+    assert result["pre_vibe_recommendation"]["decision"] == "revise_before_joinquant"
