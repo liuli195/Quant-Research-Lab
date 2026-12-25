@@ -178,6 +178,14 @@ def test_build_and_verify_covers_local_quant_research_without_local_data(
         (repo_root / ".build-and-verify/config.json").read_text(encoding="utf-8")
     )
     checks = {check["id"]: check for check in config["verify"]["checks"]}
+    assert len(checks) == len(config["verify"]["checks"])
+    assert {
+        "verify.sync-unit", "verify.sync-real", "verify.browser-real",
+        "verify.market-unit", "verify.market-real", "verify.skill-layout",
+        "verify.analysis-unit", "verify.analysis-real", "verify.quant-real",
+        "verify.quant-unit", "verify.quant-calculation", "verify.worktree-setup",
+        "verify.docs-unit", "verify.docs-real",
+    } <= checks.keys()
     real = config["verify"]["realChecks"]
     assert config["version"] == 2
     assert config["build"]["checks"] == []
