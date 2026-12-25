@@ -29,13 +29,14 @@ def test_vectorbt_runtime_is_pinned_and_available(repo_root: Path) -> None:
     shared_requirements = {
         line.strip()
         for line in (
-            repo_root / ".agents/skills/joinquant-archive-sync/requirements.txt"
+            repo_root / ".agents/skills/quant-research/requirements.txt"
         ).read_text(encoding="utf-8").splitlines()
         if line.strip() and not line.lstrip().startswith("#")
     }
 
-    assert "vectorbt==1.1.0" in requirements
-    assert "plotly==6.9.0" in requirements
+    assert "-r .agents/skills/quant-research/requirements.txt" in requirements
+    assert "vectorbt==1.1.0" in shared_requirements
+    assert "plotly==6.9.0" in shared_requirements
     assert "numpy==2.4.6" in shared_requirements
     assert "pandas==3.0.3" in shared_requirements
     assert not any(line.startswith(("numpy==", "pandas==")) for line in requirements)

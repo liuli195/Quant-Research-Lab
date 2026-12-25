@@ -93,7 +93,7 @@ def test_standard_analysis_skill_runs_only_the_read_only_package_flow(
     )
     before = {package: _tree_sha(package) for package in packages}
     skill = (
-        repo_root / ".agents/skills/analyze-quant-robustness/SKILL.md"
+        repo_root / ".agents/skills/quant-research/references/analysis.md"
     ).read_text(encoding="utf-8")
     assert "scripts\\analyze_quant_robustness.py" in skill
     network_guard = tmp_path / "network-guard"
@@ -119,7 +119,7 @@ def test_standard_analysis_skill_runs_only_the_read_only_package_flow(
         str(repo_root / ".venv/Scripts/python.exe"),
         str(
             repo_root
-            / ".agents/skills/analyze-quant-robustness/scripts/analyze_quant_robustness.py"
+            / ".agents/skills/quant-research/scripts/analyze_quant_robustness.py"
         ),
         "run",
         "--repository",
@@ -150,7 +150,7 @@ def test_standard_analysis_skill_runs_only_the_read_only_package_flow(
             str(repo_root / ".venv/Scripts/python.exe"),
             str(
                 repo_root
-                / ".agents/skills/analyze-quant-robustness/scripts/analyze_quant_robustness.py"
+                / ".agents/skills/quant-research/scripts/analyze_quant_robustness.py"
             ),
             "report",
             "--repository",

@@ -16,7 +16,7 @@ from bs4 import BeautifulSoup, NavigableString, Tag
 
 
 SKILL_ROOT = Path(__file__).resolve().parents[1]
-REPO_ROOT = Path(__file__).resolve().parents[4]
+REPO_ROOT = Path.cwd()
 DEFAULT_SOURCES = SKILL_ROOT / "references" / "sources.json"
 DEFAULT_OUTPUT = REPO_ROOT / "docs" / "joinquant-api"
 ERROR_MARKERS = ("页面不存在", "系统错误", "访问被拒绝")

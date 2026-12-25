@@ -163,7 +163,7 @@ def test_minimal_strategy_completes_public_run(
         completed = subprocess.run(
             [
                 str(repo_root / ".venv/Scripts/python.exe"),
-                str(repo_root / "scripts/research/local_quant_research/cli.py"),
+                str(repo_root / ".agents/skills/quant-research/scripts/research/local_quant_research/cli.py"),
                 "run",
                 "--config",
                 str(run_path.relative_to(repo_root)),

@@ -61,7 +61,7 @@ def test_expands_baseline_and_challenges_deterministically(repo_root: Path) -> N
 def test_scenario_identifier_contract_matches_analysis_schema() -> None:
     schema_path = (
         Path(__file__).parents[2]
-        / ".agents/skills/analyze-quant-robustness/scripts/quant_analysis/schemas/analysis-plan.schema.json"
+        / ".agents/skills/quant-research/scripts/quant_analysis/schemas/analysis-plan.schema.json"
     )
     schema = json.loads(schema_path.read_text(encoding="utf-8"))
 

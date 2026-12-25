@@ -1,0 +1,240 @@
+"""Compare two offline results, keeping unmatched and ambiguous observations."""
+import argparse
+import json
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from scripts.research.delivery import read, save, validate
+from scripts.research.parameters import condition
+from scripts.research.market_data.query import open_snapshot
+
+def event_schema(doc):
+    import re
+    project = doc["object"]["strategy_id"]
+    if not re.fullmatch(r"[a-zA-Z0-9_-]+", project):
+        raise ValueError("invalid strategy id")
+    from scripts.project_paths import project_root
+    path = project_root() / "joinquant/strategies" / project / "research/events.json"
+    return read(path) if path.is_file() else None
+
+
+CENTS = {"gross", "gross_gain", "target_values", "target_value", "commission", "total_value", "cash", "aval_cash", "net_value"}
+
+
+DIMENSIONS = {
+        "orders": "ordinal action amount filled price commission status",
+        "positions": "amount price",
+        "balances": "cash aval_cash total_value net_value",
+        "results": "returns",
+    }
+
+
+def dimension(key):
+    keys = ["time"]
+    if key in ("orders", "positions"):
+        keys.extend(["security", "pindex", "side"])
+    return keys, DIMENSIONS[key].split()
+
+
+def equal(key, x, y):
+    if x is None or y is None:
+        return x is y
+    if isinstance(x, (list, float, int)) and not isinstance(x, bool):
+        if key in CENTS:
+            return np.array_equal(np.round(x, 2), np.round(y, 2))
+        if key in ("amount", "filled", "price"):
+            return np.array_equal(x, y)
+        return np.allclose(x, y, atol=1e-6, rtol=0)
+    return x == y
+
+
+def compare(left, right, keys, fields):
+    def group(rows):
+        result = {}
+        for number, row in enumerate(rows, 1):
+            result.setdefault(tuple(row[k] for k in keys), []).append((number, row))
+        return result
+
+    a, b = group(left), group(right)
+    pairs = []
+    for key in sorted(a.keys() | b.keys()):
+        x, y = a.get(key, []), b.get(key, [])
+        if len(x) != 1 or len(y) != 1:
+            errors = ["ambiguous" if max(len(x), len(y)) > 1 else "unmatched"]
+        else:
+            u, v = x[0][1], y[0][1]
+            errors = [k for k in fields if k not in u or k not in v or not equal(k, u[k], v[k])]
+        pairs.append(dict(key=key, errors=errors, cloud=x, local=y))
+    return pairs
+
+
+def events(root, doc):
+    schema = event_schema(doc)
+    if not schema:
+        raise ValueError("strategy signal comparison not applicable")
+    if not doc.get("extensions"):
+        raise ValueError("missing event evidence")
+    ref, = next(iter(doc["extensions"].values()))["files"]
+    frame = pd.read_parquet(root / ref["path"])
+    rows = []
+    for r in frame.itertuples():
+        if r.event_type not in schema["fields"]:
+            continue
+        value = json.loads(r.details_json)
+        for key, v in value.items():
+            if isinstance(v, str) and v.startswith("["):
+                value[key] = json.loads(v)
+        for key in schema.get("nullable", []):
+            value.setdefault(key, None)
+        rows.append(dict({k: value[k] for k in schema["fields"][r.event_type] if k in value},
+                         time=r.time, kind=r.event_type, event_id=r.event_id))
+    return pd.DataFrame(rows) if rows else pd.DataFrame(columns=["kind", "time"])
+
+
+def records(frame):
+    frame = frame.copy()
+    frame["time"] = pd.to_datetime(frame.time).dt.strftime("%Y-%m-%dT%H:%M:%S")
+    frame["ordinal"] = frame.groupby("time", sort=False).cumcount()
+    return frame.astype(object).where(frame.notna(), None).to_dict("records")
+
+
+def performance(frames, report, package):
+    analysis = read(report / "deterministic-analysis.json")
+    item, = analysis["sources"]["packages"]
+    if item["content_sha256"] != package["package_sha256"]:
+        raise ValueError("wrong analysis result")
+    metrics = analysis["baseline"]["metrics"]
+    values = 1 + frames["results"].returns.to_numpy()
+    draw = values / np.maximum.accumulate(values) - 1
+    end = int(draw.argmin())
+    start = int(values[:end+1].argmax())
+    dates = frames["results"].time.str[:10]
+    result = {k: metrics[k] for k in ("cumulative_return", "cagr", "annualized_volatility",
+                                     "max_drawdown", "average_invested_ratio")}
+    result.update(peak=dates.iloc[start], trough=dates.iloc[end],
+                  commission=float(frames["orders"].commission.round(2).sum()))
+    return result
+
+
+def realized(orders, *, net):
+    """Compare gross exit gains by allocating entry fees pro rata, without repricing fills."""
+    costs = {}
+    for row in orders.itertuples():
+        key = row.pindex, row.security, row.side
+        units, fees = costs.get(key, (0, 0.0))
+        if not row.filled:
+            continue
+        if row.action == "open":
+            costs[key] = units + row.filled, fees + row.commission
+        elif row.action == "close" and 0 < row.filled <= units:
+            share = fees * row.filled / units
+            costs[key] = units - row.filled, fees - share
+            yield dict(time=pd.Timestamp(row.time).isoformat(), security=row.security,
+                       raw=row.gains, allocated_fee=share + row.commission if net else None,
+                       gross_gain=row.gains + (share + row.commission if net else 0))
+        else:
+            raise ValueError("cannot explain position from orders")
+
+
+def contributions(frames, symbols):
+    orders = frames["orders"]
+    positions = frames["positions"]
+    last = frames["balances"].time.iloc[-1]
+    for symbol in symbols:
+        trades = orders[orders.security == symbol]
+        final = positions[(positions.time == last) & (positions.security == symbol)]
+        signed = trades.filled.where(trades.action == "close", -trades.filled)
+        yield dict(security=symbol, gross=round(float((signed * trades.price).sum()
+            + (final.amount * final.price).sum()), 2),
+            commission=float(trades.commission.round(2).sum()))
+
+
+def market_evidence(config, snapshot, frames):
+    prices = {(str(r["date"]), r["security"]): r for r in snapshot.rows}
+    rule = config.get("quote_unit")
+    for table, field in (("orders", "open"), ("positions", "close")):
+        for row, entry in enumerate(frames[table].itertuples(), 1):
+            day = entry.time[:10]
+            raw = prices[day, entry.security][field]
+            price = raw
+            if rule and entry.security == rule["security"] and day < rule["boundary"]:
+                price = (round(raw * 1000) // rule["ratio"]) / 1000
+            yield dict(table=table, row=row, day=day, security=entry.security,
+                       raw=raw, expected=price, actual=entry.price, match=price == entry.price)
+
+
+def compare_runs(cloud, local, out, cloud_report, local_report, market):
+    a, b = validate(cloud), validate(local)
+    if a["object"]["kind"] != "joinquant_backtest" or b["object"]["kind"] != "local_research":
+        raise ValueError("expected formal and local results")
+    reports = [read(report / "deterministic-analysis.json") for report in (cloud_report, local_report)]
+    def analysis_basis(report):
+        return (report["formula_version"], report["sources"]["benchmark"],
+                report["analysis_configuration"]["analysis_plan"]["sha256"])
+    if analysis_basis(reports[0]) != analysis_basis(reports[1]):
+        raise ValueError("different benchmark, formula or plan")
+    if condition(read(cloud / "config/scenario.json")) != condition(read(local / "config/scenario.json")):
+        raise ValueError("different experimental conditions")
+    out.mkdir(parents=True, exist_ok=False)
+    summary = dict(version=1, cloud=a["object"], local=b["object"],
+                   inputs=[a["package_sha256"], b["package_sha256"]], condition=a["condition"])
+    checks = {}
+    def check(name, x, y, keys, fields):
+        rows = compare(x, y, keys, fields)
+        errors = [row for row in rows if row["errors"]]
+        save(out / (name + ".json"), rows)
+        checks[name] = dict(cloud=len(x), local=len(y), equal=len(rows)-len(errors),
+                            differences=len(errors), first=errors[0]["key"] if errors else None,
+                            last=errors[-1]["key"] if errors else None)
+    schema = event_schema(a)
+    if a["object"]["strategy_id"] != b["object"]["strategy_id"]:
+        raise ValueError("different strategies")
+    summary["events"] = "applicable" if schema else "not_applicable"
+    if schema:
+        logs = [events(cloud, a), events(local, b)]
+    for name, fields in (schema or {}).get("fields", {}).items():
+        if not any(log.kind.eq(name).any() for log in logs):
+            checks[name] = dict(status="missing", differences=1)
+            continue
+        x, y = [records(log[log.kind == name]) for log in logs]
+        check(name, x, y, ["time", "ordinal"], fields)
+    frames = [{k: pd.read_parquet(root / "data" / (k+".parquet"))
+               for k in ("orders", "positions", "balances", "results")} for root in (cloud, local)]
+    for key in DIMENSIONS:
+        keys, fields = dimension(key)
+        x, y = [records(f[key]) for f in frames]
+        check(key, x, y, keys, fields)
+    config = read(local / "config/scenario.json")
+    project = read(local / "config/project-run.json")
+    snapshot = open_snapshot(project["snapshot_id"], root=market)
+    prices = list(market_evidence(config, snapshot, frames[0]))
+    save(out / "market.json", prices)
+    summary["market"] = dict(snapshot=snapshot.snapshot_id, raw_differences=sum(
+        r["raw"] != r["actual"] for r in prices), errors=sum(not r["match"] for r in prices))
+    check("realized", list(realized(frames[0]["orders"], net=False)),
+          list(realized(frames[1]["orders"], net=True)), ["time", "security"], ["gross_gain"])
+    symbols = [item["security"] for item in config["universe"]]
+    x, y = [list(contributions(f, symbols)) for f in frames]
+    check("contributions", x, y, ["security"], ["gross", "commission"])
+    x, y = [dict(series="daily", **performance(f, r, doc))
+            for f, r, doc in zip(frames, (cloud_report, local_report), (a,b))]
+    check("performance", [x], [y], ["series"], list(x))
+    summary["checks"] = checks
+    summary["analysis_ids"] = [report["analysis_id"] for report in reports]
+    summary["source_measures"] = [
+        {key: report["baseline"]["metrics"][key] for key in ("fees", "closed_order_realized_gains")}
+        for report in reports]
+    summary["coverage_gaps"] = [{k: len(v) for k,v in report["coverage_gaps"].items()}
+                                  for report in reports]
+    summary["status"] = "failed" if summary["market"]["errors"] or any(c["differences"] for c in checks.values()) else "indirect_market_evidence"
+    save(out / "summary.json", summary)
+    return summary
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    for key in ("cloud", "local", "out", "cloud_report", "local_report", "market"):
+        parser.add_argument(key, type=Path)
+    print(compare_runs(**vars(parser.parse_args())))

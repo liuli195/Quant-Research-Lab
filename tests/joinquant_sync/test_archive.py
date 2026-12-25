@@ -139,7 +139,7 @@ def test_manifest_schema_declares_required_contract(repo_root: Path) -> None:
         repo_root
         / ".agents"
         / "skills"
-        / "joinquant-archive-sync"
+        / "quant-research"
         / "references"
         / "manifest.schema.json"
     )

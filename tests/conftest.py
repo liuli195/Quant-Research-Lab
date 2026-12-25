@@ -11,14 +11,12 @@ import pytest
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-SKILL_SCRIPTS = REPO_ROOT / ".agents" / "skills" / "joinquant-archive-sync" / "scripts"
+SKILL_SCRIPTS = REPO_ROOT / ".agents" / "skills" / "quant-research" / "scripts"
+sys.path.insert(0, str(SKILL_SCRIPTS.parent))
 sys.path.insert(0, str(SKILL_SCRIPTS))
 DOCS_SCRIPTS = REPO_ROOT / ".agents" / "skills" / "joinquant-docs-sync" / "scripts"
 sys.path.insert(0, str(DOCS_SCRIPTS))
-STANDARD_ANALYSIS_SKILL_SCRIPTS = (
-    REPO_ROOT / ".agents" / "skills" / "analyze-quant-robustness" / "scripts"
-)
-sys.path.insert(0, str(STANDARD_ANALYSIS_SKILL_SCRIPTS))
+STANDARD_ANALYSIS_SKILL_SCRIPTS = SKILL_SCRIPTS
 
 
 @pytest.fixture
@@ -31,14 +29,15 @@ def isolated_research_repo(repo_root: Path):
     with tempfile.TemporaryDirectory(prefix=".q", dir=repo_root) as directory:
         root = Path(directory)
         for relative in (
-            "scripts/__init__.py",
-            "scripts/research/__init__.py",
-            "scripts/research/result_contract.py",
-            "scripts/research/result_package.py",
-            "scripts/research/local_quant_research",
-            "scripts/research/market_data",
-            "scripts/research/analysis_data",
-            ".agents/skills/joinquant-archive-sync/references/manifest.schema.json",
+            ".agents/skills/quant-research/scripts/__init__.py",
+            ".agents/skills/quant-research/scripts/project_paths.py",
+            ".agents/skills/quant-research/scripts/research/__init__.py",
+            ".agents/skills/quant-research/scripts/research/result_contract.py",
+            ".agents/skills/quant-research/scripts/research/result_package.py",
+            ".agents/skills/quant-research/scripts/research/local_quant_research",
+            ".agents/skills/quant-research/scripts/research/market_data",
+            ".agents/skills/quant-research/scripts/research/analysis_data",
+            ".agents/skills/quant-research/references/manifest.schema.json",
             "tests/local_quant_research/fixtures/minimal_strategy_b",
             "joinquant/strategies/strategy-003/manifest.json",
             "joinquant/strategies/strategy-003/research/baseline.json",

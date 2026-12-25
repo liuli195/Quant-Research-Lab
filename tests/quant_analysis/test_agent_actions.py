@@ -171,8 +171,8 @@ def test_isolated_delivery(tmp_path,monkeypatch,capsys):
     from scripts.research.delivery import save
     from analyze_quant_robustness import main as analyze
     import pandas as pd
-    monkeypatch.syspath_prepend(str(STRATEGY.parents[2]/".agents/skills/joinquant-archive-sync/scripts"))
-    from joinquant_sync.backtest_source import prepare_code
+    monkeypatch.syspath_prepend(str(STRATEGY.parents[2]/".agents/skills/quant-research/scripts"))
+    from scripts.research.backtest_source import prepare_code
     monkeypatch.setattr(actions,"ROOT",tmp_path)
     (tmp_path/".local").mkdir()
     root=tmp_path/"offline-copy/backtests/1"

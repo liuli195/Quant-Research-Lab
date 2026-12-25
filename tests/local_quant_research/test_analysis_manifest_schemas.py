@@ -135,7 +135,7 @@ def test_local_manifest_schema_is_strict_and_excludes_joinquant_evidence(
     schema = json.loads(
         (
             repo_root
-            / "scripts/research/analysis_data/schemas/local-backtest-manifest.schema.json"
+            / ".agents/skills/quant-research/scripts/research/analysis_data/schemas/local-backtest-manifest.schema.json"
         ).read_text(encoding="utf-8")
     )
     assert schema["properties"]["schema_version"]["const"] == "local-backtest/1"

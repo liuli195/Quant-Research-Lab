@@ -57,8 +57,8 @@ def _standard_analysis() -> dict[str, object]:
             "thresholds": {"calmar_min": 0.5},
         },
         "script": {
-            "version": "analyze-quant-robustness/1",
-            "entry": ".agents/skills/analyze-quant-robustness/scripts/analyze_quant_robustness.py",
+            "version": "quant-research/1",
+            "entry": ".agents/skills/quant-research/scripts/analyze_quant_robustness.py",
         },
         "attribution": {
             "status": "evidence_insufficient",

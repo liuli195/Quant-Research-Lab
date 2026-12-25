@@ -155,7 +155,7 @@ def test_turtle_project_completes_full_single_scenario_entrypoint(
         completed = subprocess.run(
             [
                 str(repo_root / ".venv/Scripts/python.exe"),
-                str(repo_root / "scripts/research/local_quant_research/cli.py"),
+                str(repo_root / ".agents/skills/quant-research/scripts/research/local_quant_research/cli.py"),
                 "run",
                 "--config",
                 str(run_path.relative_to(repo_root)),
@@ -220,7 +220,7 @@ def test_turtle_project_completes_full_single_scenario_entrypoint(
         promote = subprocess.run(
             [
                 str(repo_root / ".venv/Scripts/python.exe"),
-                str(repo_root / "scripts/research/local_quant_research/cli.py"),
+                str(repo_root / ".agents/skills/quant-research/scripts/research/local_quant_research/cli.py"),
                 "promote",
                 "--strategy-id",
                 "strategy-003",
