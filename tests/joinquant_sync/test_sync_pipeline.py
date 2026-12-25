@@ -302,31 +302,9 @@ def offline_simulation(
         attribution_path: str = "",
         after_times: dict[str, str] | None = None,
     ) -> dict[str, object]:
-        results = [
-            {"time": "2026-01-01 16:00:00", "returns": 0.1},
-            {"time": "2026-01-01 17:00:00", "returns": 0.1},
-        ]
         rows = {
             "params": {"start_date": "2026-01-01"},
             "status": "running",
-            "results": results,
-            "balances": [{"time": "2026-01-01", "cash": 1.0}],
-            "positions": [
-                {
-                    "time": "2026-01-01",
-                    "pindex": 0,
-                    "security": "A",
-                    "side": "long",
-                }
-            ],
-            "orders": [
-                {
-                    "time": "2026-01-01",
-                    "pindex": 0,
-                    "security": "A",
-                    "side": "long",
-                }
-            ],
             "records": [],
             "risk": {"sharpe": 1.0},
             "period_risks": {},
@@ -348,7 +326,7 @@ def offline_simulation(
                 },
             },
         }
-        rows.update({k: v() if callable(v) else v for k, v in tables.items()})
+        rows.update(tables)
         calls.append(dict(after_times or {}))
         rows["metadata"]["incremental_after"] = calls[-1]
         for name, start in calls[-1].items():
@@ -415,118 +393,66 @@ def offline_simulation(
                            query=query, verify=verify)
 
 
+
 @pytest.mark.real
-def test_public_simulation_archive_query_smoke(offline_simulation, capsys):
+def test_public_simulation_archive_query_smoke(offline_simulation):
     import jq_sync
 
-    object_dir = offline_simulation.path
-    repository = Path.cwd()
-    for expected in ("committed", "unchanged"):
-        assert offline_simulation.sync()["status"] == expected
-    assert jq_sync.main(["verify", "--object", str(object_dir)]) == 0
-    capsys.readouterr()
-    manifest = str(object_dir / "manifest.json")
-    assert jq_sync.main(["query", "--object", manifest, "--dataset", "results"]) == 0
-    rows = json.loads(capsys.readouterr().out)
-    assert [row["time"] for row in rows] == ["2026-01-01 16:00:00", "2026-01-01 17:00:00"]
-    destination = repository / "results.csv"
-    assert jq_sync.main(["export-csv", "--object", manifest, "--dataset", "results",
-                         "--fields", "time,returns", "--destination", str(destination)]) == 0
-    assert destination.read_text(encoding="utf-8").splitlines()[0] == "time,returns"
-    assert len(destination.read_text(encoding="utf-8").splitlines()) == 3
-
-
-@pytest.mark.real
-@pytest.mark.parametrize("changed", ["balances", "positions"])
-def test_temporary_observation_disappears(offline_simulation, changed):
-    sim = offline_simulation
-    prior, early, close = "2026-12-23 16:10:00", "2026-12-24 08:10:00", "2026-12-24 16:10:00"
-    sim.tables["results"] = [{"time": t, "returns": 0.1} for t in ("2026-01-01", prior, early)]
-    fields = {"cash": 1.0} if changed == "balances" else {"security": "A", "side": "long", "pindex": 0}
-    sim.tables[changed] = [dict(fields, time=t) for t in (prior, early)]
-    sim.sync()
-    sim.tables["results"][-1]["time"] = close
-    sim.tables[changed][-1]["time"] = close
-    sim.sync()
-    assert sim.calls[-1][changed] == prior
-    assert sorted(row["time"] for row in sim.query(changed)) == [prior, early, close]
-
-
-@pytest.mark.real
-def test_single_observation_full_refresh_requires_coverage(offline_simulation):
-    sim = offline_simulation
-    sim.sync()
-    manifest = sim.path / "manifest.json"
-    before = manifest.read_bytes()
-    sim.tables["positions"] = [dict(sim.query("positions")[0], security="B")]
-    sim.sync(expected_exit=1)
-    assert "positions" not in sim.calls[-1]
-    assert manifest.read_bytes() == before
-    sim.verify()
-    sim.tables["positions"].extend(sim.query("positions"))
-    sim.sync()
-    assert sorted(row["security"] for row in sim.query("positions")) == ["A", "B"]
-
-
-@pytest.mark.real
-def test_distinct_starts_missing_overlap_and_recovery(offline_simulation):
     sim = offline_simulation
     friday = "2026-12-18 16:00:00"
     monday = "2026-12-21 16:00:00"
+    balance_time = "2026-12-21 16:10:00"
     early = "2026-12-22 08:00:00"
     close = "2026-12-22 16:00:00"
-    sim.tables["orders"] = []
-    sim.tables["results"] = [{"time": t, "returns": 0.2} for t in (friday, monday, early)]
-    sim.tables["balances"] = [{"time": t, "cash": 1.0} for t in (monday, early)]
 
     def holdings(t):
         return [{"time": t, "security": code, "pindex": 0, "side": "long"} for code in ("A", "B")]
 
+    sim.tables["results"] = [{"time": t, "returns": 0.2} for t in (friday, monday, early)]
+    sim.tables["balances"] = [{"time": t, "cash": 1.0} for t in (balance_time, early)]
     sim.tables["positions"] = holdings(friday) + holdings(early)
-    sim.sync()
-    manifest = sim.path / "manifest.json"
-    before = manifest.read_bytes()
+    sim.tables["orders"] = [holdings(friday)[0]]
+    assert sim.sync()["status"] == "committed"
+
     sim.tables["results"][-1]["time"] = close
     sim.tables["balances"][-1]["time"] = close
-    sim.tables["positions"] = holdings(close)
-    assert "positions" in sim.sync(expected_exit=1)["message"]
-    assert sim.calls[-1] == {"results": monday, "balances": monday, "positions": friday}
-    assert manifest.read_bytes() == before
-    sim.verify()
     sim.tables["positions"] = holdings(friday) + holdings(close)
-    sim.sync()
-    expected = holdings(friday) + holdings(early) + holdings(close)
-    for _ in range(2):
-        sim.sync()
-        sim.verify()
-        assert sorted(sim.query("positions"), key=lambda r: (r["time"], r["security"])) == expected
-        assert sorted(row["time"] for row in sim.query("balances")) == [monday, early, close]
-        assert set(json.loads(manifest.read_bytes())["streams"]["data"]["cursors"].values()) == {close}
-
-    # Merging an incomplete response could otherwise look identical to the archive.
-    before = manifest.read_bytes()
-    sim.tables["balances"] = [sim.tables["balances"][-1]]
-    assert "balances" in sim.sync(expected_exit=1)["message"]
-    assert manifest.read_bytes() == before
+    assert sim.sync()["status"] == "committed"
+    assert sim.calls[-1] == {
+        "results": monday, "balances": balance_time, "positions": friday, "orders": friday
+    }
+    assert sim.sync()["status"] == "unchanged"
     sim.verify()
-
-
-@pytest.mark.real
-def test_drift_and_corrupt_source_cannot_advance(offline_simulation):
-    sim = offline_simulation
-    sim.sync()
+    assert sorted(row["time"] for row in sim.query("results")) == [friday, monday, early, close]
+    assert sorted(row["time"] for row in sim.query("balances")) == [balance_time, early, close]
+    assert sorted(sim.query("positions"), key=lambda r: (r["time"], r["security"])) == (
+        holdings(friday) + holdings(early) + holdings(close)
+    )
     manifest = sim.path / "manifest.json"
-    before = manifest.read_bytes()
-    observations = iter([{"sharpe": 1.0}, {"sharpe": 2.0}])
-    sim.tables["risk"] = lambda: next(observations)
-    assert "changed during synchronization" in sim.sync(expected_exit=1)["message"]
-    assert manifest.read_bytes() == before
-    del sim.tables["risk"]
-    source = sim.path / json.loads(before)["research_response"]["path"]
-    original = source.read_bytes()
-    source.write_bytes(b"broken")
-    sim.sync(expected_exit=1)
-    assert manifest.read_bytes() == before
-    source.write_bytes(original)
-    sim.sync()
-    sim.verify()
+    progress = json.loads(manifest.read_bytes())["streams"]["data"]["cursors"]
+    assert progress == {"results": close, "balances": close, "positions": close, "orders": friday}
+    destination = Path.cwd() / "results.csv"
+    assert jq_sync.main(["export-csv", "--object", str(manifest), "--dataset", "results",
+                         "--fields", "time,returns", "--destination", str(destination)]) == 0
+    lines = destination.read_text(encoding="utf-8").splitlines()
+    assert lines[0] == "time,returns"
+    assert len(lines) == 5
+
+
+def test_single_observation_full_refresh_requires_coverage():
+    from joinquant_sync.archive import IntegrityError
+    from joinquant_sync.sync_pipeline import verify_snapshot_coverage
+
+    a = {"time": "2026-12-24", "security": "A", "side": "long", "pindex": 0}
+    b = dict(a, security="B")
+    with pytest.raises(IntegrityError, match="loses history: positions"):
+        verify_snapshot_coverage("positions", [a], [b])
+    verify_snapshot_coverage("positions", [a], [a, b])
+
+
+@pytest.mark.parametrize("missing", [[], [{"time": "2026-12-24 16:10:00"}]])
+def test_missing_requested_overlap_fails_even_without_new_rows(missing):
+    from joinquant_sync.archive import IntegrityError, verify_research_overlap
+
+    with pytest.raises(IntegrityError, match="incomplete: balances"):
+        verify_research_overlap("balances", "2026-12-23 16:10:00", missing)

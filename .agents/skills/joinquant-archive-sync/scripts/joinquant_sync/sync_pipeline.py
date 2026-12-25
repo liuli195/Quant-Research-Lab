@@ -894,6 +894,21 @@ def _merge_fact_rows(
     )
 
 
+def verify_snapshot_coverage(
+    name: str,
+    previous: list[dict[str, object]],
+    current: list[dict[str, object]],
+) -> None:
+    """A full response replaces the table, so it must cover all old keys."""
+    fields = _fact_key_fields(name, previous + current)
+
+    def counts(rows: list[dict[str, object]]) -> Counter:
+        return Counter(tuple(row.get(field) for field in fields) for row in rows)
+
+    if counts(previous) - counts(current):
+        raise IntegrityError(f"research full refresh loses history: {name}")
+
+
 def _compact_incremental_bundle(
     bundle: dict[str, object],
     previous: dict[str, object] | None,
@@ -926,16 +941,9 @@ def _compact_incremental_bundle(
             )
         current_rows = _rows(current_value, name)
         if not incremental:
-            # A full response replaces the table. Prove coverage before replacing it.
             if after.get(name):
                 raise IntegrityError(f"research overlap evidence is incomplete: {name}")
-            fields = _fact_key_fields(name, previous_rows + current_rows)
-
-            def keys(rows):
-                return Counter(tuple(row.get(field) for field in fields) for row in rows)
-
-            if keys(previous_rows) - keys(current_rows):
-                raise IntegrityError(f"research full refresh loses history: {name}")
+            verify_snapshot_coverage(name, previous_rows, current_rows)
             continue
         # Check before merging: an unchanged snapshot bypasses staged verification.
         if name in _SNAPSHOT_TABLES:
