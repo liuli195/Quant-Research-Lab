@@ -191,16 +191,22 @@ def metric(args):
         require_coverage(scope, tables[args.metric], args.start, args.end)
     if getattr(args, "reference", None) and args.metric != "rounds":
         raise ValueError("reference requires rounds")
-    if args.metric != "rounds" and package.params.get("gold_group") and package.params["phase"] != "experiment":
-        raise ValueError("validation requires rounds metric with prior package")
+    validated = None
+    if package.params.get("gold_group") and package.params.get("phase") in ("carry", "independent"):
+        validated = core.load_package_scenario(package, args.prior_package)
+        require_coverage({"start": validated.params["start_date"], "end": validated.params["end_date"]},
+                         start=args.start, end=args.end)
     if args.metric == "rounds":
         if args.by_year or args.start or args.end or args.security:
             raise ValueError("rounds require the complete account history")
         from .rounds import compare_reference, study
-        scenario = core.load_package_scenario(package, args.prior_package)
+        scenario = validated or core.load_package_scenario(package, args.prior_package)
         result = study(scenario, core.calculate_return_metrics)
         if args.reference:
             reference = open_package_source(args.reference)
+            for key in ("initial_cash", "start_date"):
+                if package.params[key] != reference.params[key]:
+                    raise ValueError("reference differs at " + key)
             def snapshot(source):
                 return read(source.root / "config/project-run.json")["snapshot_id"]
             if snapshot(package) != snapshot(reference):
@@ -212,15 +218,26 @@ def metric(args):
     if args.metric == "contribution":
         if args.by_year or args.start or args.end:
             raise ValueError("contribution requires the full period")
+        if validated:
+            symbol = package.params["universe"][0]["security"]
+            if args.security and args.security != symbol:
+                raise ValueError("unknown security")
+            balances = validated.balances
+            net = float(balances.total_value.iloc[-1] - validated.params["initial_cash"])
+            fees = float(validated.orders.commission.sum())
+            return dict(unit="CNY", formula="single-asset-period-net/1", coverage=len(balances),
+                        start=str(balances.time.iloc[0]), end=str(balances.time.iloc[-1]),
+                        rows=[dict(security=symbol, gross=net+fees, fees=fees, net=net,
+                                   orders=len(validated.orders))])
         return contribution(package, args.security)
     if args.security:
         raise ValueError("security filter only for contribution")
     if args.metric == "invested":
-        balances = _table(package.root, "balances").sort_values("time")
+        balances = validated.balances.copy() if validated else _table(package.root, "balances").sort_values("time")
         balances.index = pd.to_datetime(balances.time).dt.normalize()
         series = core.invested_ratio(balances)
     else:
-        series = core.package_returns(package)
+        series = validated.returns if validated else core.package_returns(package)
         require_coverage(scope, start=args.start, end=args.end, first_return=series.index.min())
     series = series.loc[args.start : args.end]
     if series.empty:

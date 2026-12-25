@@ -60,7 +60,7 @@ def validation(package, scenario, prior_path, load):
     if mode == "independent":
         if scenario.returns.index.min() < cutoff:
             raise ValueError("unexpected independent dates")
-        return scenario
+        return replace(scenario, params={**current, "original_start": original["start_date"]})
     sliced = {}
     for key in ("balances", "positions", "orders", "events"):
         old = getattr(previous, key).reset_index(drop=True)
@@ -74,6 +74,7 @@ def validation(package, scenario, prior_path, load):
     last = previous.balances.iloc[-1]
     held = previous.positions.loc[previous.positions.date == last.date]
     opening = dict(initial_cash=float(last.total_value), start_date=boundary,
+                   original_start=original["start_date"],
                    carried_cash=float(last.cash), carried_shares=float(held.amount.sum()))
     return replace(scenario, **sliced, params={**current, **opening},
                    returns=scenario.returns.loc[cutoff:])

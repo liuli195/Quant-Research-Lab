@@ -638,3 +638,38 @@ def test_history_drift(gold):
     assert "historical prices changed" in cli(root, ANALYZE, *args, "--prior-package", prior, ok=False)
     assert "requires prior" in cli(root, ANALYZE, *args, ok=False)
     assert "prior identity" in cli(root, ANALYZE, *args, "--prior-package", changed, ok=False)
+
+
+def test_validated_comparison(gold):
+    root, run = gold
+    def carry(group, **settings):
+        prior = run(group, cut="2018-12-31", **settings)
+        package = run(group, phase="carry", validation_start="2019-01-01",
+                      prior_sha256=signature(prior), **settings)
+        return prior, package
+    prior, package = carry("G02")
+    query = ("metric", "--package", package, "--prior-package", prior)
+    value = cli(root, ANALYZE, *query, "--metric", "cumulative_return")
+    assert value["coverage"] == 9
+    assert "outside" in cli(root, ANALYZE, *query, "--metric", "max_drawdown",
+                            "--start", "2018-12-31", ok=False)
+    original, held = carry("G00")
+    result = cli(root, ANALYZE, *query, "--metric", "rounds", "--reference", held,
+                 "--reference-prior", original)["study"]
+    assert result["reference"]["reference"]["observations"] == 9
+    assert result["performance"]["cumulative_return"] == value["rows"][0]["value"]
+    for settings in (dict(initial_cash=2000000), dict(start_date="2018-12-28")):
+        other, wrong = carry("G00", **settings)
+        assert "reference differs" in cli(root, ANALYZE, *query, "--metric", "rounds",
+            "--reference", wrong, "--reference-prior", other, ok=False)
+
+
+def test_prior_dates_and_opening(gold):
+    root, run = gold
+    prior = run("G00", cut="2018-12-31")
+    common = dict(phase="carry", validation_start="2019-01-01", prior_sha256=signature(prior))
+    calendar = json.loads((root / "case.json").read_text())["calendar"]
+    assert "market_mismatch" in run("G00", calendar=calendar, ok=False, **common)
+    other = run("G00", initial_cash=1230000, **common)
+    assert "frozen settings" in cli(root, ANALYZE, "metric", "--metric", "rounds",
+        "--package", other, "--prior-package", prior, ok=False)

@@ -212,7 +212,7 @@ def study(scenario, metrics):
 
 
 def compare_reference(scenario, reference, metrics):
-    for key in ("phase", "calendar", "start_date", "end_date", "commission",
+    for key in ("phase", "calendar", "original_start", "start_date", "end_date", "commission",
                 "minimum_fee", "one_way_slippage", "execution", "universe", "next_session"):
         if scenario.params.get(key) != reference.params.get(key):
             raise ValueError("reference differs at " + key)
