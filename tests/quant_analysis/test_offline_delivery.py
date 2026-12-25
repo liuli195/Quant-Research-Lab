@@ -375,6 +375,7 @@ def test_historical_gaps_keep_returns(tmp_path, capsys):
         validate(complete)
 
 
+@pytest.mark.real
 def test_events_and_cash_follow_return_period(tmp_path):
     from scripts.research.delivery import _events
     events = pd.DataFrame(dict(event=["cash_adjustment"] * 3, amount=[1, 2, 3],
