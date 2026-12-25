@@ -203,6 +203,21 @@ def test_simulation_delivery_keeps_raw_and_closes_once(tmp_path, capsys):
         doc["package_sha256"] = digest(doc)
         (out / "manifest.json").write_text(json.dumps(doc), encoding="utf8")
 
+    event = doc["extensions"]["events"]
+    files = event["files"]
+    event["files"] = [dict(path="data/results.parquet", sha256=doc["files"]["data/results.parquet"])]
+    reseal()
+    with pytest.raises(ValueError, match="events"):
+        validate(out)
+    event["files"] = files
+    doc["schema_version"] = "research-delivery/1"
+    del doc["coverage"]
+    reseal()
+    if receipt["package"]["coverage"]["excluded"]:
+        with pytest.raises(ValueError, match="missing close"):
+            validate(out)
+    doc["schema_version"] = "research-delivery/2"
+    doc["coverage"] = dict(receipt["package"]["coverage"])
     doc["coverage"]["end"] = "1900-01-01"
     reseal()
     with pytest.raises(ValueError, match="coverage"):
@@ -228,6 +243,9 @@ def test_close_projection_and_restored_tail():
     tables, scope = simulation_tables(frames, params)
     assert tables["positions"].security.tolist() == ["y", "z"]
     assert len(tables["orders"]) == 1 and scope["excluded"] == ["2026-01-06"]
+    frames["balances"].loc[1, "time"] = "2026-01-06 16:00"
+    with pytest.raises(ValueError, match="missing return close"):
+        simulation_tables(frames, params)
     for name in ("results", "balances"):
         frames[name].loc[1, "time"] = "2026-01-06 16:00"
     tables, scope = simulation_tables(frames, params)

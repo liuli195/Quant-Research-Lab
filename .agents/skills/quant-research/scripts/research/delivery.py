@@ -15,6 +15,7 @@ from scripts.research.result_package import validate_result_package
 
 VERSION = "research-delivery/1"
 SIM_VERSION = "research-delivery/2"
+CLOSE_HOUR = 15
 VERSIONS = (VERSION, SIM_VERSION)
 TABLES = ("results", "balances", "positions", "orders")
 
@@ -72,6 +73,12 @@ def event_metadata(table):
                 end=None if table.empty else table.time.max())
 
 
+def _event_extension(table, path):
+    return dict(events=dict(**event_metadata(table), status="complete",
+                            schema=[dict(name=k) for k in table],
+                            files=[dict(path="data/events.parquet", sha256=sha(path))]))
+
+
 def inventory(root):
     files = {}
     for path in root.rglob("*"):
@@ -95,7 +102,7 @@ def daily(frame):
         raise ValueError("ambiguous observation")
     ordered = times.sort_values()
     last = ordered[~ordered.dt.normalize().duplicated(keep="last")]
-    if (last.dt.hour < 15).any():
+    if (last.dt.hour < CLOSE_HOUR).any():
         raise ValueError("missing close")
     return frame.loc[last.index].reset_index(drop=True)
 
@@ -110,7 +117,7 @@ def simulation_tables(frames, params):
     if str(tail.date()) != params["end_date"]:
         raise ValueError("unexpected last observation")
     excluded = []
-    if tail.hour < 15:
+    if tail.hour < CLOSE_HOUR:
         excluded.append(str(tail.date()))
         returns = returns[times < tail.normalize()]
     if returns.empty:
@@ -123,7 +130,10 @@ def simulation_tables(frames, params):
 
     def in_period(name):
         frame = frames[name]
-        dates = _times(frame).dt.strftime("%Y-%m-%d")
+        stamps = _times(frame)
+        dates = stamps.dt.strftime("%Y-%m-%d")
+        if (dates.isin(excluded) & (stamps.dt.hour >= CLOSE_HOUR)).any():
+            raise ValueError("missing return close: " + name)
         if set(dates) - days - set(excluded):
             raise ValueError("unmatched return dates: " + name)
         return frame[dates.isin(days)].reset_index(drop=True)
@@ -134,7 +144,7 @@ def simulation_tables(frames, params):
     positions = in_period("positions")
     stamp = _times(positions)
     last = stamp.groupby(stamp.dt.normalize()).transform("max")
-    positions = positions[(stamp == last) & (stamp.dt.hour >= 15)].reset_index(drop=True)
+    positions = positions[(stamp == last) & (stamp.dt.hour >= CLOSE_HOUR)].reset_index(drop=True)
     keys = ["time", "security", "side", "pindex"]
     if not positions.empty and positions.duplicated(keys).any():
         raise ValueError("ambiguous position")
@@ -323,16 +333,15 @@ def validate(root):
                     or doc["opening_verified"] != _opening(params, expected["results"], expected["balances"])):
                 raise ValueError("changed account evidence")
             if events is not None:
-                if not ext or not events.equals(pd.read_parquet(root / "data/events.parquet")):
+                path = root / "data/events.parquet"
+                if (doc.get("events_contract") != "events/1"
+                        or doc["extensions"] != _event_extension(events, path)
+                        or not events.equals(pd.read_parquet(path))):
                     raise ValueError("changed simulation events")
-            elif ext:
+            elif doc["extensions"] or "events_contract" in doc:
                 raise ValueError("unexpected simulation events")
         elif "coverage" in doc:
             raise ValueError("unexpected coverage")
-        elif src.kind == "joinquant_simulation":
-            # Old packages could only have been published with both daily series closed.
-            for key in ("results", "balances"):
-                daily(pd.read_parquet(raw / src.data_prefix / (key + ".parquet")))
         for name in TABLES:
             if not (root / "data" / (name + ".parquet")).is_file():
                 raise ValueError("missing common table")
@@ -345,10 +354,15 @@ def validate(root):
                 if not expected[name].equals(frame):
                     raise ValueError("delivered facts differ from source: " + name)
                 continue
-            if original.exists() and sha(data) != sha(original):
-                if not doc["snapshot_id"] or name not in ("results", "balances") or not (
-                        daily(pd.read_parquet(original)).equals(frame)):
-                    raise ValueError("delivered facts differ from source")
+            if src.kind == "joinquant_simulation" and name in ("results", "balances"):
+                # Legacy writers kept the source order only for one observation per day.
+                raw_frame = pd.read_parquet(original)
+                reduced = daily(raw_frame)
+                legacy = raw_frame if len(reduced) == len(raw_frame) else reduced
+                if not legacy.equals(frame):
+                    raise ValueError("invalid legacy daily table")
+            elif original.exists() and sha(data) != sha(original):
+                raise ValueError("delivered facts differ from source")
             if not original.exists() and len(frame):
                 raise ValueError("expected empty table")
     return doc
@@ -424,8 +438,7 @@ def _build(source, out, config, snapshot, proof):
         if table is not None:
             dest = data / "events.parquet"
             table.to_parquet(dest, index=False)
-            extensions["events"] = dict(**event_metadata(table), status="complete", schema=[dict(name=k) for k in table],
-                files=[dict(path="data/events.parquet", sha256=sha(dest))])
+            extensions = _event_extension(table, dest)
         verified = _opening(params, frames["results"], frames["balances"])
         flow = flow_evidence(snapshot, flows)
         doc = dict(opening_verified=verified, cash_flow=flow, schema_version=VERSION, condition=digest(params), rows=rows,
