@@ -88,6 +88,14 @@ def gold(repo_root, isolated_research_repo, request):
 
     def run(group, ok=True, **changes):
         case = dict(scenario, gold_group=group, **changes)
+        if group in ("G04", "G05"):
+            project.update(project_id="strategy-003", strategy=dict(
+                root="joinquant/strategies/strategy-003/research",
+                module="turtle_etf.strategy", symbol="MODULE"))
+            case.update(project_id="strategy-003")
+            case.pop("logic_sha256")
+            case.pop("parameters")
+            case.setdefault("turtle", dict(entry_days=55, exit_days=20, stop_n=2., add_n=.5))
         (root / "case.json").write_text(json.dumps(case))
         (root / "run.json").write_text(json.dumps(project))
         result = cli(root, LOCAL, "run", "--config", "run.json", ok=ok)
@@ -203,3 +211,49 @@ def test_truncated_or_holiday_week(gold, next_session, expected):
     package = gold[1]("G02", next_session=next_session, initial_cash=100)
     assert pd.read_parquet(package / "data/orders.parquet").empty
     assert events(package)[-1]["signal"] == expected
+
+
+@pytest.mark.parametrize("group", ["G04", "G05"])
+@pytest.mark.parametrize("gold", [{100: {"high": 11.8}}], indirect=True)
+def test_turtle_entry(gold, group):
+    root, run = gold
+    package = run(group)
+    cli(root, LOCAL, "verify", "--source", package)
+    cli(root, LOCAL, "read", "--source", package, "--table", "orders")
+    orders = pd.read_parquet(package / "data/orders.parquet")
+    if group == "G04":
+        assert orders.empty
+    else:
+        assert orders.action.tolist() == ["open", "open", "close"]
+        assert orders.time.iloc[0][:10] == "2018-12-31"
+        assert orders.time.iloc[-1][:10] == "2019-01-08"
+        assert events(package)[6]["action"] == -1
+
+
+WIDE = {i: {"low": 8.92} for i in range(80, 110)}
+
+
+@pytest.mark.parametrize("gold", [WIDE], indirect=True)
+@pytest.mark.parametrize("delay", [0, 1])
+def test_turtle_four_units(gold, delay):
+    _, run = gold
+    package = run("G04", execution=dict(additional_delay_days=delay))
+    orders = pd.read_parquet(package / "data/orders.parquet")
+    assert orders.action.tolist() == ["open"] * 4 + ["close"]
+    rows = events(package)
+    assert [r["units"] for r in rows[delay:delay+5]] == [1, 2, 3, 4, 4]
+    assert rows[6+delay]["action"] == -1
+    assert rows[6+delay]["units"] == 0
+    assert orders.price.iloc[0] == pytest.approx((10.4 if delay else 10) * 1.0005)
+    assert orders.commission.iloc[0] == pytest.approx(orders.price.iloc[0] * orders.filled.iloc[0] * .0001)
+    assert all(a["stop"] <= b["stop"] for a, b in zip(rows[:5], rows[1:6]))
+
+
+@pytest.mark.parametrize("gold", [{**WIDE, 111: {"paused": 1}, 116: {"low_limit": 9}}],
+                         indirect=True)
+def test_turtle_blocked(gold):
+    rows = events(gold[1]("G04"))
+    assert rows[1]["units"] == 1 and rows[1]["decision"] == 2
+    assert rows[1]["stop"] == rows[0]["stop"]
+    assert rows[6]["units"] > 0 and rows[6]["decision"] == 3
+    assert rows[7]["action"] == -1 and rows[7]["units"] == 0

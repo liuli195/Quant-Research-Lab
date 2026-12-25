@@ -12,6 +12,8 @@ from scripts.research.local_quant_research.contracts import (
     StrategyDescriptor,
 )
 
+from scripts.research.local_quant_research import single_asset
+from . import _single
 from ._attribution import build_turtle_attribution
 from ._delayed import build_delayed_program
 from ._kernel import prepare_turtle_strategy
@@ -29,6 +31,8 @@ class TurtleStrategyModule:
         snapshot: SnapshotView,
         config: Mapping[str, object],
     ) -> PreparedStrategy:
+        if "gold_group" in config:
+            return _single.prepare(snapshot, config)
         return prepare_turtle_strategy(snapshot, config)
 
     def followup_program(
@@ -36,6 +40,8 @@ class TurtleStrategyModule:
         prepared: PreparedStrategy,
         primary_run: ExecutionRun,
     ) -> OrderProgram | None:
+        if prepared.primary_program.program_id == "single_asset":
+            return _single.delayed(prepared, primary_run)
         return build_delayed_program(prepared, primary_run)
 
     def build_extensions(
@@ -43,6 +49,8 @@ class TurtleStrategyModule:
         prepared: PreparedStrategy,
         execution: ExecutionBundle,
     ) -> tuple[ResultExtension, ...]:
+        if prepared.primary_program.program_id == "single_asset":
+            return single_asset.events(prepared, execution, "turtle_etf")
         return (build_turtle_attribution(prepared, execution),)
 
 
