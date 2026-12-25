@@ -69,7 +69,7 @@ def _validate_plan(document: dict[str, Any]) -> None:
 def single_asset_checks(base, scenarios):
     """Validate one controlled change per comparison. Partial plans are diagnostic only."""
     group = base["gold_group"]
-    if group not in ("G00", "G01", "G02", "G03", "G04", "G05"):
+    if group not in ("G00", "G01", "G02", "G03", "G04", "G05", "G06"):
         raise AnalysisPlanError("unknown group")
     if (base["commission"], base["minimum_fee"], base["one_way_slippage"],
             base["execution"]["additional_delay_days"]) != (.0001, 5, .0005, 0):
@@ -87,6 +87,10 @@ def single_asset_checks(base, scenarios):
         if group == "G04":
             axes["entry_days"] = (50, 60)
         parameters = [{"turtle": {key: value}} for key, pair in axes.items() for value in pair]
+    if group == "G06":
+        if base.get("stop_n") != 2 or "turtle" in base:
+            raise AnalysisPlanError("invalid fixed stop baseline")
+        parameters = [{"stop_n": value} for value in (1.5, 2.5)]
     if scenarios[0]["dimension"] != "baseline":
         raise AnalysisPlanError("expected baseline dimension")
     for row in scenarios[1:]:
@@ -95,6 +99,24 @@ def single_asset_checks(base, scenarios):
             raise AnalysisPlanError("expected a single change per distinct scenario")
         allowed.remove(row["overrides"])
     return not costs and not parameters
+
+
+def check_single_shocks(universe, definitions):
+    if len(universe) != 1:
+        raise AnalysisPlanError("single asset expected")
+    (security, group), = universe.items()
+    seen = set()
+    for row in definitions:
+        if row.get("use_stop_failure_loss"):
+            raise AnalysisPlanError("expected a price shock")
+        assets = row.get("asset_group_shocks", {})
+        funds = row.get("security_shocks", {})
+        values = [*assets.values(), *funds.values()]
+        if (set(assets) - {group} or set(funds) - {security} or len(values) != 1
+                or values[0] not in (-.05, -.10, -.15) or values[0] in seen):
+            raise AnalysisPlanError("shock must target the selected fund once per drop")
+        seen.add(values[0])
+    return len(seen) == 3
 
 
 def expand_analysis_plan(
@@ -140,7 +162,9 @@ def expand_analysis_plan(
 
     extra = {}
     if "gold_group" in baseline:
-        extra["all_challenges"] = single_asset_checks(baseline, scenarios)
+        challenges = single_asset_checks(baseline, scenarios)
+        shocks = check_single_shocks(universe, plan["analyses"]["position_shocks"])
+        extra.update(all_challenges=challenges, complete_position_shocks=shocks)
         if baseline["phase"] != "experiment" and len(scenarios) != 1:
             raise AnalysisPlanError("validation only accepts frozen baseline")
         if (plan["thresholds"] != dict(cagr_min_exclusive=0, max_drawdown_abs_max=.2, calmar_min=.5)

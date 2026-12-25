@@ -550,10 +550,10 @@ def target_filled(event, inputs, params, state, trace, orders):
         trace[0][event.row] = 5
 
 
-def gold_target(group, series, params, evidence):
+def single_target(group, series, params, evidence):
     close = series.close
     if group == "G01":
-        prices = history({"518880.XSHG": series}, series.index[-1], params)
+        prices = history({params["etf_pool"][0]: series}, series.index[-1], params)
         result = signal(prices, params)
         windows = {"trend": params["MA_long_by_etf"][0], "momentum": params["MomLong"]+1,
                    "crowd": params["CrowdWindow"], "risk": params["PortfolioVolWindow"]+1,
@@ -573,12 +573,12 @@ def gold_target(group, series, params, evidence):
     return 1.
 
 
-def prepare_gold(snapshot, config):
+def prepare_single(snapshot, config):
     group = config["gold_group"]
     if group not in ("G00", "G01", "G02", "G03"):
         raise ValueError("invalid rotation group")
-    symbol = "518880.XSHG"
-    full, frame = single_asset.market(snapshot, config, symbol, "gold", "2025-12-31",
+    symbol, category = single_asset.instrument(config)
+    full, frame = single_asset.market(snapshot, config, symbol, category, "2025-12-31",
         ((.0001, 5, .0005), (.0002, 10, .0005), (.0001, 5, .001)))
     params = dict(config["parameters"])
     if group == "G01":
@@ -610,7 +610,7 @@ def prepare_gold(snapshot, config):
             if weeks[i] == weeks[i + 1] or full.paused.iloc[i]:
                 continue
             evidence = {}
-            target = gold_target(group, tradable.loc[:days[i]], params, evidence)
+            target = single_target(group, tradable.loc[:days[i]], params, evidence)
             if i >= offset:
                 context[i-offset]["signal"] = target
                 context[i-offset]["calculation"] = evidence
@@ -632,7 +632,7 @@ class Rotation:
 
     def prepare(self, snapshot, config):
         if "gold_group" in config:
-            return prepare_gold(snapshot, config)
+            return prepare_single(snapshot, config)
         params = config["parameters"]
         pool = tuple(params["etf_pool"])
         if (params["ExecutionTimingMode"] != "weekend-close-signal-next-open"

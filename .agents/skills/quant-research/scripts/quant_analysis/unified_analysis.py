@@ -1296,14 +1296,33 @@ def _analysis_input_identity(
     }
 
 
+def hold_comparison(package, scenario, reference, reference_prior):
+    from .rounds import compare_reference
+    from .holdout import provenance
+    for key in ("initial_cash", "start_date"):
+        if package.params[key] != reference.params[key]:
+            raise ValueError("reference differs at " + key)
+    if provenance(package)[0] != provenance(reference)[0]:
+        raise ValueError("reference snapshot mismatch")
+    if reference.scenario_id != "baseline":
+        raise ValueError("expected a baseline hold reference")
+    result = compare_reference(scenario, load_package_scenario(reference, reference_prior),
+                               calculate_return_metrics)
+    return dict(result, input=reference.content_sha256)
+
+
 def run_standard_analysis(
     repo_root: Path,
     package_paths: Sequence[Path],
     analysis_plan_path: Path,
     benchmark_manifest_path: Path,
     prior_path: Path | None = None,
+    reference_path: Path | None = None,
+    reference_prior: Path | None = None,
 ) -> dict[str, object]:
     root = Path(repo_root).resolve()
+    if reference_prior and not reference_path:
+        raise UnifiedAnalysisError("reference prior requires reference")
     try:
         packages = open_package_sources(package_paths)
         for package in packages:
@@ -1320,9 +1339,17 @@ def run_standard_analysis(
                                  first_return=first_return)
     benchmark_set, benchmark_data = _validated_benchmark(benchmark_manifest_path)
     input_identity = _analysis_input_identity(packages, expanded, benchmark_set)
+    reference = None
+    if reference_path:
+        from .package_source import open_package_source
+        if "all_challenges" not in expanded:
+            raise UnifiedAnalysisError("reference requires a single asset")
+        reference = open_package_source(reference_path)
+        input_identity["hold_reference"] = reference.content_sha256
+    formula = "single-asset-analysis/3" if "all_challenges" in expanded else _FORMULA_VERSION
     analysis_id = evidence_digest(
         {
-            "formula_version": _FORMULA_VERSION,
+            "formula_version": formula,
             **input_identity,
         }
     )
@@ -1365,6 +1392,11 @@ def run_standard_analysis(
     }
 
     baseline = scenarios["baseline"]
+    comparison = None
+    if reference:
+        comparison = hold_comparison(packages[package_ids.index("baseline")], baseline,
+                                     reference, reference_prior)
+        package_document["hold_reference"] = reference.content_sha256
     universe = expanded["universe"]
     thresholds = expanded["thresholds"]
     baseline_positions = _position_facts(baseline, universe)
@@ -1504,6 +1536,13 @@ def run_standard_analysis(
                                          "incomplete_challenge_plan")
         evidence.append(missing)
 
+    if expanded.get("complete_position_shocks") is False:
+        _, missing = _unavailable_result("shock-coverage", "position_shock", "incomplete_position_shocks")
+        evidence.append(missing)
+    if "gold_group" in baseline.params and baseline.params["gold_group"] != "G00" and not comparison:
+        _, missing = _unavailable_result("hold-coverage", "hold_reference", "missing_hold_reference")
+        evidence.append(missing)
+
     series = _benchmark_series(benchmark_data)
     gaps = {}
     for pkg in packages:
@@ -1537,13 +1576,16 @@ def run_standard_analysis(
     evidence_rows = [item.to_document() for item in evidence]
     failures = [row for row in evidence_rows if row["status"] == "fail"]
     insufficient = [row for row in evidence_rows if row["status"] == "evidence_insufficient"]
-    gate_dimensions = {"baseline_performance", "parameter", "cost_execution", "rolling_gate"}
+    gate_dimensions = {"baseline_performance", "parameter", "cost_execution", "rolling_gate", "hold_reference"}
     gate_failures = [row for row in failures if row["dimension"] in gate_dimensions]
     gate_insufficient = [
         row for row in insufficient if row["dimension"] in gate_dimensions
     ]
     try:
         final_packages = open_package_sources(package_paths)
+        if reference:
+            if reference_prior and open_package_source(reference_prior).content_sha256 != reference.params.get("prior_sha256"):
+                raise UnifiedAnalysisError("reference prior changed")
         if prior_path is not None:
             from .package_source import open_package_source
             if open_package_source(prior_path).content_sha256 != baseline.params["prior_sha256"]:
@@ -1553,6 +1595,8 @@ def run_standard_analysis(
         final_identity = _analysis_input_identity(
             final_packages, final_expanded, final_benchmark
         )
+        if reference:
+            final_identity["hold_reference"] = open_package_source(reference_path).content_sha256
     except (PackageSourceError, ValueError) as exc:
         raise UnifiedAnalysisError("analysis inputs changed during analysis") from exc
     if final_identity != input_identity:
@@ -1564,7 +1608,7 @@ def run_standard_analysis(
     )
     summary = {
         "schema_version": "standard-strategy-analysis/1",
-        "formula_version": _FORMULA_VERSION,
+        "formula_version": formula,
         "script": {
             "version": _SCRIPT_VERSION,
             "entry": _SCRIPT_ENTRY,
@@ -1648,6 +1692,9 @@ def run_standard_analysis(
         summary["robustness"]["asset_deletion_status"] = "not_applicable"
         from .rounds import study
         summary["single_asset"] = study(baseline, calculate_return_metrics)
+        if comparison:
+            summary["single_asset"]["reference"] = comparison
+        summary["robustness"]["complete_position_shocks"] = expanded["complete_position_shocks"]
     analysis_path = analysis_root / "deterministic-analysis.json"
     _atomic_json(analysis_path, summary)
     return summary

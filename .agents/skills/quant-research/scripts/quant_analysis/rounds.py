@@ -5,6 +5,8 @@ import math
 
 import pandas as pd
 
+from scripts.research.market_data.economic_returns import NASDAQ_SPLIT
+
 
 def compound(series):
     return float((1 + series).prod() - 1)
@@ -64,6 +66,19 @@ def exclusions(series, years, months, completed, metrics, hold):
     return result
 
 
+def _settle_lots(item, price, sell_fee):
+    """Attribute a single full exit (or closing mark) to actual buys."""
+    lots = item.get("lots", [])
+    if not lots:
+        return
+    total = sum(lot["shares"] for lot in lots)
+    for lot in lots:
+        lot["sell_fee"] = sell_fee * lot["shares"] / total
+        lot["net"] = lot["shares"] * price - lot["sell_fee"] - lot["cost"]
+    if abs(sum(lot["net"] for lot in lots) - item["net"]) > .01:
+        raise ValueError("buy contributions do not reconcile")
+
+
 def _ledger(scenario):
     series = scenario.returns
     opening = float(scenario.params["initial_cash"])
@@ -76,8 +91,9 @@ def _ledger(scenario):
             or set(events.date) != set(series.index) or set(events.event_type) != {"single_asset_day"}):
         return None
     details = {row.date: json.loads(row.details_json or "{}") for row in events.itertuples()}
+    group = scenario.params["gold_group"]
     fields = {"decision", "open_price"}
-    if scenario.params["gold_group"] in ("G04", "G05"):
+    if group in ("G04", "G05", "G06"):
         fields.add("action")
     if any(not isinstance(info, dict) or any(info.get(k) is None for k in fields)
            for info in details.values()):
@@ -104,11 +120,21 @@ def _ledger(scenario):
     events_by_day = events.set_index("date").reason_code
     for day, value in equity.items():
         info = details[day]
+        ratio = info.get("split_ratio", 1)
+        if ratio != 1:
+            if (scenario.params["universe"][0]["security"], str(day.date()), ratio) != NASDAQ_SPLIT:
+                raise ValueError("unverified unit change")
+            shares *= ratio
+            for lot in (active or {}).get("lots", []):
+                lot["shares"] *= ratio
         if info["decision"] in (2, 3, 4, 5, 6, 7):
             reasons[events_by_day.at[day]] += 1
         order = fills.get(day)
         if (order is not None) != (info["decision"] == 1):
             raise ValueError("order and decision disagree")
+        selling = info.get("action", 0) < 0 or info.get("requested", 1) == 0
+        if active and selling and info["decision"] in (2, 3, 4, 5):
+            active.setdefault("blocked", []).append(day.date().isoformat())
         if info.get("action") == -1:
             stop = info.get("protecting")
             price = order.price if order else (positions.at[day, "price"] if shares else None)
@@ -125,6 +151,12 @@ def _ledger(scenario):
                 active = dict(start=day.date().isoformat(), opening=float(previous),
                               peak=0., buys=0, sells=0)
             buy = order.action == "open"
+            if buy and not shares:
+                active["entry_weight"] = float(order.price * order.filled / previous)
+            if buy and group in ("G04", "G05") and not active.get("carried"):
+                active.setdefault("lots", []).append(dict(
+                    date=day.date().isoformat(), filled=int(order.filled), shares=int(order.filled),
+                    cost=float(order.price * order.filled + order.commission)))
             active["buys" if buy else "sells"] += 1
             shares += order.filled if buy else -order.filled
             expected_cash -= (1 if buy else -1) * order.price * order.filled + order.commission
@@ -141,10 +173,20 @@ def _ledger(scenario):
             active.update(end=day.date().isoformat(), net=profit, peak=peak,
                           giveback=peak-profit, contribution=profit/opening,
                           days=len(series.loc[active["start"]:day]))
+            if shares and day == equity.index[-1]:
+                _settle_lots(active, float(positions.at[day, "price"]), 0.)
             if not shares:
+                _settle_lots(active, float(order.price), float(order.commission))
                 if "action" in fields and info["action"] not in (-1, -2):
                     raise ValueError("inconsistent exit action")
-                active["exit"] = {-1: "stop", -2: "channel"}.get(info.get("action"), "target")
+                if info.get("action") == -1:
+                    active["exit"] = "stop"
+                elif group in ("G02", "G03", "G06"):
+                    active["exit"] = "average"
+                else:
+                    active["exit"] = "channel" if "action" in fields else "target"
+                if "action" not in fields:
+                    active.setdefault("exit_signal", info.get("due"))
                 if active.get("carried"):
                     cross = active
                 else:
@@ -152,6 +194,11 @@ def _ledger(scenario):
                 active = None
         elif not math.isclose(previous, value, abs_tol=.01):
             raise ValueError("unexpected flat account movement")
+        if shares:
+            signal = info.get("original_signal", info.get("signal"))
+            if ("action" in fields and signal is not None and signal < 0) or (
+                    "action" not in fields and signal == 0):
+                active.setdefault("exit_signal", day.date().isoformat())
         previous = value
     net = sum(r["net"] for r in completed) + (active["net"] if active else 0)
     if active and active.get("carried"):
@@ -177,13 +224,16 @@ def study(scenario, metrics):
     following = pd.Timestamp(params["next_session"]) if params.get("next_session") else None
     years = periods(series, "Y", previous, following)
     months = periods(series, "M", previous, following)
+    identity = dict(security=params["universe"][0]["security"], group=params["gold_group"],
+                    start=params.get("start_date", series.index[0].date().isoformat()),
+                    end=params.get("end_date", series.index[-1].date().isoformat()))
     result = _ledger(scenario)
     if result is None:
-        return dict(status="evidence_insufficient", reason="missing_daily_details",
+        return dict(**identity, status="evidence_insufficient", reason="missing_daily_details",
                     performance=metrics(series), years=years, months=months,
                     exclusions=exclusions(series, years, months, [], metrics,
                                           params["gold_group"] == "G00"))
-    result["status"] = "complete"
+    result.update(identity, status="complete")
     completed = result["rounds"]
     wins = [r["net"] for r in completed if r["net"] > 0]
     losses = [-r["net"] for r in completed if r["net"] < 0]

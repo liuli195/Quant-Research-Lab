@@ -22,6 +22,7 @@ from .contracts import (
     ExecutionRun,
     FillEvent,
     LedgerInput,
+    SingleAssetLedgerInput,
     OrderProgram,
     SegmentView,
 )
@@ -116,7 +117,9 @@ class ExecutionLedger:
         dates: np.ndarray,
         symbols: tuple[str, ...],
         close: np.ndarray,
+        share_units: np.ndarray | None = None,
     ) -> None:
+        self._share_units = share_units
         self.__portfolio = portfolio
         self._dates = np.asarray(dates)
         self._symbols = symbols
@@ -171,6 +174,10 @@ class ExecutionLedger:
                 quantity = int(round(float(record["size"])))
                 is_sell = int(record["side"]) == OrderSide.Sell
                 price = float(record["price"])
+                if self._share_units is not None:
+                    factor = self._share_units[row]
+                    quantity = int(quantity * factor)
+                    price /= factor
                 fees = float(record["fees"])
                 gains = realized.get((row, column), 0.0) if is_sell else 0.0
                 result[index] = (
@@ -271,6 +278,12 @@ class ExecutionLedger:
                 asset_flow[active_rows, active_columns],
                 0.0,
             ).astype(np.int64)
+            if self._share_units is not None:
+                factors = self._share_units[active_rows]
+                amount = amount * factors
+                today_bought = today_bought * factors
+                price = price / factors
+                average_cost = average_cost / factors
             result["pindex"] = 0
             result["avg_cost"] = average_cost
             result["margin"] = 0.0
@@ -605,6 +618,7 @@ def run_vectorbt(
             ledger_input.dates,
             ledger_input.symbols,
             close_values,
+            ledger_input.share_units if isinstance(ledger_input, SingleAssetLedgerInput) else None,
         ),
         trace=MappingProxyType(trace),
     )

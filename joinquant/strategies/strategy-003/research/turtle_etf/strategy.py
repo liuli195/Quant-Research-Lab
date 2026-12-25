@@ -50,7 +50,11 @@ class TurtleStrategyModule:
         execution: ExecutionBundle,
     ) -> tuple[ResultExtension, ...]:
         if prepared.primary_program.program_id == "single_asset":
-            return single_asset.events(prepared, execution, "turtle_etf")
+            return single_asset.events(
+                prepared, execution, "turtle_etf",
+                prices=("first_fill", "first_n", "frozen_n", "stop", "signal_n", "protecting"),
+                quantities=("quantity", "planned"),
+            )
         return (build_turtle_attribution(prepared, execution),)
 
 

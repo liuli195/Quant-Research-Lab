@@ -15,6 +15,10 @@ _RECONCILIATION_RTOL = 1e-8
 _RECONCILIATION_ATOL = 0.000500001
 
 
+# Fund, application day, actual shares per old share (not the rounded quote ratio).
+NASDAQ_SPLIT = ("513100.XSHG", "2022-01-14", 5)
+
+
 class EconomicReturnError(ValueError):
     """Raised when point-in-time economic returns cannot be reconciled."""
 

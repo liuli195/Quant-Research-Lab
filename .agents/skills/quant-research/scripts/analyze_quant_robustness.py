@@ -31,6 +31,8 @@ def _parser() -> argparse.ArgumentParser:
     run = commands.add_parser("run")
     run.add_argument("--repository", type=Path, required=True)
     run.add_argument("--prior-package", type=Path)
+    run.add_argument("--reference", type=Path)
+    run.add_argument("--reference-prior", type=Path)
     run.add_argument("--package", type=Path, action="append", required=True)
     run.add_argument("--analysis-plan", type=Path, required=True)
     run.add_argument("--benchmark-manifest", type=Path, required=True)
@@ -61,7 +63,7 @@ def main(argv: list[str] | None = None) -> int:
             args.package,
             args.analysis_plan,
             args.benchmark_manifest,
-            args.prior_package,
+            args.prior_package, args.reference, args.reference_prior,
         )
         from scripts.research.delivery import sha
         report = (args.repository / ".local/standard-strategy-analysis"

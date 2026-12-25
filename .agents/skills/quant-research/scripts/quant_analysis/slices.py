@@ -199,21 +199,12 @@ def metric(args):
     if args.metric == "rounds":
         if args.by_year or args.start or args.end or args.security:
             raise ValueError("rounds require the complete account history")
-        from .rounds import compare_reference, study
+        from .rounds import study
         scenario = validated or core.load_package_scenario(package, args.prior_package)
         result = study(scenario, core.calculate_return_metrics)
         if args.reference:
-            reference = open_package_source(args.reference)
-            for key in ("initial_cash", "start_date"):
-                if package.params[key] != reference.params[key]:
-                    raise ValueError("reference differs at " + key)
-            def snapshot(source):
-                return read(source.root / "config/project-run.json")["snapshot_id"]
-            if snapshot(package) != snapshot(reference):
-                raise ValueError("reference snapshot mismatch")
-            result["reference"] = compare_reference(
-                scenario, core.load_package_scenario(reference, args.reference_prior), core.calculate_return_metrics)
-            result["reference"]["input"] = reference.content_sha256
+            result["reference"] = core.hold_comparison(
+                package, scenario, open_package_source(args.reference), args.reference_prior)
         return dict(study=result)
     if args.metric == "contribution":
         if args.by_year or args.start or args.end:

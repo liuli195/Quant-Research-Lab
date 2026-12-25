@@ -93,6 +93,25 @@ def build_standard_recommendation(analysis: Mapping[str, Any]) -> dict[str, Any]
     }
 
 
+def _round_details(item):
+    lines = []
+    if "entry_weight" in item:
+        lines.append(f"  - 首笔投入占轮初资产 {item['entry_weight']:.2%}。")
+    for number, lot in enumerate(item.get("lots", []), 1):
+        lines.append(f"  - 第{number}笔买入于 {lot['date']}，成交 {lot['filled']} 份，"
+                     f"含费成本 {lot['cost']:.2f} 元，分摊卖费 {lot['sell_fee']:.2f} 元，"
+                     f"分档净贡献 {lot['net']:.2f} 元。")
+    if item.get("exit_signal"):
+        lines.append(f"  - 退出信号日 {item['exit_signal']}。")
+    if item.get("blocked"):
+        lines.append("  - 卖出受阻日 " + "、".join(item["blocked"]) + "。")
+    if "exit" in item:
+        reason = {"stop": "止损退出", "channel": "通道退出", "average": "均线退出",
+                  "target": "目标仓位清仓"}.get(item["exit"], "原因未记录")
+        lines.append(f"  - {item['end']} 实际成交，{reason}。")
+    return lines
+
+
 def render_standard_analysis_report(
     analysis: Mapping[str, Any], recommendation: Mapping[str, Any]
 ) -> str:
@@ -327,6 +346,18 @@ def render_standard_analysis_report(
     if "single_asset" in analysis:
         single = analysis["single_asset"]
         lines.extend(["## 完整持仓与集中度", ""])
+        if "security" in single:
+            lines.append(f"{single['security']} · {single['group']} · {single['start']} 至 {single['end']}。")
+        if single.get("reference"):
+            lines.append(f"持有对照结果包内容摘要 `{single['reference']['input']}`。")
+        if "group" in single and single["group"] != "G00":
+            if single.get("reference"):
+                difference = single["reference"]["difference"] * 100
+                lines.append(f"与同基金同期持有相比，累计收益相差 {difference:+.2f} 个百分点。")
+            else:
+                lines.append("缺少同基金同期持有对照，不能判通过。")
+        if analysis["robustness"].get("complete_position_shocks") is False:
+            lines.append("持仓冲击诊断不完整，不计入硬条件。")
         if "validation" in analysis:
             validation = analysis["validation"]
             mode = "延续持仓" if validation["phase"] == "carry" else "独立起步"
@@ -356,10 +387,13 @@ def render_standard_analysis_report(
             for item in single["rounds"]:
                 lines.append(f"- {describe(item)}，持有 {item['days']} 天，"
                              f"最大浮盈 {item['peak']:.2f} 元，回吐 {item['giveback']:.2f} 元。")
+                lines.extend(_round_details(item))
             if single.get("cross_boundary"):
                 lines.append("跨期持仓只计本期变化，单列不计胜率。" + describe(single["cross_boundary"]))
+                lines.extend(_round_details(single["cross_boundary"]))
             if single["unclosed"]:
                 lines.append("未平仓只计入账户收益。" + describe(single["unclosed"]))
+                lines.extend(_round_details(single["unclosed"]))
         else:
             lines.append("逐日交易证据不足，保留收益和分期统计。")
         lines.append("以下各项均从原始结果独立剔除。")
