@@ -261,7 +261,7 @@ def coverage(args):
         for row in records:
             if row["op"] == "link":
                 ref = row["reference"]
-                if identity(Path(ref["path"])) != ref:
+                if not args.archive and identity(Path(ref["path"])) != ref:
                     raise ValueError("changed registered evidence")
                 references.append(ref)
     cases = []

@@ -8,7 +8,8 @@ from scripts.joinquant_sync.archive import (
 )
 
 
-def inspect_page(folder, number, expected_url):
+def inspect_page(folder, number, target):
+    from urllib.parse import parse_qs, urlsplit
     if not folder.exists():
         return "missing", None
     try:
@@ -17,9 +18,17 @@ def inspect_page(folder, number, expected_url):
         path = folder / "manifest.json"
         partial = read(path)["gate"]["status"] == "fail"
         doc = (verify_partial_manifest if partial else verify_existing_manifest)(folder)
-        if (doc["object"]["kind"] != "backtest" or doc["object"]["local_id"] != number
-                or expected_url and doc["source"]["url"] != expected_url):
+        if doc["object"]["kind"] != "backtest" or doc["object"]["local_id"] != number:
             return "conflict", None
+        def detail(url):
+            return set(parse_qs(urlsplit(url).query).get("backtestId", []))
+
+        if target.get("detail_url"):
+            known = detail(doc["source"]["url"])
+            known.update(a["remote_id"] for a in doc["source"]["aliases"] if a.get("remote_id"))
+            offered = detail(target["detail_url"]) | set(target.get("aliases", []))
+            if not known.intersection(offered):
+                return "conflict", None
         return ("partial" if partial else "complete"), sha(path)
     except (KeyError, TypeError, ValueError, RuntimeError, OSError):
         return "damaged", None
@@ -56,7 +65,7 @@ def reconcile(project, targets, references, cases):
         page, url = target["page_ordinal"], target.get("detail_url")
         status, checksum = ("conflict", None)
         if counts[page] == 1 and (not url or urls[url] == 1):
-            status, checksum = inspect_page(root / page, page, url)
+            status, checksum = inspect_page(root / page, page, target)
         pages[page] = dict(state=status, source_hash=checksum, next=actions[status])
     for page in sorted(local - set(numbers), key=int):
         pages[page] = dict(state="extra", next=actions["extra"])
@@ -72,8 +81,12 @@ def reconcile(project, targets, references, cases):
             state = info.get("state", "outside_input")
             if state == "complete" and info["source_hash"] != ref["source_hash"]:
                 state = "conflict"
+                info.update(state=state, next=actions[state])
         runs.append(dict(run_id=ref["run_id"], scenario_id=ref["scenario_id"],
                          condition=ref["condition"], page=page, state=state))
+    for run in runs:
+        if pages.get(run["page"], {}).get("state") == "conflict":
+            run["state"] = "conflict"
     scenarios = []
     for case in cases:
         matches = [run for run in runs if run["condition"] == case["condition"]]

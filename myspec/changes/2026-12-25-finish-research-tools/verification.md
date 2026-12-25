@@ -26,3 +26,5 @@
 ## 06 清单覆盖
 
 原本地入口拒绝 coverage。expand --baseline 第 115 次原场景 --axis parameters.TopK=[3,2]，deliver --source 第 115 次原归档 --config 同一场景 --out .local/finish/t6package 成功。coverage --strategy strategy-001 --targets .local/finish/targets.json --cases .local/finish/cases.json --id gold115 --archive .local/finish/accept-13-17/studies。输入模拟列表 115、116、117、117，返回完整 1、缺失 1、冲突 1、清单外 114，三只入选条件关联页码 115，两只条件未登记。只声明输入范围。36 项测试通过，含部分归档、缺文件、断网模拟上传、收费拦截、超时受理未知不重提、恢复到下载核验。未访问远端。
+
+06 复核。执行 jq_sync.py offline 下列各动作，均传 --run chain06。prepare、preflight、upload 仅断网样本，submit --fault fee 被拒（提交数 0），submit --fault timeout 超时（1），再次 submit 返回 already_requested_use_recover（仍为 1），recover、download、verify 通过。回执 .local/finish/chain1.json 至 chain9.json。演练条件 59ba4822e0bb6d2edb3a72cc2df989294b704dcc4e0312fbf934a432cd880614 与原 115 交付及上文展开第一组完全相同。用 study question --id check06 --strategy strategy-001 --text 归档覆盖、study link --id check06 --package .local/finish/t6package 登记真实历史包，coverage --strategy strategy-001 --id check06 --cases .local/finish/cases.json --targets .local/finish/aliases.json 获得同一条件、完整页码 115，使用历史别名成功。模拟回执不当成正式运行。来源冲突同步计入页码和执行两层汇总，已验归档避免重复读取。
