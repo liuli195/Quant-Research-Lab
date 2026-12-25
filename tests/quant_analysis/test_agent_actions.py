@@ -257,6 +257,17 @@ def test_market_update_and_missing_session(tmp_path,capsys):
     call=["coverage","--root",str(root),"--config",str(cfg)]
     assert market(call)==0
     assert json.loads(capsys.readouterr().out)["days"]==2
+    assert market(["catalog", "--root", str(root), "--security", "000001.XSHG"]) == 0
+    assert len(json.loads(capsys.readouterr().out)["snapshots"]) == 2
+    out = tmp_path / "bound.json"
+    bind = ["bind", *call[1:], "--out", str(out), "--snapshot"]
+    assert market(bind + [old.snapshot_id]) == 2
+    assert not out.exists()
+    assert market(bind + [new.snapshot_id]) == 0
+    assert read(out) == read(cfg)
+    assert market(bind + [new.snapshot_id]) == 2
+    assert read(out) == read(cfg)
+    capsys.readouterr()
     scene.write_text(json.dumps(dict(read(scene),universe=[dict(security="missing")])),"utf8")
     assert market(call)==2
     assert len(json.loads(capsys.readouterr().out)["missing"])==2

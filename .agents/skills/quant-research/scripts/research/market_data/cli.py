@@ -22,24 +22,34 @@ def _parser() -> argparse.ArgumentParser:
     coverage.add_argument("--root",type=Path,required=True)
     coverage.add_argument("--config",type=Path,required=True)
     coverage.add_argument("--calendar",type=Path,help="交易日列表，缺省按快照中已观察日期检查")
+    catalog = subparsers.add_parser("catalog", help="列举校验过的行情与基准版本")
+    catalog.add_argument("--root", type=Path, required=True)
+    catalog.add_argument("--security", action="append", default=[])
+    bind = subparsers.add_parser("bind", help="检查明确的快照后另存配置")
+    for name in ("root", "config", "out"):
+        bind.add_argument("--" + name, type=Path, required=True)
+    bind.add_argument("--snapshot", required=True)
+    bind.add_argument("--calendar", type=Path)
     return parser
 
 
-def coverage(root, config, calendar):
+def coverage(root, config, calendar, *, snapshot=None, out=None):
     from .query import open_snapshot
     from datetime import date
     import math
     cfg=json.loads(config.read_text("utf8"))
-    sid=cfg["snapshot_id"]
+    sid = snapshot if snapshot is not None else cfg["snapshot_id"]
     snap=open_snapshot(sid,root=root)
     selection=json.loads((root/"snapshots"/(sid+".json")).read_text("utf8"))["selection"]
+    if snapshot is not None:
+        cfg.update(snapshot_id=sid, snapshot_requirements=selection)
     if selection!=cfg["snapshot_requirements"]:
         raise ValueError("snapshot selection mismatch")
     from scripts.project_paths import project_root
     scene=json.loads((project_root() / cfg["scenario_config"]).read_text("utf8"))
     start,end=scene["start_date"],scene["end_date"]
     if not selection["start_date"]<=start<=end<=selection["end_date"]:
-        raise ValueError("dates outside snapshot")
+        raise ValueError(f"dates {start}..{end} outside snapshot ending {selection['end_date']}")
     symbols=[x["security"] for x in scene["universe"]]
     if not symbols or len(symbols)!=len(set(symbols)):
         raise ValueError("invalid universe")
@@ -56,16 +66,47 @@ def coverage(root, config, calendar):
             missing=[k for k in ("open","close") if not row or not isinstance(row.get(k),(float,int)) or not math.isfinite(row[k]) or row[k]<=0]
             if missing:
                 gaps.append(dict(date=day,security=symbol,fields=missing))
+    if out is not None and not gaps:
+        from .economic_returns import snapshot_return_panel
+        from ..delivery import save
+        snapshot_return_panel(snap, symbols)
+        save(out, cfg)
     return dict(snapshot=sid,source=selection["source"],prices=selection["price_semantics"],calendar="explicit" if calendar else "observed",days=len(days),missing=gaps)
+
+
+def catalog(root, securities):
+    from .benchmark_sets import open_benchmark_set
+    from .storage import validate_snapshot
+
+    if not (root / "snapshots").is_dir():
+        raise ValueError("missing snapshots directory")
+    snapshots = []
+    for path in sorted((root / "snapshots").glob("*.json")):
+        record = validate_snapshot(path.stem, root=root)
+        selection = record.document["selection"]
+        if set(securities) <= set(selection["securities"]):
+            snapshots.append(dict(snapshot=path.stem, count=len(selection["securities"]),
+                                  coverage=[dict(item) for item in record.document["coverage"]]))
+    benchmarks = []
+    for path in sorted((root / "benchmark-sets").glob("*/manifest.json")):
+        entry = open_benchmark_set(path.parent)
+        benchmarks.append(dict(id=entry.benchmark_set_id, benchmarks=entry.manifest["benchmarks"]))
+    return dict(snapshots=snapshots, benchmark_sets=benchmarks)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     arguments = _parser().parse_args(argv)
-    if arguments.command=="coverage":
+    if arguments.command in {"coverage", "catalog", "bind"}:
         try:
-            result=coverage(arguments.root,arguments.config,arguments.calendar)
+            if arguments.command == "catalog":
+                result = catalog(arguments.root, arguments.security)
+            elif arguments.command == "bind":
+                result = coverage(arguments.root, arguments.config, arguments.calendar,
+                                  snapshot=arguments.snapshot, out=arguments.out)
+            else:
+                result = coverage(arguments.root, arguments.config, arguments.calendar)
             print(json.dumps(result,ensure_ascii=False))
-            return 2 if result["missing"] else 0
+            return 2 if result.get("missing") else 0
         except (ValueError,KeyError,OSError,RuntimeError,TypeError) as exc:
             print(json.dumps(dict(error=str(exc)),ensure_ascii=False))
             return 2
