@@ -78,7 +78,18 @@ class LedgerInput:
     group_ids: np.ndarray
     cash_sharing: bool
     frequency: str
-    share_units: np.ndarray | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class SingleAssetLedgerInput(LedgerInput):
+    """Actual shares represented by one ledger unit, by trading date."""
+    share_units: np.ndarray
+
+    def __post_init__(self):
+        if (len(self.symbols) != 1 or self.share_units.shape != (len(self.dates),)
+                or not np.isfinite(self.share_units).all() or (self.share_units <= 0).any()
+                or (self.share_units != np.floor(self.share_units)).any()):
+            raise ValueError("invalid single asset share units")
 
 
 @dataclass(frozen=True, slots=True)

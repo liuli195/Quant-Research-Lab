@@ -22,6 +22,7 @@ from .contracts import (
     ExecutionRun,
     FillEvent,
     LedgerInput,
+    SingleAssetLedgerInput,
     OrderProgram,
     SegmentView,
 )
@@ -617,7 +618,7 @@ def run_vectorbt(
             ledger_input.dates,
             ledger_input.symbols,
             close_values,
-            ledger_input.share_units,
+            ledger_input.share_units if isinstance(ledger_input, SingleAssetLedgerInput) else None,
         ),
         trace=MappingProxyType(trace),
     )

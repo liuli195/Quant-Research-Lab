@@ -11,7 +11,7 @@ from numba import njit
 
 from scripts.research.market_data.economic_returns import NASDAQ_SPLIT, derive_continuous_prices
 from scripts.research.result_contract import ResultExtension
-from .contracts import LedgerInput, OrderBuffer, OrderProgram, PreparedStrategy, StrategyEvidenceError
+from .contracts import SingleAssetLedgerInput, OrderBuffer, OrderProgram, PreparedStrategy, StrategyEvidenceError
 
 
 ASSETS = {
@@ -147,9 +147,11 @@ def prepare(frame, config, callback, filled, finish, inputs, params, state, trac
     costs = (config["commission"], config["minimum_fee"], config["one_way_slippage"],
              config["execution"]["additional_delay_days"])
     bars = frame[["open", "paused", "high_limit", "low_limit", "share_units"]].to_numpy(float)
-    ledger = LedgerInput(frame.index.to_numpy(), (frame.security.iloc[0],),
-                         frame.close.to_numpy(float)[:, None], config["initial_cash"],
-                         np.zeros(1, dtype=int), True, "1D", frame.share_units.to_numpy(float))
+    ledger = SingleAssetLedgerInput(
+        frame.index.to_numpy(), (frame.security.iloc[0],),
+        frame.close.to_numpy(float)[:, None], config["initial_cash"],
+        np.zeros(1, dtype=int), True, "1D", frame.share_units.to_numpy(float),
+    )
     orders = order_buffer()
     trace = {name: np.zeros(len(frame)) for name in trace_fields}
     program = OrderProgram("single_asset", callback, filled, finish, (bars, *inputs),

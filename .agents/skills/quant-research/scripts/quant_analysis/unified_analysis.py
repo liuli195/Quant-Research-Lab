@@ -1346,7 +1346,7 @@ def run_standard_analysis(
             raise UnifiedAnalysisError("reference requires a single asset")
         reference = open_package_source(reference_path)
         input_identity["hold_reference"] = reference.content_sha256
-    formula = "single-asset-analysis/2" if "all_challenges" in expanded else _FORMULA_VERSION
+    formula = "single-asset-analysis/3" if "all_challenges" in expanded else _FORMULA_VERSION
     analysis_id = evidence_digest(
         {
             "formula_version": formula,

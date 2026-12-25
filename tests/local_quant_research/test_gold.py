@@ -993,6 +993,7 @@ def test_three_report(gold):
     report = root / ".local/standard-strategy-analysis" / result["analysis_id"]
     content = (report / "standard-strategy-analysis-report.md").read_text(encoding="utf8")
     assert pd.read_csv(root / "prices.csv").security.iloc[0] in content and "G04" in content
+    assert signature(held) in content
     assert "分档净贡献" in content and "首笔投入" in content and "止损退出" in content
 
 

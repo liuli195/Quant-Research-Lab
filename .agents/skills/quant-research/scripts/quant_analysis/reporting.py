@@ -350,6 +350,7 @@ def render_standard_analysis_report(
             lines.append(f"{single['security']} · {single['group']} · {single['start']} 至 {single['end']}。")
         if "group" in single and single["group"] != "G00":
             if single.get("reference"):
+                lines.append(f"持有对照结果包内容摘要 `{single['reference']['input']}`。")
                 difference = single["reference"]["difference"] * 100
                 lines.append(f"与同基金同期持有相比，累计收益相差 {difference:+.2f} 个百分点。")
             else:
