@@ -429,7 +429,10 @@ def action(args, state, log, stats):
 
 
 def execute(args):
-    from playwright.sync_api import TimeoutError as PageTimeout
+    page_timeouts = ()
+    if args.operation not in {"prepare", "coverage", "verify"}:
+        from playwright.sync_api import TimeoutError as PageTimeout
+        page_timeouts = (PageTimeout,)
 
     stats = dict(intercepted=0, blocked=0)
     report = dict(
@@ -471,7 +474,7 @@ def execute(args):
             except Exception as exc:
                 reason = (
                     "page_timeout"
-                    if isinstance(exc, PageTimeout)
+                    if isinstance(exc, page_timeouts)
                     else (
                         str(exc) if isinstance(exc, ValueError) else type(exc).__name__
                     )
