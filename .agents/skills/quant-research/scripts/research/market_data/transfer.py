@@ -30,7 +30,7 @@ def program(request):
 
 
 def prepare(args):
-    request = dict(securities=args.security, end=args.end, prefix=uuid.uuid4().hex + "-")
+    request = dict(securities=[key.strip() for key in args.security], end=args.end, prefix=uuid.uuid4().hex + "-")
     data = program(request)
     request["sha256"] = hashlib.sha256(data).hexdigest()
     args.out.parent.mkdir(parents=True, exist_ok=True)

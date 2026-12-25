@@ -132,26 +132,21 @@ def catalog(root, securities):
 
 def main(argv: Sequence[str] | None = None) -> int:
     arguments = _parser().parse_args(argv)
-    if hasattr(arguments, "handler"):
+    if arguments.command != "audit":
         try:
-            print(json.dumps(arguments.handler(arguments), ensure_ascii=False))
-            return 0
-        except (ValueError, KeyError, OSError, RuntimeError, TypeError) as exc:
-            print(json.dumps(dict(status="failed", reason=str(exc)), ensure_ascii=False))
-            return 2
-    if arguments.command in {"coverage", "catalog", "bind"}:
-        try:
-            if arguments.command == "catalog":
+            if hasattr(arguments, "handler"):
+                result = arguments.handler(arguments)
+            elif arguments.command == "catalog":
                 result = catalog(arguments.root, arguments.security)
             elif arguments.command == "bind":
                 result = coverage(arguments.root, arguments.config, arguments.calendar,
                                   snapshot=arguments.snapshot, out=arguments.out)
             else:
                 result = coverage(arguments.root, arguments.config, arguments.calendar)
-            print(json.dumps(result,ensure_ascii=False))
+            print(json.dumps(result, ensure_ascii=False))
             return 2 if result.get("missing") else 0
-        except (ValueError,KeyError,OSError,RuntimeError,TypeError) as exc:
-            print(json.dumps(dict(error=str(exc)),ensure_ascii=False))
+        except (ValueError, KeyError, OSError, RuntimeError, TypeError) as exc:
+            print(json.dumps(dict(status="failed", reason=str(exc), error=str(exc)), ensure_ascii=False))
             return 2
     if arguments.command == "audit":
         print(

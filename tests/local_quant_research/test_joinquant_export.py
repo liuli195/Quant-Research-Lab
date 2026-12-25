@@ -220,6 +220,8 @@ def test_rendered_program_executes_with_injected_research_apis() -> None:
     assert action_row[7] == "2026-01-08"
     assert action_row[8] == "active"
     status_at_cutoff = namespace["_status_at_cutoff"]
+    with pytest.raises(ValueError, match="status"):
+        status_at_cutoff(None, None)
     assert status_at_cutoff(405003, date(2026, 1, 6)) == "cancelled"
     with pytest.raises(ValueError, match="cancellation date"):
         status_at_cutoff(405003, None)
@@ -404,9 +406,17 @@ def test_offline_receipt_rejects_damage_and_publishes_once(tmp_path, repo_root, 
     assert send(original.replace(",active,", ",cancelled,").replace(
         "2026-01-06,2026-01-06,2026-01-08", ",,2026-01-08"))[0] == 2
     assert not (root / "snapshots").exists()
+    (root / "snapshots").touch()
+    assert send(original)[0] == 2
+    assert len(list((root / "batches").iterdir())) == 1
+    (root / "snapshots").unlink()
     code, result = send(original)
     assert code == 0, result
     assert send(original) == (0, result)
     actions.write_text("broken")
     assert main(cmd) == 2
+    capsys.readouterr()
     assert len(list((root / "snapshots").glob("*.json"))) == 1
+    assert send(original) == (0, result)
+    assert main(["audit", "--root", str(root)]) == 0
+    assert json.loads(capsys.readouterr().out)["snapshot_ids"] == [result["snapshot"]]

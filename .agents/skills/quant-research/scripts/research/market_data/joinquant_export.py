@@ -101,6 +101,8 @@ def render_export_program(request: ExportRequest, *, prefix: str = "") -> str:
 
         def _status_at_cutoff(process_id, cancellation_date):
             cancel_date = _text(cancellation_date)
+            if not cancel_date and (pd.isna(process_id) or not str(process_id).strip()):
+                raise ValueError('missing FUND_DIVIDEND status')
             currently_cancelled = (
                 not pd.isna(process_id) and int(process_id) == 405003
             )
