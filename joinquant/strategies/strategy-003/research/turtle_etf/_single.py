@@ -38,6 +38,8 @@ def send(view, inputs, params, state, trace, orders):
             pending[:] = frozen[i]
         if (pending[0] == ENTER and position[0]) or (pending[0] == ADD and
                 (not position[0] or position[0] >= 4)):
+            trace[0][i] = 7
+            trace[1][i], trace[2][i], trace[3][i] = pending
             pending[:] = 0.
     action, quantity, n = pending
     if not action:
@@ -45,6 +47,7 @@ def send(view, inputs, params, state, trace, orders):
     if action < 0:
         quantity = -view.positions[0]
         if not quantity:
+            trace[0][i], trace[1][i] = 7, action
             pending[:] = 0.
             return
     trace[1][i], trace[2][i], trace[3][i] = action, quantity, n
@@ -91,7 +94,11 @@ def prepare(snapshot, config):
         raise ValueError("invalid turtle group")
     full, frame = single_asset.market(snapshot, config, "518880.XSHG", "gold", "2025-12-31",
         ((.0001, 5, .0005), (.0002, 10, .0005), (.0001, 5, .001)))
-    rules = config["turtle"]
+    if any(key in config for key in ("risk", "costs", "signal", "research")):
+        raise single_asset.StrategyEvidenceError("conflicting_turtle_config", group)
+    rules = config.get("turtle")
+    if not isinstance(rules, dict) or set(rules) != {"entry_days", "exit_days", "add_n", "stop_n"}:
+        raise single_asset.StrategyEvidenceError("missing_turtle_rules", group)
     step, multiple = rules["add_n"], rules["stop_n"]
     if (step not in (.4, .5, .6) or multiple not in (1.5, 2., 2.5)
             or rules["exit_days"] not in (15, 20, 25)

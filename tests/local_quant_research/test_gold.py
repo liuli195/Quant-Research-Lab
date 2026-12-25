@@ -257,3 +257,25 @@ def test_turtle_blocked(gold):
     assert rows[1]["stop"] == rows[0]["stop"]
     assert rows[6]["units"] > 0 and rows[6]["decision"] == 3
     assert rows[7]["action"] == -1 and rows[7]["units"] == 0
+
+
+@pytest.mark.parametrize("gold", [{**WIDE, 111: {"high_limit": 10.4}}], indirect=True)
+def test_turtle_delayed_orphan(gold):
+    rows = events(gold[1]("G04", execution=dict(additional_delay_days=1)))
+    assert rows[1]["decision"] == 3 and rows[1]["units"] == 0
+    assert rows[3]["action"] == 2 and rows[3]["decision"] == 7
+    assert not any(row["units"] for row in rows)
+
+
+@pytest.mark.parametrize("gold", [{90: {"high": 150}}], indirect=True)
+def test_turtle_channel(gold):
+    _, run = gold
+    assert events(run("G05"))[6]["action"] == -2
+    assert "market_mismatch" in run("G04", calendar=[], ok=False)
+
+
+@pytest.mark.parametrize("changes,reason", [
+    ({"risk": {"max_weight": .6}}, "conflicting_turtle_config"),
+    ({"turtle": {}}, "missing_turtle_rules")])
+def test_turtle_reject_ambiguous_rules(gold, changes, reason):
+    assert reason in gold[1]("G04", ok=False, **changes)

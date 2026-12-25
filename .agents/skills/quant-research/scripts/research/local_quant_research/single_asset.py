@@ -96,7 +96,8 @@ def events(prepared, execution, name):
     frame, context = prepared.context
     trace = execution.final.trace
     rows = []
-    statuses = ("none", "filled", "paused", "limit", "lot_or_cash", "rejected", "threshold")
+    statuses = ("none", "filled", "paused", "limit", "lot_or_cash", "rejected", "threshold",
+                "incompatible_position")
     for i, day in enumerate(frame.index):
         details = {key: float(values[i]) for key, values in trace.items()}
         details.update(context[i], open_price=float(frame.open.iloc[i]))
