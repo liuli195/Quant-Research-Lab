@@ -34,8 +34,6 @@ def send(view, inputs, params, state, trace, orders):
     position, pending = state
     i = view.row
     if frozen.size:
-        if pending[0] >= 0 and not (i and trace[0][i-1] == 2 and pending[0] and not frozen[i, 0]):
-            pending[:] = frozen[i]
         if (pending[0] == ENTER and position[0]) or (pending[0] == ADD and
                 (not position[0] or position[0] >= 4)):
             trace[0][i] = 7
@@ -83,9 +81,11 @@ def finish(view, inputs, params, state, trace, orders):
         action, quantity, n = plan(bar, equity, units, first_fill, first_n, stop, params[2])
         pending[0], pending[1], pending[2] = action, quantity, n
     if frozen.size and pending[0] >= 0:
-        trace[6][i], trace[7][i], trace[8][i] = frozen[i + 1]
-    else:
-        trace[6][i], trace[7][i], trace[8][i] = pending[0], pending[1], pending[2]
+        # Record the very order the next open will consume, including paused buys.
+        keep_paused_buy = bars[i, 1] and pending[0] > 0 and not frozen[i+1, 0]
+        if not keep_paused_buy:
+            pending[:] = frozen[i + 1]
+    trace[6][i], trace[7][i], trace[8][i] = pending[0], pending[1], pending[2]
 
 
 def prepare(snapshot, config):

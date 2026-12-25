@@ -168,7 +168,7 @@ def replay(program, inputs, state):
                    orders=order_buffer())
 
 
-def events(prepared, execution, name):
+def events(prepared, execution, name, *, prices=(), quantities=()):
     frame, context = prepared.context
     trace = execution.final.trace
     rows = []
@@ -178,10 +178,10 @@ def events(prepared, execution, name):
         details = {key: float(values[i]) for key, values in trace.items()}
         units = float(frame.share_units.iloc[i])
         if units != 1:
-            for key in ("first_fill", "first_n", "frozen_n", "stop", "signal_n", "protecting"):
+            for key in prices:
                 if key in details:
                     details[key] /= units
-            for key in ("quantity", "planned"):
+            for key in quantities:
                 if key in details:
                     details[key] *= units
         details.update(context[i], open_price=float(frame.open.iloc[i]) / units,

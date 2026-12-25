@@ -841,3 +841,30 @@ def test_three_wait_for_resumption(gold):
     assert rows[1]["first_n"] == pytest.approx(rows[0]["frozen_n"] / 5)
     assert rows[1]["quantity"] == rows[0]["quantity"] * 5
     assert rounds(root, package)["status"] == "complete"
+
+
+@pytest.mark.parametrize("gold", [split_case()], indirect=True)
+def test_three_delayed_split(gold):
+    root, run = gold
+    package = run("G05", start_date="2022-01-12", next_session="2022-01-24",
+                  execution=dict(additional_delay_days=1))
+    rows = events(package)
+    assert rows[1]["decision"] == 2
+    assert rows[1]["signal"] == rows[2]["action"] == 1
+    assert rows[1]["planned"] * 5 == rows[2]["quantity"]
+    assert rows[1]["signal_n"] == pytest.approx(rows[2]["frozen_n"] * 5)
+
+
+@pytest.mark.parametrize("gold", [{**split_case(), 116: {**split_case()[116], "low_limit": 1.8}}],
+                         indirect=True)
+def test_three_blocked_split(gold):
+    root, run = gold
+    package = run("G04", next_session="2022-01-24")
+    rows = events(package)
+    assert rows[6]["decision"] == 3 and rows[7]["action"] == -1
+    assert rows[6]["protecting"] == rows[7]["protecting"]
+    orders = pd.read_parquet(package / "data/orders.parquet")
+    # The remaining cash buys one more actual lot after the split.
+    assert orders.filled.tolist() == [99900, 100, 499600]
+    assert orders.action.tolist() == ["open", "open", "close"]
+    assert rounds(root, package)["complete"] == 1
