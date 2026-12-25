@@ -4,7 +4,10 @@ import json
 import uuid
 from urllib.parse import urlsplit
 
-from playwright.sync_api import Frame, Page, TimeoutError as PlaywrightTimeoutError
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from playwright.sync_api import Frame, Page
 
 from .browser import ensure_authenticated
 
@@ -108,6 +111,8 @@ print("joinquant archive export written: " + _path)
 
 
 def _research_frame(page: Page) -> Frame:
+    from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+
     page.goto("https://www.joinquant.com/research", wait_until="domcontentloaded")
     ensure_authenticated(page)
     page.wait_for_selector("iframe#research, iframe[name='research']", timeout=60_000)

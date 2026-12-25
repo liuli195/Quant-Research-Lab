@@ -5,7 +5,7 @@ import hashlib
 import json
 from contextlib import contextmanager
 
-from playwright.sync_api import sync_playwright
+
 
 ORIGIN = "https://offline.invalid"
 EDITOR = "/algorithm/index/edit"
@@ -143,6 +143,8 @@ def fixture(state, fault, log, stats):
             content_type="text/html; charset=utf-8",
             body=body + f"<script>restore(...{data})</script>",
         )
+
+    from playwright.sync_api import sync_playwright
 
     with sync_playwright() as engine:
         browser = engine.chromium.launch(

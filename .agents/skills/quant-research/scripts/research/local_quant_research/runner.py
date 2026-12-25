@@ -479,33 +479,36 @@ def _execute_command(
     )
 
 
-def _runtime_lock(repo_root: Path) -> tuple[dict[str, object], tuple[Path, ...]]:
-    import importlib.metadata
-    import platform
-    import sys
-
-    repo_root = _TOOL_ROOT
+def _runtime_sources() -> tuple[Path, ...]:
     source_roots = (
-        repo_root / "scripts/research/local_quant_research",
-        repo_root / "scripts/research/market_data",
+        _TOOL_ROOT / "scripts/research/local_quant_research",
+        _TOOL_ROOT / "scripts/research/market_data",
     )
-    sources = tuple(
+    return tuple(
         sorted(
             (
                 path
                 for path in (
-                    repo_root / "scripts/__init__.py",
-                    repo_root / "scripts/project_paths.py",
-                    repo_root / "scripts/research/__init__.py",
-                    repo_root / "scripts/research/result_contract.py",
-                    repo_root / "scripts/research/result_package.py",
+                    _TOOL_ROOT / "scripts/__init__.py",
+                    _TOOL_ROOT / "scripts/project_paths.py",
+                    _TOOL_ROOT / "scripts/research/__init__.py",
+                    _TOOL_ROOT / "scripts/research/result_contract.py",
+                    _TOOL_ROOT / "scripts/research/result_package.py",
                     *(path for root in source_roots for path in root.glob("*.py")),
                 )
                 if path.is_file()
             ),
-            key=lambda path: path.relative_to(repo_root).as_posix(),
+            key=lambda path: path.relative_to(_TOOL_ROOT).as_posix(),
         )
     )
+
+
+def _runtime_lock() -> tuple[dict[str, object], tuple[Path, ...]]:
+    import importlib.metadata
+    import platform
+    import sys
+
+    sources = _runtime_sources()
     dependencies = {}
     for name in ("duckdb", "numba", "numpy", "pandas", "pyarrow", "vectorbt"):
         try:
@@ -551,7 +554,7 @@ def _v2_identity(
         )
     except StrategyConfigurationError as exc:
         raise ConfigurationError(exc.code, str(exc)) from exc
-    runtime_lock, runtime_sources = _runtime_lock(repo_root)
+    runtime_lock, runtime_sources = _runtime_lock()
     code_sources = tuple(
         sorted(
             {*strategy_sources, *runtime_sources},
@@ -653,6 +656,7 @@ def _copy_v2_inputs(
     try:
         execution_root.mkdir()
         expected_files: dict[Path, str] = {}
+        runtime_paths = {p.relative_to(_TOOL_ROOT) for p in _runtime_sources()}
         for item in (
             identity["project_run_source"],
             identity["scenario"],
@@ -666,7 +670,7 @@ def _copy_v2_inputs(
                 )
             relative = Path(str(item.get("path", "")))
             expected = str(item.get("sha256", ""))
-            root = _TOOL_ROOT if relative.parts[:1] == ("scripts",) else repo_root
+            root = _TOOL_ROOT if relative in runtime_paths else repo_root
             source = (root / relative).resolve()
             if (
                 not source.is_relative_to(root.resolve())

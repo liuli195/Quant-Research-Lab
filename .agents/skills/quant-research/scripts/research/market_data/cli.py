@@ -35,7 +35,8 @@ def coverage(root, config, calendar):
     selection=json.loads((root/"snapshots"/(sid+".json")).read_text("utf8"))["selection"]
     if selection!=cfg["snapshot_requirements"]:
         raise ValueError("snapshot selection mismatch")
-    scene=json.loads(Path(cfg["scenario_config"]).read_text("utf8"))
+    from scripts.project_paths import project_root
+    scene=json.loads((project_root() / cfg["scenario_config"]).read_text("utf8"))
     start,end=scene["start_date"],scene["end_date"]
     if not selection["start_date"]<=start<=end<=selection["end_date"]:
         raise ValueError("dates outside snapshot")

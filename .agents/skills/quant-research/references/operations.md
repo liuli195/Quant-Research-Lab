@@ -85,4 +85,4 @@
 - 聚宽 Research（研究环境）官方 `get_backtest`：状态、参数、收益、持仓、订单、`record`、风险和分期风险。
 - 官方 API 文档：<https://cdn.joinquant.com/help/img/JoinQuantAPI.pdf>
 
-真实验证记录见 `docs/research/quant-research-poc.md`。
+仓库附带[历史验证记录](../../../../docs/research/joinquant-archive-sync-poc.md)，独立运行不依赖该文件。

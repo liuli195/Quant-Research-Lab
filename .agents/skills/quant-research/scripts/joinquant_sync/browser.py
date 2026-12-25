@@ -19,7 +19,10 @@ from pathlib import Path
 from typing import Protocol
 from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
 
-from playwright.sync_api import BrowserContext, Page, sync_playwright
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from playwright.sync_api import BrowserContext, Page
 
 
 class _DataBlob(ctypes.Structure):
@@ -440,6 +443,8 @@ def open_authenticated_context(
     headless: bool,
 ) -> Iterator[BrowserContext]:
     profile_dir.mkdir(parents=True, exist_ok=True)
+    from playwright.sync_api import sync_playwright
+
     with sync_playwright() as playwright:
         context = playwright.chromium.launch_persistent_context(
             str(profile_dir),

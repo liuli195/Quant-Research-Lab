@@ -17,7 +17,7 @@ description: Use when 用户或 Agent 需要基于仓库项目配置与共享行
 - `study`（研究记录）用 `question` 登记问题，`link` 引用结果，`show` 或 `find` 双向查询，`note` 和 `review` 追加结论和审核，修订用 `--revises` 指向旧记录。不得写凭证。
 - `study archive --id 研究编号 --include 另一编号 --archive 新路径`（保存可搬移的研究）。父目录须已存在。可省略或重复指定其他研究。相同结果只存一份，模拟回执不能作为正式证据。搬移后在查询、反查、笔记和审核命令上加 `--archive 档案路径`。追加修订保留原件。缺外部行情仍可查证，行情存在也需另验运行环境。
 - 独立回测交付时另传 `--execution 执行凭据文件`。先核实原研究和策略，再校验回执、源码变化与实际参数。交付后显式关联。旧回测没有这些凭据时继续使用原有严格核验。
-- 行情入口 `python .agents/skills/quant-research/scripts/research/market_data/cli.py coverage --root 行情目录 --config 运行配置`（核对开收盘价）。默认仅覆盖快照可见日期，另传 `--calendar 日期列表文件` 核对整个交易日缺失。
+- 行情入口 `.\.venv\Scripts\python.exe .agents/skills/quant-research/scripts/research/market_data/cli.py coverage --root 行情目录 --config 运行配置`（核对开收盘价）。默认仅覆盖快照可见日期，另传 `--calendar 日期列表文件` 核对整个交易日缺失。
 
 ## 执行前提
 
