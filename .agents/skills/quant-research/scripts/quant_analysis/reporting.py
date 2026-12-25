@@ -321,6 +321,25 @@ def render_standard_analysis_report(
             "",
         ]
     )
+    if "single_asset" in analysis:
+        single = analysis["single_asset"]
+        lines.extend(["## 完整持仓与集中度", "",
+                      f"完整持仓 {single['complete']} 轮，期末未平仓 {int(bool(single['unclosed']))} 轮。",
+                      "未平仓只计入账户收益。以下各项均从原始结果独立剔除。", ""])
+        def percent(value):
+            return "无法计算" if value is None else f"{value:.2%}"
+        lines.append(f"胜率 {percent(single['win_rate'])}，平均仓位 {percent(single['exposure'])}。")
+        rows = []
+        for key, item in single["exclusions"].items():
+            data = item.get("metrics", {})
+            label = {"year_1": "最佳一年", "year_2": "最佳两年", "month_1": "最佳一个月",
+                     "month_3": "最佳三个月", "fixed_2025": "固定去掉2025年",
+                     "round_1": "最佳一轮", "round_3": "最佳三轮"}[key]
+            if not data:
+                label += "（不适用）" if item["status"] == "not_applicable" else "（样本不足）"
+            rows.append([label, str(item.get("days", "—")), percent(data.get("cumulative_return")),
+                         percent(data.get("cagr")), percent(data.get("max_drawdown"))])
+        lines.extend(["", *_table(["剔除项", "剩余天数", "收益", "年化", "最大回撤"], rows), ""])
     return "\n".join(lines)
 
 

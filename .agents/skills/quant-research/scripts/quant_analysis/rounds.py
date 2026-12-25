@@ -1,0 +1,192 @@
+"""Read-only attribution of a single long position with no external cash flows."""
+from collections import Counter
+import json
+import math
+
+import pandas as pd
+
+
+def compound(series):
+    return float((1 + series).prod() - 1)
+
+
+def periods(series, frequency, previous, following):
+    rows = {}
+    for period, values in series.groupby(series.index.to_period(frequency)):
+        complete = (previous is not None and previous < period.start_time
+                    and following is not None and following > period.end_time)
+        rows[str(period)] = dict(complete=complete, net_return=compound(values),
+                                 days=len(values))
+    return rows
+
+
+def exclusions(series, years, months, completed, metrics, hold):
+    result = {}
+
+    def remove(name, ids, mask, needed):
+        if len(ids) < needed:
+            result[name] = dict(status="evidence_insufficient", available=len(ids))
+            return
+        kept = series.loc[~mask]
+        entry = dict(removed=ids, days=len(kept))
+        if kept.empty:
+            entry.update(status="evidence_insufficient")
+        else:
+            entry.update(status="complete", metrics=metrics(kept), positive=compound(kept) > 0)
+        result[name] = entry
+
+    for kind, table, counts, frequency in (("year", years, [1, 2], "Y"),
+                                           ("month", months, [1, 3], "M")):
+        ranked = sorted((k for k, v in table.items() if v["complete"]),
+                        key=lambda k: (-table[k]["net_return"], k))
+        labels = series.index.to_period(frequency).astype(str)
+        for count in counts:
+            ids = ranked[:count]
+            remove(f"{kind}_{count}", ids, labels.isin(ids), count)
+    remove("fixed_2025", ["2025"] if years.get("2025", {}).get("complete") else [],
+           series.index.year == 2025, 1)
+    winners = sorted((r for r in completed if r["net"] > 0), key=lambda r: -r["net"])
+    for count in (1, 3):
+        name = f"round_{count}"
+        if hold:
+            result[name] = dict(status="not_applicable")
+            continue
+        chosen = winners[:count]
+        selected = pd.Series(False, index=series.index)
+        for row in chosen:
+            if selected.loc[row["start"]:row["end"]].any():
+                raise ValueError("overlapping rounds")
+            selected.loc[row["start"]:row["end"]] = True
+        remove(name, chosen, selected, count)
+    return result
+
+
+def _ledger(scenario):
+    series = scenario.returns
+    opening = float(scenario.params["initial_cash"])
+    equity = scenario.balances.set_index("date").total_value
+    events = scenario.events
+    if (not series.index.equals(equity.index) or events.empty or
+            not events.date.is_unique or set(events.date) != set(series.index)
+            or set(events.event_type) != {"single_asset_day"}):
+        raise ValueError("missing daily single asset evidence")
+    details = {row.date: json.loads(row.details_json) for row in events.itertuples()}
+    orders = scenario.orders
+    if not orders.date.is_unique or not orders.date.isin(series.index).all():
+        raise ValueError("expected at most one fill per trading day")
+    fills = {row.date: row for row in orders.itertuples()}
+    positions = scenario.positions.set_index("date")
+    if not positions.index.is_unique:
+        raise ValueError("multiple holdings in single asset study")
+    holdings = positions.amount.reindex(series.index, fill_value=0)
+    cash = scenario.balances.set_index("date").cash
+    shares = fees = slippage = turnover = 0.
+    previous = expected_cash = opening
+    active = None
+    completed = []
+    reasons = Counter()
+    events_by_day = events.set_index("date").reason_code
+    for day, value in equity.items():
+        info = details[day]
+        if info["decision"] in (2, 3, 4, 5, 7):
+            reasons[events_by_day.at[day]] += 1
+        order = fills.get(day)
+        if (order is not None) != (info["decision"] == 1):
+            raise ValueError("order and decision disagree")
+        if order:
+            if order.action not in ("open", "close") or order.filled <= 0:
+                raise ValueError("invalid single asset fill")
+            if shares == 0:
+                active = dict(start=day.date().isoformat(), opening=float(previous),
+                              peak=0., buys=0, sells=0)
+            buy = order.action == "open"
+            active["buys" if buy else "sells"] += 1
+            shares += order.filled if buy else -order.filled
+            expected_cash -= (1 if buy else -1) * order.price * order.filled + order.commission
+            fees += order.commission
+            turnover += order.price * order.filled
+            slippage += abs(order.price - info["open_price"]) * order.filled
+        if abs(cash.at[day] - expected_cash) > .01:
+            raise ValueError("cash and filled amounts do not reconcile")
+        if shares != holdings.at[day] or shares < 0:
+            raise ValueError("unreconciled holding")
+        if active:
+            profit = float(value - active["opening"])
+            peak = max(active["peak"], profit)
+            active.update(end=day.date().isoformat(), net=profit, peak=peak,
+                          giveback=peak-profit, contribution=profit/opening,
+                          days=len(series.loc[active["start"]:day]))
+            if not shares:
+                active["exit"] = {-1: "stop", -2: "channel"}.get(info.get("action"), "target")
+                completed.append(active)
+                active = None
+        elif not math.isclose(previous, value, abs_tol=.01):
+            raise ValueError("unexpected flat account movement")
+        previous = value
+    net = sum(r["net"] for r in completed) + (active["net"] if active else 0)
+    if abs(opening + net - equity.iloc[-1]) > .01:
+        raise ValueError("rounds do not reconcile")
+    return dict(rounds=completed, unclosed=active, fees=fees, slippage=slippage,
+                traded_value=turnover, turnover=turnover/float(equity.mean()),
+                held_days=int((holdings > 0).sum()), exposure=float((1 - cash/equity).mean()),
+                unfilled=dict(reasons), net=net)
+
+
+def study(scenario, metrics):
+    params = scenario.params
+    series = scenario.returns
+    if "gold_group" not in params or series.empty:
+        raise ValueError("single asset plan required")
+    result = _ledger(scenario)
+    completed = result["rounds"]
+    wins = [r["net"] for r in completed if r["net"] > 0]
+    losses = [-r["net"] for r in completed if r["net"] < 0]
+    streak = worst = 0
+    for row in completed:
+        streak = streak + 1 if row["net"] < 0 else 0
+        worst = max(worst, streak)
+    count = len(completed)
+    calendar = pd.DatetimeIndex(params["calendar"])
+    before = calendar[calendar < series.index[0]]
+    previous = before[-1] if len(before) else None
+    following = pd.Timestamp(params["next_session"]) if params.get("next_session") else None
+    years = periods(series, "Y", previous, following)
+    months = periods(series, "M", previous, following)
+    missing = []
+    if not count:
+        missing.append("no_closed_round")
+    if not losses:
+        missing.append("no_loss_denominator")
+    if not wins:
+        missing.append("no_winning_round")
+    result.update(unavailable_reasons=missing, performance=metrics(series), complete=count,
+                  win_rate=len(wins)/count if count else None,
+                  losing_entry_fraction=len(losses)/count if count else None,
+                  profit_factor=sum(wins)/sum(losses) if losses else None,
+                  payoff=(sum(wins)/len(wins))/(sum(losses)/len(losses)) if wins and losses else None,
+                  worst_round=min((r["net"] for r in completed), default=None),
+                  longest_loss_streak=worst, years=years, months=months,
+                  exclusions=exclusions(series, years, months, completed, metrics,
+                                        params["gold_group"] == "G00"))
+    return result
+
+
+def compare_reference(scenario, reference, metrics):
+    for key in ("phase", "calendar", "initial_cash", "start_date", "end_date", "commission",
+                "minimum_fee", "one_way_slippage", "execution", "universe", "next_session"):
+        if scenario.params.get(key) != reference.params.get(key):
+            raise ValueError("reference differs at " + key)
+    if reference.params["gold_group"] != "G00" or not scenario.returns.index.equals(reference.returns.index):
+        raise ValueError("matching buy and hold dates required")
+    current, held = scenario.returns, reference.returns
+    invested = 1 - scenario.balances.set_index("date").cash / scenario.balances.set_index("date").total_value
+    result = dict(reference=metrics(held), difference=compound(current)-compound(held))
+    for key, direction in (("up", 1), ("down", -1)):
+        monthly = held.groupby(held.index.to_period("M")).apply(compound)
+        months = monthly[monthly * direction > 0].index
+        mask = held.index.to_period("M").isin(months)
+        result[key + "_month_count"] = len(months)
+        result[key] = (dict(months=months.astype(str).tolist(), strategy=compound(current[mask]),
+                            held=compound(held[mask]), exposure=float(invested[mask].mean()))
+                       if mask.any() else None)
+    return result

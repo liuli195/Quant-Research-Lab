@@ -43,9 +43,16 @@ def gold(repo_root, isolated_research_repo, request):
         writer.writeheader()
         last = 9
         for i, day in enumerate(days):
-            close = (9 + i * .005 if i < 109 else
+            close = 9 if "cycle" in options else (9 + i * .005 if i < 109 else
                      [10, 10.4, 10.6, 10.8, 11, 11.1, 9, 8, 8, 8, 8][i-109])
-            overrides = getattr(request, "param", {}).get(i, {})
+            overrides = options.get(i, {})
+            if "cycle" in options:
+                if day in options["cycle"]:
+                    close = 10
+                if i and days[i-1] in options["cycle"]:
+                    overrides = {"open": 8, "low": 8}
+                if i >= 6 and days[i-6] in options["cycle"]:
+                    overrides = {"open": 10, "high": 10}
             row = dict(date=day, security=GOLD, open=last, close=close,
                                  pre_close=last, high=max(last, close)+.01,
                                  low=min(last, close)-.01, paused=0, volume=10000,
@@ -279,3 +286,91 @@ def test_turtle_channel(gold):
     ({"turtle": {}}, "missing_turtle_rules")])
 def test_turtle_reject_ambiguous_rules(gold, changes, reason):
     assert reason in gold[1]("G04", ok=False, **changes)
+
+
+ANALYZE = SCRIPTS + "analyze_quant_robustness.py"
+
+
+def rounds(root, package, *args):
+    return cli(root, ANALYZE, "metric", "--package", package, "--metric", "rounds", *args)["study"]
+
+
+def test_open_round(gold):
+    root, run = gold
+    result = rounds(root, run("G00"))
+    assert result["complete"] == 0 and result["win_rate"] is None
+    assert result["unclosed"]["net"] == pytest.approx(-200399.44995)
+    assert result["performance"]["observations"] == 10
+    assert len(result["exclusions"]) == 7
+    assert result["slippage"] == pytest.approx(499.5)
+    assert result["exclusions"]["round_1"]["status"] == "not_applicable"
+
+
+CYCLE = dict(days=pd.bdate_range("2022-07-01", "2025-12-31").strftime("%Y-%m-%d").tolist(),
+             cycle=["2022-12-30", "2024-02-02", "2024-06-07", "2025-02-07"])
+
+
+@pytest.mark.parametrize("gold", [CYCLE], indirect=True)
+def test_seven_exclusions(gold):
+    root, run = gold
+    options = dict(start_date="2023-01-01", next_session="2026-01-01")
+    package = run("G02", **options)
+    reference = run("G00", **options)
+    result = rounds(root, package, "--reference", reference)
+    assert result["complete"] == 4 and result["profit_factor"] is None
+    assert result["reference"]["up_month_count"] > 0
+    cuts = result["exclusions"]
+    assert all(item["status"] == "complete" for item in cuts.values())
+    assert cuts["year_1"]["removed"] == ["2024"]
+    assert cuts["fixed_2025"]["removed"] == ["2025"]
+    assert cuts["month_3"]["metrics"]["cumulative_return"] == pytest.approx(
+        cuts["round_3"]["removed"][0]["net"] / cuts["round_3"]["removed"][0]["opening"],
+        abs=.002)
+    assert cuts["round_3"]["days"] == len(pd.bdate_range("2023-01-01", "2025-12-31")) - 18
+
+
+def analyze(root, packages, plan=None):
+    from scripts.research.market_data.benchmark_sets import BENCHMARK_IDS, write_benchmark_set
+    from tests.quant_analysis.test_unified_analysis import _benchmark_sources, _standard_plan_document
+
+    case = json.loads((packages[0] / "config/scenario.json").read_text())
+    dates = pd.to_datetime(pd.read_parquet(packages[0] / "data/results.parquet").time).dt.normalize()
+    data = write_benchmark_set(
+        market_data_root=root / ".local/market-data",
+        rows=[dict(time=day.date().isoformat(), benchmark_id=name,
+                   returns=0. if i == 0 else .001 * (-1)**i)
+              for i, day in enumerate(dates) for name in BENCHMARK_IDS],
+        sources=_benchmark_sources(), start_date=dates[0].date(), end_date=dates.iloc[-1].date())
+    if plan is None:
+        plan = _standard_plan_document()
+        plan["analyses"]["position_shocks"][0]["asset_group_shocks"] = {"gold": -.1}
+        plan["analyses"]["fixed_periods"] = [dict(id="sample", start=case["start_date"],
+                                                end=case["end_date"])]
+    plan.update(strategy_id=case["project_id"], baseline_config="baseline.json")
+    (root / "baseline.json").write_text(json.dumps(case))
+    (root / "plan.json").write_text(json.dumps(plan))
+    output = cli(root, ANALYZE, "run", "--repository", root, "--analysis-plan", "plan.json",
+                 "--benchmark-manifest", data.root / "manifest.json",
+                 *(arg for path in packages for arg in ("--package", path)))
+    folder = root / ".local/standard-strategy-analysis" / output["analysis_id"]
+    delivery = cli(root, ANALYZE, "report", "--repository", root, "--workspace", folder)
+    assert "完整持仓与集中度" in (root / delivery["report"]).read_text(encoding="utf8")
+    return json.loads((folder / "deterministic-analysis.json").read_text(encoding="utf8"))
+
+
+@pytest.mark.parametrize("gold", [WIDE], indirect=True)
+def test_round_report(gold):
+    root, run = gold
+    package = run("G04")
+    study = analyze(root, [package])["single_asset"]
+    assert study == rounds(root, package)
+    assert study["complete"] == 1 and study["longest_loss_streak"] == 1
+    assert study["rounds"][0]["buys"] == 4 and study["rounds"][0]["exit"] == "stop"
+    assert study["rounds"][0]["giveback"] > 0
+
+
+def test_empty_account(gold):
+    root, run = gold
+    result = rounds(root, run("G02", initial_cash=100))
+    assert result["complete"] == 0 and result["unclosed"] is None
+    assert result["unfilled"]["lot_or_cash"] > 0 and result["exposure"] == 0

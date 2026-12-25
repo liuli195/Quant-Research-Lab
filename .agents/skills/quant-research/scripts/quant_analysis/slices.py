@@ -26,6 +26,7 @@ def register(commands):
     p.add_argument(
         "--metric",
         choices=[
+            "rounds",
             "contribution",
             "invested",
             "cumulative_return",
@@ -36,6 +37,7 @@ def register(commands):
         ],
         required=True,
     )
+    p.add_argument("--reference", type=Path)
     p.add_argument("--security")
     p.add_argument("--benchmark-manifest", type=Path)
     p.add_argument("--benchmark", choices=core.BENCHMARK_IDS)
@@ -185,6 +187,24 @@ def metric(args):
     scope = package.capabilities.get("coverage")
     if args.metric in tables:
         require_coverage(scope, tables[args.metric], args.start, args.end)
+    if getattr(args, "reference", None) and args.metric != "rounds":
+        raise ValueError("reference requires rounds")
+    if args.metric == "rounds":
+        if args.by_year or args.start or args.end or args.security:
+            raise ValueError("rounds require the complete account history")
+        from .rounds import compare_reference, study
+        scenario = core.load_package_scenario(package)
+        result = study(scenario, core.calculate_return_metrics)
+        if args.reference:
+            reference = open_package_source(args.reference)
+            def snapshot(source):
+                return read(source.root / "config/project-run.json")["snapshot_id"]
+            if snapshot(package) != snapshot(reference):
+                raise ValueError("reference snapshot mismatch")
+            result["reference"] = compare_reference(
+                scenario, core.load_package_scenario(reference), core.calculate_return_metrics)
+            result["reference"]["input"] = reference.content_sha256
+        return dict(study=result)
     if args.metric == "contribution":
         if args.by_year or args.start or args.end:
             raise ValueError("contribution requires the full period")
@@ -275,6 +295,8 @@ def calculate(args):
     result["package"] = str(args.package.resolve())
     if args.out:
         sources = [args.package] + ([args.other] if args.command == "compare" else [])
+        if getattr(args, "reference", None):
+            sources.append(args.reference)
         if any(args.out.resolve().is_relative_to(p.resolve()) for p in sources):
             raise ValueError("output cannot modify input package")
         save(args.out, result)

@@ -262,7 +262,14 @@ def package_returns(package: PackageSource) -> pd.Series:
         index=times.loc[comparable].dt.normalize(),
         name="return",
     )
-    if package.capabilities.get("opening", {}).get("verified"):
+    verified = package.capabilities.get("opening", {}).get("verified")
+    if "gold_group" in package.params:
+        initial = float(package.params["initial_cash"])
+        values = pq.read_table(data / "balances.parquet", columns=["total_value"]).to_pandas()
+        if not np.allclose(values.total_value, initial * (1 + cumulative), atol=.01, rtol=0):
+            raise UnifiedAnalysisError("unverified opening value")
+        verified = True
+    if verified:
         opening = results.iloc[0]
         day = pd.Timestamp(opening.time).normalize()
         if day not in returns.index:
@@ -1593,6 +1600,9 @@ def run_standard_analysis(
         },
         "next_action": "generate_standard_strategy_analysis_report",
     }
+    if "gold_group" in baseline.params:
+        from .rounds import study
+        summary["single_asset"] = study(baseline, calculate_return_metrics)
     analysis_path = analysis_root / "deterministic-analysis.json"
     _atomic_json(analysis_path, summary)
     return summary
