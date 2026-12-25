@@ -1082,3 +1082,13 @@ def test_three_independent_starts_and_diagnostic(gold, repo_root):
     result = analyze(root, packages, plan, reference=long)
     assert any("incomplete_position_shocks" in row["reasons"] for row in result["evidence_rows"])
     assert result["pre_vibe_recommendation"]["decision"] == "recommend_joinquant_confirmation"
+
+
+def test_three_reference_receipt(gold):
+    root, run = gold
+    held = run("G00")
+    result = analyze(root, [held], reference=held)
+    report = root / ".local/standard-strategy-analysis" / result["analysis_id"]
+    content = (report / "standard-strategy-analysis-report.md").read_text(encoding="utf8")
+    assert f"持有对照结果包内容摘要 `{signature(held)}`" in content
+    assert "缺少同基金" not in content
