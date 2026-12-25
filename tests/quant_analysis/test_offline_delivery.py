@@ -313,3 +313,71 @@ def test_closed_legacy_funding_must_match(tmp_path):
     write()
     with pytest.raises(ValueError, match="account evidence"):
         validate(root)
+
+
+@pytest.mark.real
+def test_historical_gaps_keep_returns(tmp_path, capsys):
+    from scripts.research.local_quant_research.cli import main
+    command = sim_command(PROJECT.parent / "strategy-002", tmp_path)
+    assert main(command) == 0
+    receipt = json.loads(capsys.readouterr().out)
+    scope = receipt["package"]["coverage"]
+    gaps = ["2026-06-01", "2026-06-09"]
+    assert scope["missing"] == dict(balances=gaps, positions=gaps)
+    root = Path(command[-1])
+    assert not validate(root)["opening_verified"]
+    def dates(name):
+        return set(pd.read_parquet(root / "data" / (name + ".parquet")).time.str[:10])
+    assert set(gaps) <= dates("results")
+    assert gaps[0] in dates("orders")
+    assert not set(gaps) & (dates("positions") | dates("balances"))
+
+    from analyze_quant_robustness import main as analyze
+    metric = ["metric", "--package", str(root), "--metric"]
+    assert analyze(metric + ["invested"]) == 2
+    reason = json.loads(capsys.readouterr().out)["reason"]
+    assert "balances" in reason and all(date in reason for date in gaps)
+    assert analyze(metric + ["invested", "--start", "2026-06-10"]) == 0
+    assert analyze(metric + ["cumulative_return"]) == 0
+    assert analyze(metric + ["max_drawdown"]) == 0
+    assert analyze(["compare", "--package", str(root), "--other", str(root),
+                    "--table", "positions"]) == 2
+    assert analyze(metric + ["invested", "--end", "2026-05-29"]) == 0
+
+    assert analyze(metric + ["max_drawdown", "--start", scope["start"]]) == 2
+    assert analyze(metric + ["max_drawdown", "--end", "2099-01-01"]) == 2
+    from quant_analysis.package_source import open_package_source
+    assert open_package_source(root).capabilities["official_risk"]["status"] != "available"
+    with pytest.raises(ValueError, match="balances.*positions"):
+        analyze(["run", "--repository", str(ROOT), "--package", str(root),
+                 "--analysis-plan", "unused", "--benchmark-manifest", "unused"])
+
+    close_copy(command, tmp_path, gaps)
+    command[-1] = str(tmp_path / "restored")
+    assert main(command) == 0
+    restored = validate(Path(command[-1]))
+    assert restored["coverage"]["missing"] == {"balances": [], "positions": []}
+    assert analyze(["metric", "--package", command[-1], "--metric", "invested"]) == 0
+
+    doc = read(root / "manifest.json")
+    doc["coverage"]["missing"]["balances"].clear()
+    doc.pop("package_sha256")
+    (root / "manifest.json").write_text(json.dumps(dict(doc, package_sha256=digest(doc))), encoding="utf8")
+    with pytest.raises(ValueError, match="coverage"):
+        validate(root)
+    complete = Path(command[-1])
+    next((complete / "source").rglob("balances.parquet")).unlink()
+    with pytest.raises(ValueError, match="missing"):
+        validate(complete)
+
+
+def test_events_and_cash_follow_return_period(tmp_path):
+    from scripts.research.delivery import _events
+    events = pd.DataFrame(dict(event=["cash_adjustment"] * 3, amount=[1, 2, 3],
+                              current_dt=["2026-01-02T13:00", "2026-01-05T09:30", "2026-01-06T08:00"]))
+    events.to_parquet(tmp_path / "log.parquet")
+    log = dict(status="complete", rows=3, files=[dict(path="log.parquet")])
+    doc = dict(datasets=dict(attribution_log=log))
+    table, flows = _events(tmp_path, doc, pd.DataFrame(dict(time=["2026-01-05 16:00"])))
+    assert table.event_id.tolist() == ["1"]
+    assert flows == [dict(time="2026-01-05T09:30", amount=2)]

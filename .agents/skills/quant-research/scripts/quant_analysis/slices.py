@@ -16,7 +16,7 @@ from scripts.research.parity import (
     records,
 )
 from scripts.research.parameters import condition
-from .package_source import open_package_source
+from .package_source import open_package_source, require_coverage
 from . import unified_analysis as core
 from .unified_analysis import common_intervals
 
@@ -63,6 +63,13 @@ def compare_table(args):
     docs = [validate(p) for p in paths]
     if len({condition(read(p / "config/scenario.json")) for p in paths}) != 1:
         raise ValueError("different experimental conditions")
+    periods = set()
+    for doc in docs:
+        scope = doc.get("coverage")
+        require_coverage(scope, [args.table])
+        periods.add((scope["start"], scope["end"]) if scope else None)
+    if len(periods) > 1:
+        raise ValueError("different closing periods")
     if args.table == "signals":
         schema = event_schema(docs[0])
         if not schema or schema != event_schema(docs[1]):
@@ -174,6 +181,10 @@ def metric(args):
     if args.intersection and args.metric!="excess":
         raise ValueError("intersection requires excess")
     package = open_package_source(args.package)
+    tables = {"invested": ("balances",), "contribution": ("balances", "positions")}
+    scope = package.capabilities.get("coverage")
+    if args.metric in tables:
+        require_coverage(scope, tables[args.metric], args.start, args.end)
     if args.metric == "contribution":
         if args.by_year or args.start or args.end:
             raise ValueError("contribution requires the full period")
@@ -186,6 +197,7 @@ def metric(args):
         series = core.invested_ratio(balances)
     else:
         series = core.package_returns(package)
+        require_coverage(scope, start=args.start, end=args.end, first_return=series.index.min())
     series = series.loc[args.start : args.end]
     if series.empty:
         raise ValueError("empty period")

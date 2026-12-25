@@ -24,7 +24,7 @@ from .benchmarks import calculate_benchmark_statistics
 from .cvar import calculate_cvar, rolling_compound_returns
 from .evidence import ScenarioResult, build_evidence_matrix, evidence_digest
 from .robustness import block_bootstrap, summarize_bootstrap
-from .package_source import PackageSource, PackageSourceError, open_package_sources
+from .package_source import PackageSource, PackageSourceError, open_package_sources, require_coverage
 
 
 BENCHMARK_IDS = (
@@ -1272,9 +1272,18 @@ def run_standard_analysis(
     root = Path(repo_root).resolve()
     try:
         packages = open_package_sources(package_paths)
+        for package in packages:
+            require_coverage(package.capabilities.get("coverage"), ("balances", "positions"))
     except PackageSourceError as exc:
         raise UnifiedAnalysisError(str(exc)) from exc
     expanded = expand_analysis_plan(root, analysis_plan_path)
+    for package in packages:
+        scope = package.capabilities.get("coverage")
+        if scope:
+            first_return = package_returns(package).index.min()
+            for period in expanded["analyses"]["fixed_periods"]:
+                require_coverage(scope, start=period["start"], end=period["end"],
+                                 first_return=first_return)
     benchmark_set, benchmark_data = _validated_benchmark(benchmark_manifest_path)
     input_identity = _analysis_input_identity(packages, expanded, benchmark_set)
     analysis_id = evidence_digest(

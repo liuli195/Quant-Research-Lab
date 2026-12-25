@@ -96,13 +96,15 @@ def _times(frame):
     return times
 
 
-def daily(frame):
+def daily(frame, *, allow_missing=False):
     times = _times(frame)
     if times.duplicated().any():
         raise ValueError("ambiguous observation")
     ordered = times.sort_values()
     last = ordered[~ordered.dt.normalize().duplicated(keep="last")]
-    if (last.dt.hour < CLOSE_HOUR).any():
+    if allow_missing:
+        last = last[last.dt.hour >= CLOSE_HOUR]
+    elif (last.dt.hour < CLOSE_HOUR).any():
         raise ValueError("missing close")
     return frame.loc[last.index].reset_index(drop=True)
 
@@ -138,9 +140,8 @@ def simulation_tables(frames, params):
             raise ValueError("unmatched return dates: " + name)
         return frame[dates.isin(days)].reset_index(drop=True)
 
-    balances = daily(in_period("balances"))
-    if set(balances.time.str[:10]) != days:
-        raise ValueError("missing balance close")
+    balances = daily(in_period("balances"), allow_missing=True)
+    missing_balances = sorted(days - set(balances.time.str[:10]))
     positions = in_period("positions")
     stamp = _times(positions)
     last = stamp.groupby(stamp.dt.normalize()).transform("max")
@@ -150,10 +151,10 @@ def simulation_tables(frames, params):
         raise ValueError("ambiguous position")
     empty = balances[balances.total_value == balances.cash].time.str[:10]
     missing = sorted(days - set(positions.time.str[:10]) - set(empty))
-    if missing:
-        raise ValueError("missing position close")
     scope = dict(start=start, end=end, source_end=params["end_date"], excluded=excluded,
-                 missing=dict(balances=[], positions=[]))
+                 missing=dict(balances=missing_balances, positions=missing),
+                 reasons=dict(excluded="pending_close", balances="no_closing_balance",
+                              positions="no_closing_positions_or_verified_empty"))
     return dict(results=results, balances=balances, positions=positions,
                 orders=in_period("orders")), scope
 
