@@ -169,7 +169,7 @@ def _source_tables(db, raw):
     return frames
 
 
-def _events(raw, original, results):
+def _events(raw, original, results, *, legacy=False):
     logs = original["datasets"].get("attribution_log", {})
     if logs.get("status") != "complete" or not logs.get("rows"):
         return None, []
@@ -182,7 +182,7 @@ def _events(raw, original, results):
             lambda row: row.dropna().to_json(force_ascii=False, double_precision=15), axis=1)))
     mask = table.time.str[:10].between(days.min(), days.max())
     flows = [dict(time=v.current_dt, amount=v.amount)
-             for v in events[mask & (events.event == "cash_adjustment")].itertuples()]
+             for v in events[(legacy | mask) & (events.event == "cash_adjustment")].itertuples()]
     return table[mask].reset_index(drop=True), flows
 
 
@@ -322,13 +322,23 @@ def validate(root):
             observed = event_metadata(pd.read_parquet(root / "data/events.parquet"))
             if any(ext.get(k) != value for k, value in observed.items()):
                 raise ValueError("event metadata mismatch")
-        if doc["schema_version"] == SIM_VERSION:
+        current = doc["schema_version"] == SIM_VERSION
+        if not current and "coverage" in doc:
+            raise ValueError("unexpected coverage")
+        if current or src.kind == "joinquant_simulation":
             if src.kind != "joinquant_simulation" or not doc["snapshot_id"]:
                 raise ValueError("wrong simulation identity")
-            expected, scope = simulation_tables(_source_tables(db, raw), params)
-            if doc.get("coverage") != scope:
-                raise ValueError("changed simulation coverage")
-            events, flows = _events(raw, src.manifest, expected["results"])
+            expected = _source_tables(db, raw)
+            if current:
+                expected, scope = simulation_tables(expected, params)
+                if doc.get("coverage") != scope:
+                    raise ValueError("changed simulation coverage")
+            else:
+                for name in ("results", "balances"):
+                    reduced = daily(expected[name])
+                    if len(reduced) != len(expected[name]):
+                        expected[name] = reduced
+            events, flows = _events(raw, src.manifest, expected["results"], legacy=not current)
             if (doc["cash_flow"] != flow_evidence(doc["snapshot_id"], flows)
                     or doc["opening_verified"] != _opening(params, expected["results"], expected["balances"])):
                 raise ValueError("changed account evidence")
@@ -340,8 +350,6 @@ def validate(root):
                     raise ValueError("changed simulation events")
             elif doc["extensions"] or "events_contract" in doc:
                 raise ValueError("unexpected simulation events")
-        elif "coverage" in doc:
-            raise ValueError("unexpected coverage")
         for name in TABLES:
             if not (root / "data" / (name + ".parquet")).is_file():
                 raise ValueError("missing common table")
@@ -350,17 +358,9 @@ def validate(root):
             original = raw / src.data_prefix / data.name
             if len(frame) != doc["rows"][name]:
                 raise ValueError("wrong delivered row count")
-            if doc["schema_version"] == SIM_VERSION:
+            if current or (src.kind == "joinquant_simulation" and name in ("results", "balances")):
                 if not expected[name].equals(frame):
                     raise ValueError("delivered facts differ from source: " + name)
-                continue
-            if src.kind == "joinquant_simulation" and name in ("results", "balances"):
-                # Legacy writers kept the source order only for one observation per day.
-                raw_frame = pd.read_parquet(original)
-                reduced = daily(raw_frame)
-                legacy = raw_frame if len(reduced) == len(raw_frame) else reduced
-                if not legacy.equals(frame):
-                    raise ValueError("invalid legacy daily table")
             elif original.exists() and sha(data) != sha(original):
                 raise ValueError("delivered facts differ from source")
             if not original.exists() and len(frame):

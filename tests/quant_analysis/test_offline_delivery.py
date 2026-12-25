@@ -270,3 +270,46 @@ def test_publish_failure_is_retryable(tmp_path, monkeypatch):
             publish()
     assert not out.exists()
     assert publish()["delivery_id"] == validate(out)["delivery_id"]
+
+
+def close_copy(command, tmp_path, dates):
+    from scripts.research.delivery import sha
+    raw = tmp_path / "synthetic" / Path(*Path(command[2]).parts[-3:])
+    shutil.copytree(command[2], raw)
+    command[2] = str(raw)
+    doc = read(raw / "manifest.json")
+    for name in ("results", "balances", "positions"):
+        ref, = [r for r in doc["datasets"][name]["files"] if r["path"].endswith(".parquet")]
+        path = raw / ref["path"]
+        frame = pd.read_parquet(path)
+        mask = frame.time.str[:10].isin(dates) & (frame.time.str[11:13] < "15")
+        if mask.any():
+            frame.loc[mask, "time"] = frame.loc[mask, "time"].str[:10] + " 16:00:00"
+            frame.to_parquet(path, index=False)
+            ref.update(sha256=sha(path), bytes=path.stat().st_size)
+    (raw / "manifest.json").write_text(json.dumps(doc), encoding="utf8")
+
+
+@pytest.mark.real
+def test_closed_legacy_funding_must_match(tmp_path):
+    command = sim_command(PROJECT, tmp_path)
+    close_copy(command, tmp_path, [read(Path(command[6]))["end_date"]])
+    root = Path(command[-1])
+    doc = deliver(Path(command[2]), root, Path(command[6]), command[4])
+    assert not doc.pop("coverage")["excluded"]
+    doc["schema_version"] = "research-delivery/1"
+    from scripts.research.delivery import inventory
+    for name in ("positions", "orders"):
+        path = root / "data" / (name + ".parquet")
+        shutil.copyfile(next((root / "source").rglob(path.name)), path)
+    doc["files"] = inventory(root)
+    def write():
+        doc.pop("package_sha256")
+        doc["package_sha256"] = digest(doc)
+        (root / "manifest.json").write_text(json.dumps(doc), encoding="utf8")
+    write()
+    validate(root)
+    doc["cash_flow"]["events"][0]["amount"] = 0
+    write()
+    with pytest.raises(ValueError, match="account evidence"):
+        validate(root)
