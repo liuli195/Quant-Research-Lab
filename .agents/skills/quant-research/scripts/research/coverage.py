@@ -1,6 +1,7 @@
 """Reconcile only an explicit saved target list. No browser or remote side effects."""
 from collections import Counter
 import re
+from urllib.parse import parse_qs, urlsplit
 
 from .delivery import read, sha
 from scripts.joinquant_sync.archive import (
@@ -9,7 +10,6 @@ from scripts.joinquant_sync.archive import (
 
 
 def inspect_page(folder, number, target):
-    from urllib.parse import parse_qs, urlsplit
     if not folder.exists():
         return "missing", None
     try:
@@ -52,6 +52,12 @@ def reconcile(project, targets, references, cases):
             validate_history_target(project.name, url)
             if not url.startswith("https://"):
                 raise ValueError("expected detail URL")
+            ids = parse_qs(urlsplit(url).query, keep_blank_values=True).get("backtestId", [])
+            if len(ids) != 1 or not ids[0].strip():
+                raise ValueError("ambiguous detail URL")
+        aliases = target.get("aliases", [])
+        if not isinstance(aliases, list) or any(not isinstance(a, str) or not a.strip() for a in aliases):
+            raise ValueError("invalid aliases")
         numbers.append(page)
 
     counts = Counter(numbers)
