@@ -324,7 +324,27 @@ def test_seven_exclusions(gold):
     ledger = pd.read_parquet(package / "data/balances.parquet")
     equity = pd.Series(ledger.total_value.to_numpy(), index=pd.to_datetime(ledger.time).dt.normalize())
     factors = equity / equity.shift(fill_value=1000000)
+    # The fixture has one opening and one liquidation per round.
+    fills = pd.read_parquet(package / "data/orders.parquet")
+    pairs = []
+    for buy, sale in zip(fills.iloc[::2].itertuples(), fills.iloc[1::2].itertuples(), strict=True):
+        profit = (sale.price-buy.price)*buy.filled - sale.commission - buy.commission
+        pairs.append((buy.time[:10], sale.time[:10], profit))
+    winners = sorted(pairs, key=lambda row: -row[2])
+    def best(fmt):
+        totals = factors.groupby(factors.index.strftime(fmt)).prod()
+        return totals.sort_values(ascending=False, kind="stable").index.tolist()
+    years, months = best("%Y"), best("%Y-%m")
+    expected = dict(year_1=years[:1], year_2=years[:2], fixed_2025=["2025"],
+                    month_1=months[:1], month_3=months[:3])
     for key, cut in cuts.items():
+        if key.startswith("round_"):
+            selected = winners[:int(key[-1])]
+            assert [(r["start"], r["end"]) for r in cut["removed"]] == [
+                (start, end) for start, end, _ in selected]
+            assert [r["net"] for r in cut["removed"]] == pytest.approx([r[2] for r in selected])
+        else:
+            assert cut["removed"] == expected[key]
         kept = factors.copy()
         for item in cut["removed"]:
             if isinstance(item, str):
