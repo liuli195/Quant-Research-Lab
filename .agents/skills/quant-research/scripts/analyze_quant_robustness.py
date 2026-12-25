@@ -33,6 +33,11 @@ def _parser() -> argparse.ArgumentParser:
     report.add_argument("--workspace", type=Path, required=True)
     from quant_analysis.slices import register
     register(commands)
+    parity = commands.add_parser("parity", help="核对正式回测与本地运行，输出差异证据")
+    for key in ("cloud", "local", "out", "cloud-report", "local-report", "market"):
+        parity.add_argument("--" + key, type=Path, required=True)
+    from scripts.research.parity import parity_action
+    parity.set_defaults(handler=parity_action)
     return parser
 
 

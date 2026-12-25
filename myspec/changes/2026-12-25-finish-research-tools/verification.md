@@ -16,3 +16,7 @@
 行情命令原不识别 prepare。现用 prepare --security 多次传入 19 只基金、--end 2026-12-25 --out .local/finish/input，产生唯一文件名前缀和程序摘要。用 22e7e6b 对应的存储表还原两张表和模拟回执，仅用于隔离演练，未上云。receive --source .local/finish/input --root .local/finish/received 两次返回 8546b537cf8ad4de50515d63ed0a4b8f3d936bb8285ac84399a51997c9182af5，40138 行、55 个事件。benchmarks 指向原 0140e5 基准目录从来源重算，编号保持一致。bind 重读 1289 日无缺价。复用原 18 项导出和存储验证，新增一项多轮真实入口检查，缺状态、清理未确认、重复分红、撤销无日期、摘要损坏均拒绝，同材料可恢复重导。导入前先在临时目录核对；完整批次与快照分别不可变发布，中断可重用已完整批次。行情和基准分别提交，禁止自动选取最新版。
 
 04 复审。原导出程序对处理状态和撤销日期同时缺失的事件误判为有效，现已拒绝。重跑 tests/local_quant_research/test_joinquant_export.py 七项通过。test_offline_receipt_rejects_damage_and_publishes_once 在完整批次写入后用同名文件阻断快照目录创建，命令失败且仅有一个完整批次，解除阻断、重试、损坏、恢复、再导入，返回同一编号并用 audit 核实唯一快照。实际 audit --root .local/finish/received 复读原样本 8546b537cf8ad4de50515d63ed0a4b8f3d936bb8285ac84399a51997c9182af5。audit --root .local/market-data 仍为 22e7e6b、27c0a45、e88238c 三版。未执行线上导出。
+
+## 05 分析入口逐项核对
+
+原分析入口拒绝 parity。用第 01 票旧包 0d9ebf、6c51e0 分别执行 run，传 strategy-001/research/analysis-plan.json 和基准 0140e5。再执行 parity --cloud 聚宽包 --local 本地包 --cloud-report 2a2267分析目录 --local-report 9825d6分析目录 --market .local/market-data --out .local/finish/p5a。1289 日结果及余额、2386 条持仓、272 条调仓信号一致。378 笔成交中 376 条完全一致，2023-11-27 09:30 的 513100 与 518880 两笔仅顺序不同。未观察到现金调整事件，普通日志止于 2022-03-11，基准缺 58 日。只输出差异、证据和未审状态，正式以聚宽为准。互换报告拒绝且无输出，恢复正确报告可重试。36 项回归通过，包括真实成交副本改 1 元后单列非顺序差异。

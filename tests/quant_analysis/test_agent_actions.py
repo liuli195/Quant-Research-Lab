@@ -63,6 +63,12 @@ def test_real_order_sequence():
     reverse.iloc[[177, 178]] = orders.iloc[[178, 177]].to_numpy()
     pairs = compare(records(orders), records(reverse), *dimension("orders"))
     assert [p["errors"] for p in pairs if p["errors"]] == [["ordinal"], ["ordinal"]]
+    from scripts.research.parity import order_differences
+    reverse.loc[reverse.index[177], "commission"] += 1
+    changed = compare(records(orders), records(reverse), *dimension("orders"))
+    differences = order_differences([pair for pair in changed if pair["errors"]])
+    assert len(differences["order_only"]) == 1
+    assert differences["other_differences"] == 1
 
 
 @pytest.mark.real

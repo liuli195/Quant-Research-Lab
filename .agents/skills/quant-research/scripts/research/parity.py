@@ -1,5 +1,5 @@
 """Compare two offline results, keeping unmatched and ambiguous observations."""
-import argparse
+import tempfile
 import json
 from pathlib import Path
 
@@ -188,6 +188,10 @@ def compare_runs(cloud, local, out, cloud_report, local_report, market):
         checks[name] = dict(cloud=len(x), local=len(y), equal=len(rows)-len(errors),
                             differences=len(errors), first=errors[0]["key"] if errors else None,
                             last=errors[-1]["key"] if errors else None)
+        checks[name]["unmatched"] = [r["key"] for r in errors if "unmatched" in r["errors"]]
+        if name == "orders":
+            checks[name].update(order_differences(errors))
+
     schema = event_schema(a)
     if a["object"]["strategy_id"] != b["object"]["strategy_id"]:
         raise ValueError("different strategies")
@@ -228,13 +232,33 @@ def compare_runs(cloud, local, out, cloud_report, local_report, market):
         for report in reports]
     summary["coverage_gaps"] = [{k: len(v) for k,v in report["coverage_gaps"].items()}
                                   for report in reports]
-    summary["status"] = "failed" if summary["market"]["errors"] or any(c["differences"] for c in checks.values()) else "indirect_market_evidence"
+    summary["excluded_dates"] = [report["coverage_gaps"] for report in reports]
+    differing = [name for name, check in checks.items() if check["differences"]]
+    summary["status"] = "differences" if differing or summary["market"]["errors"] else "indirect_market_evidence"
+    from .log_coverage import normal_log_coverage
+    source = cloud / "source"
+    summary.update(normal_log_coverage(source, read(source / "manifest.json")))
+    summary["review"] = "not_reviewed"
+    summary["authority"] = "joinquant"
+    summary["differences"] = differing
     save(out / "summary.json", summary)
     return summary
 
 
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    for key in ("cloud", "local", "out", "cloud_report", "local_report", "market"):
-        parser.add_argument(key, type=Path)
-    print(compare_runs(**vars(parser.parse_args())))
+def order_differences(errors):
+    order_only = [row["key"] for row in errors if row["errors"] == ["ordinal"]]
+    return dict(order_only=order_only, other_differences=len(errors) - len(order_only))
+
+
+def parity_action(args):
+    from .market_data.storage import publish_directory
+
+    if args.out.exists():
+        raise FileExistsError(args.out)
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=args.out.parent) as temp:
+        stage = Path(temp) / "evidence"
+        summary = compare_runs(args.cloud, args.local, stage, args.cloud_report,
+                               args.local_report, args.market)
+        publish_directory(stage, args.out)
+    return {"comparison": summary, "out": str(args.out)}
