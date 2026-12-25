@@ -10,7 +10,7 @@ from .local_quant_research.archive import _scan_tree, _validate_analysis_views
 
 
 def check_text(value):
-    text = json.dumps(value, ensure_ascii=False)
+    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
     if re.search(r'(?i)(password|cookie|secret|api.key|token|access.token|authorization|bearer)\b[" ]*[:= ]', text):
         raise ValueError("sensitive research record")
 
@@ -63,7 +63,10 @@ def attachments(records, root=None):
                 item["path"] = str(path)
             if sha(path) != checksum:
                 raise ValueError("changed attachment")
-            check_text(path.read_text("utf-8-sig"))
+            text = path.read_text("utf-8-sig")
+            check_text(text)
+            if name.lower().endswith(".json"):
+                check_text(json.loads(text))
             sources[checksum] = path
     if root is not None:
         folder = safe(root, "attachments")

@@ -32,3 +32,4 @@
 ## 07 换目录找回证据
 
 study question --id demo07 --strategy strategy-001 --text 仅验归档，study link 分别登记旧验证包 capital115 的 6c51、b968 两包。study archive --id demo07 --archive .local/finish/full07 --bundle .local/finish/b07/bundle.json 两次，2 包 4 附件，第二次复用。附件为原计划、历史报告与注明演练的摘要和结论，仅验证搬运。复制到 replay07 并把项目根指到该空白环境，study show --id demo07 --archive .local/finish/replay07 查回 29d172eb、18fd571b 和分析 demo，标明缺行情及需云端。旧包原格式 capital115 同样可读。verify --source joinquant/strategies/strategy-001/simulations/simulation-001 --snapshot 分别传 5cc582a778eca2ddc481282b 拒绝过时登记、1340fa820a24fd0bea2decf5 通过。仅预览。缺运行、缺角色、同名异内容、越界、损坏拒绝，恢复用完好副本重试。
+07 复核。破坏 damage07 副本一份附件后，study show 明确拒绝 changed attachment。用同输入改存 retry07 成功。逐路径逐文件比较 full07、replay07、retry07 共 52 份摘要全部相同，含两份 scenario.json、运行配置、代码身份、源证据、四份附件。records.json 摘要 bf9f3dd0317ab72dc6894f2125c76a6c09508ef4a0281c1a013b80c11d36cb5b。另验虚构密码字段拒发、独立越界样本、带附件批注可修订。

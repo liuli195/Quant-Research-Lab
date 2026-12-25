@@ -331,14 +331,28 @@ def test_portable_study(tmp_path, monkeypatch, capsys):
     (alternate / source.name).write_bytes(b"different")
     clash = dict(files[0], path="alt/report.md", sha256=sha256(b"different").hexdigest())
     valid = dict(data, run_ids=[link["run_id"]])
-    for invalid in (data, dict(valid, files=files[:-1]), dict(valid, files=files+[clash]),
-                    dict(valid, files=files+[dict(clash, path="../report.md")])):
+    for invalid in (data, dict(valid, files=files[:-1]), dict(valid, files=files+[clash])):
         bundle.write_text(json.dumps(invalid), "utf8")
         call(*command, status=2)
         assert not full.exists()
-    bundle.write_text(json.dumps(dict(data, run_ids=[link["run_id"]])), "utf8")
+    outside = tmp_path / "outside.md"
+    outside.write_bytes(b"different")
+    nested = alternate / bundle.name
+    nested.write_text(json.dumps(dict(valid, complete=False, files=[dict(clash, path="../outside.md")])), "utf8")
+    assert "unsafe" in call(*command[:-1], nested, status=2)["reason"]
+    assert not full.exists()
+    private = tmp_path / "private.json"
+    private.write_text(json.dumps({"password": "fake"}), "utf8")
+    extra = dict(clash, path=private.name, sha256=sha256(private.read_bytes()).hexdigest())
+    bundle.write_text(json.dumps(dict(valid, files=files+[extra])), "utf8")
+    call(*command, status=2)
+    assert not full.exists()
+    bundle.write_text(json.dumps(valid), "utf8")
     assert call(*command)["attachments"] == 1
     assert call(*command)["reused"]
+    revision = ["study", "note", "--id", "a", "--text", "new", "--scope", "run",
+                "--evidence", "orders", "--author", "agent", "--archive", full]
+    call(*revision, "--revises", call(*revision)["record"]["record"])
     only, = (full / "attachments").iterdir()
     only.write_bytes(b"broken")
     call("study", "show", "--id", "a", "--archive", full, status=2)

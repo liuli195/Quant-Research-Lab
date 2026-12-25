@@ -201,7 +201,7 @@ def study(args):
             if not args.author or not args.scope or not args.evidence:
                 raise ValueError("need author, scope and evidence")
             if args.revises and not any(
-                r["record"] == args.revises and r["op"] == op for r in prior
+                r["op"] == op and r["record"] == args.revises for r in prior
             ):
                 raise ValueError("unknown earlier record")
             links = [r["record"] for r in prior if r["op"] == "link"]
