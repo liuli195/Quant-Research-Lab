@@ -219,10 +219,10 @@ def test_bundle_time_cursors_never_move_backwards() -> None:
     ) == {"results": "2026-07-11", "orders": "2026-07-09"}
 
 
-@pytest.mark.real
-def test_public_simulation_archive_query_smoke(
+@pytest.fixture
+def offline_simulation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
+):
     repository = tmp_path / "repository"
     repository.mkdir()
     monkeypatch.chdir(repository)
@@ -293,7 +293,7 @@ def test_public_simulation_archive_query_smoke(
         / "simulations"
         / "simulation-001"
     )
-    research_status = "running"
+    tables = {}
 
     def research(
         _page: object,
@@ -308,7 +308,7 @@ def test_public_simulation_archive_query_smoke(
         ]
         rows = {
             "params": {"start_date": "2026-01-01"},
-            "status": research_status,
+            "status": "running",
             "results": results,
             "balances": [{"time": "2026-01-01", "cash": 1.0}],
             "positions": [
@@ -348,6 +348,13 @@ def test_public_simulation_archive_query_smoke(
                 },
             },
         }
+        rows.update({k: v() if callable(v) else v for k, v in tables.items()})
+        calls.append(dict(after_times or {}))
+        rows["metadata"]["incremental_after"] = calls[-1]
+        for name, start in calls[-1].items():
+            if rows[name]:
+                rows[name] = [row for row in rows[name] if row["time"] >= start]
+                rows["metadata"]["transfer_modes"][name] = "after_time_overlap"
         return {
             "bundle": rows,
             "raw": json.dumps(rows, separators=(",", ":")).encode(),
@@ -370,14 +377,11 @@ def test_public_simulation_archive_query_smoke(
             "code": browser["code"],
         },
     )
-    browser_states: list[dict[str, object] | None] = []
-
     def browser_evidence(
         _page: object,
         _candidate: dict[str, object],
         incremental: dict[str, object] | None = None,
     ) -> dict[str, object]:
-        browser_states.append(incremental)
         return dict(browser)
 
     monkeypatch.setattr(pipeline, "fetch_simulation_browser_evidence", browser_evidence)
@@ -391,9 +395,34 @@ def test_public_simulation_archive_query_smoke(
     monkeypatch.setattr(jq_sync, "open_authenticated_context", offline_context)
     command = ["sync-active-simulations", "--repository", str(repository),
                "--profile", str(tmp_path / "unused-sync-profile")]
+
+    def sync(expected_exit=0):
+        code = jq_sync.main(command)
+        result = json.loads(capsys.readouterr().out)["results"][0]
+        assert code == expected_exit, result
+        return result
+
+    def query(name):
+        assert jq_sync.main(["query", "--object", str(object_dir / "manifest.json"),
+                             "--dataset", name, "--limit", "10000"]) == 0
+        return json.loads(capsys.readouterr().out)
+
+    def verify():
+        assert jq_sync.main(["verify", "--object", str(object_dir)]) == 0
+        capsys.readouterr()
+
+    return SimpleNamespace(tables=tables, calls=calls, sync=sync, path=object_dir,
+                           query=query, verify=verify)
+
+
+@pytest.mark.real
+def test_public_simulation_archive_query_smoke(offline_simulation, capsys):
+    import jq_sync
+
+    object_dir = offline_simulation.path
+    repository = Path.cwd()
     for expected in ("committed", "unchanged"):
-        assert jq_sync.main(command) == 0
-        assert json.loads(capsys.readouterr().out)["results"][0]["status"] == expected
+        assert offline_simulation.sync()["status"] == expected
     assert jq_sync.main(["verify", "--object", str(object_dir)]) == 0
     capsys.readouterr()
     manifest = str(object_dir / "manifest.json")
@@ -405,3 +434,99 @@ def test_public_simulation_archive_query_smoke(
                          "--fields", "time,returns", "--destination", str(destination)]) == 0
     assert destination.read_text(encoding="utf-8").splitlines()[0] == "time,returns"
     assert len(destination.read_text(encoding="utf-8").splitlines()) == 3
+
+
+@pytest.mark.real
+@pytest.mark.parametrize("changed", ["balances", "positions"])
+def test_temporary_observation_disappears(offline_simulation, changed):
+    sim = offline_simulation
+    prior, early, close = "2026-12-23 16:10:00", "2026-12-24 08:10:00", "2026-12-24 16:10:00"
+    sim.tables["results"] = [{"time": t, "returns": 0.1} for t in ("2026-01-01", prior, early)]
+    fields = {"cash": 1.0} if changed == "balances" else {"security": "A", "side": "long", "pindex": 0}
+    sim.tables[changed] = [dict(fields, time=t) for t in (prior, early)]
+    sim.sync()
+    sim.tables["results"][-1]["time"] = close
+    sim.tables[changed][-1]["time"] = close
+    sim.sync()
+    assert sim.calls[-1][changed] == prior
+    assert sorted(row["time"] for row in sim.query(changed)) == [prior, early, close]
+
+
+@pytest.mark.real
+def test_single_observation_full_refresh_requires_coverage(offline_simulation):
+    sim = offline_simulation
+    sim.sync()
+    manifest = sim.path / "manifest.json"
+    before = manifest.read_bytes()
+    sim.tables["positions"] = [dict(sim.query("positions")[0], security="B")]
+    sim.sync(expected_exit=1)
+    assert "positions" not in sim.calls[-1]
+    assert manifest.read_bytes() == before
+    sim.verify()
+    sim.tables["positions"].extend(sim.query("positions"))
+    sim.sync()
+    assert sorted(row["security"] for row in sim.query("positions")) == ["A", "B"]
+
+
+@pytest.mark.real
+def test_distinct_starts_missing_overlap_and_recovery(offline_simulation):
+    sim = offline_simulation
+    friday = "2026-12-18 16:00:00"
+    monday = "2026-12-21 16:00:00"
+    early = "2026-12-22 08:00:00"
+    close = "2026-12-22 16:00:00"
+    sim.tables["orders"] = []
+    sim.tables["results"] = [{"time": t, "returns": 0.2} for t in (friday, monday, early)]
+    sim.tables["balances"] = [{"time": t, "cash": 1.0} for t in (monday, early)]
+
+    def holdings(t):
+        return [{"time": t, "security": code, "pindex": 0, "side": "long"} for code in ("A", "B")]
+
+    sim.tables["positions"] = holdings(friday) + holdings(early)
+    sim.sync()
+    manifest = sim.path / "manifest.json"
+    before = manifest.read_bytes()
+    sim.tables["results"][-1]["time"] = close
+    sim.tables["balances"][-1]["time"] = close
+    sim.tables["positions"] = holdings(close)
+    assert "positions" in sim.sync(expected_exit=1)["message"]
+    assert sim.calls[-1] == {"results": monday, "balances": monday, "positions": friday}
+    assert manifest.read_bytes() == before
+    sim.verify()
+    sim.tables["positions"] = holdings(friday) + holdings(close)
+    sim.sync()
+    expected = holdings(friday) + holdings(early) + holdings(close)
+    for _ in range(2):
+        sim.sync()
+        sim.verify()
+        assert sorted(sim.query("positions"), key=lambda r: (r["time"], r["security"])) == expected
+        assert sorted(row["time"] for row in sim.query("balances")) == [monday, early, close]
+        assert set(json.loads(manifest.read_bytes())["streams"]["data"]["cursors"].values()) == {close}
+
+    # Merging an incomplete response could otherwise look identical to the archive.
+    before = manifest.read_bytes()
+    sim.tables["balances"] = [sim.tables["balances"][-1]]
+    assert "balances" in sim.sync(expected_exit=1)["message"]
+    assert manifest.read_bytes() == before
+    sim.verify()
+
+
+@pytest.mark.real
+def test_drift_and_corrupt_source_cannot_advance(offline_simulation):
+    sim = offline_simulation
+    sim.sync()
+    manifest = sim.path / "manifest.json"
+    before = manifest.read_bytes()
+    observations = iter([{"sharpe": 1.0}, {"sharpe": 2.0}])
+    sim.tables["risk"] = lambda: next(observations)
+    assert "changed during synchronization" in sim.sync(expected_exit=1)["message"]
+    assert manifest.read_bytes() == before
+    del sim.tables["risk"]
+    source = sim.path / json.loads(before)["research_response"]["path"]
+    original = source.read_bytes()
+    source.write_bytes(b"broken")
+    sim.sync(expected_exit=1)
+    assert manifest.read_bytes() == before
+    source.write_bytes(original)
+    sim.sync()
+    sim.verify()
