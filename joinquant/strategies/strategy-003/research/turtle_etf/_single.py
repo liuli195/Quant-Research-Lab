@@ -111,7 +111,7 @@ def prepare(snapshot, config):
     values = indicators[["close", "n", "entry", "low_line", "paused"]].to_numpy(float)
     start = len(full) - len(frame)
     pending = np.zeros(3)
-    if start:
+    if start and config["phase"] != "independent":
         pending[:] = plan(values[start-1], config["initial_cash"], 0., 0., 0., 0., step)
     return single_asset.prepare(frame, config, send, filled, finish,
                                 (values[start:], np.empty((0, 3))), (multiple, step),

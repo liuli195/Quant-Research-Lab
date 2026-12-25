@@ -91,9 +91,13 @@ def _ledger(scenario):
         raise ValueError("multiple holdings in single asset study")
     holdings = positions.amount.reindex(series.index, fill_value=0)
     cash = scenario.balances.set_index("date").cash
-    shares = fees = slippage = turnover = 0.
-    previous = expected_cash = opening
-    active = None
+    shares = scenario.params.get("carried_shares", 0.)
+    fees = slippage = turnover = 0.
+    previous = opening
+    expected_cash = scenario.params.get("carried_cash", opening)
+    cross = None
+    active = (dict(start=series.index[0].date().isoformat(), opening=opening, peak=0.,
+                   buys=0, sells=0, carried=True) if shares else None)
     completed = []
     stop_events = []
     reasons = Counter()
@@ -141,15 +145,22 @@ def _ledger(scenario):
                 if "action" in fields and info["action"] not in (-1, -2):
                     raise ValueError("inconsistent exit action")
                 active["exit"] = {-1: "stop", -2: "channel"}.get(info.get("action"), "target")
-                completed.append(active)
+                if active.get("carried"):
+                    cross = active
+                else:
+                    completed.append(active)
                 active = None
         elif not math.isclose(previous, value, abs_tol=.01):
             raise ValueError("unexpected flat account movement")
         previous = value
     net = sum(r["net"] for r in completed) + (active["net"] if active else 0)
+    if active and active.get("carried"):
+        cross, active = active, None
+    elif cross:
+        net += cross["net"]
     if abs(opening + net - equity.iloc[-1]) > .01:
         raise ValueError("rounds do not reconcile")
-    return dict(stop_events=stop_events, rounds=completed, unclosed=active, fees=fees, slippage=slippage,
+    return dict(cross_boundary=cross, stop_events=stop_events, rounds=completed, unclosed=active, fees=fees, slippage=slippage,
                 traded_value=turnover, turnover=turnover/float(equity.mean()),
                 held_days=int((holdings > 0).sum()), exposure=float((1 - cash/equity).mean()),
                 unfilled=dict(reasons), net=net)
@@ -201,12 +212,14 @@ def study(scenario, metrics):
 
 
 def compare_reference(scenario, reference, metrics):
-    for key in ("phase", "calendar", "initial_cash", "start_date", "end_date", "commission",
+    for key in ("phase", "calendar", "start_date", "end_date", "commission",
                 "minimum_fee", "one_way_slippage", "execution", "universe", "next_session"):
         if scenario.params.get(key) != reference.params.get(key):
             raise ValueError("reference differs at " + key)
     if reference.params["gold_group"] != "G00" or not scenario.returns.index.equals(reference.returns.index):
         raise ValueError("matching buy and hold dates required")
+    if scenario.params["phase"] != "carry" and scenario.params["initial_cash"] != reference.params["initial_cash"]:
+        raise ValueError("reference initial capital differs")
     current, held = scenario.returns, reference.returns
     invested = 1 - scenario.balances.set_index("date").cash / scenario.balances.set_index("date").total_value
     result = dict(reference=metrics(held), difference=compound(current)-compound(held))

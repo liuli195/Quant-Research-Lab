@@ -1,5 +1,7 @@
 """One instrument, whole lots and explicit trading dates in the shared runtime."""
 import json
+import hashlib
+import re
 from dataclasses import replace
 
 import numpy as np
@@ -40,6 +42,22 @@ def market(snapshot, config, symbol, group, cutoff, allowed_costs):
             or not np.isfinite(frame[["open", "high", "low", "close", "money"]].to_numpy(float)).all()
             or (frame[["open", "high", "low", "close"]] <= 0).any().any()):
         raise StrategyEvidenceError("market_mismatch", "single asset evidence mismatch")
+    if phase != "experiment":
+        boundary = config.get("validation_start", "")
+        if (not re.fullmatch(r"[0-9]{4}-01-01", boundary)
+                or not re.fullmatch("[a-f0-9]{64}", config.get("prior_sha256", ""))
+                or not dates[0] < boundary <= end
+                or end[:4] != boundary[:4]
+                or (phase == "carry" and start >= boundary)
+                or (phase == "independent" and start != boundary)):
+            raise StrategyEvidenceError("invalid_validation_boundary", phase)
+    digest = hashlib.sha256()
+    before, through = [], []
+    for row in sorted(snapshot.rows, key=lambda item: item["date"]):
+        before.append(digest.hexdigest())
+        digest.update(json.dumps(dict(row), sort_keys=True, allow_nan=False).encode("utf8"))
+        through.append(digest.hexdigest())
+    frame["history_before"], frame["history_through"] = before, through
     return frame, frame.loc[start:end]
 
 
@@ -100,7 +118,9 @@ def events(prepared, execution, name):
                 "incompatible_position")
     for i, day in enumerate(frame.index):
         details = {key: float(values[i]) for key, values in trace.items()}
-        details.update(context[i], open_price=float(frame.open.iloc[i]))
+        details.update(context[i], open_price=float(frame.open.iloc[i]),
+                       history_before=frame.history_before.iloc[i],
+                       history_through=frame.history_through.iloc[i])
         rows.append(dict(event_id=str(i), time=day.isoformat()[:10] + "T15:30:00",
                          security=frame.security.iloc[i], event_type="single_asset_day",
                          reason_code=statuses[int(trace["decision"][i])],

@@ -94,6 +94,29 @@ def gold(repo_root, isolated_research_repo, request):
                     minimum_fee=5, execution=dict(additional_delay_days=0))
 
     def run(group, ok=True, **changes):
+        from dataclasses import replace
+        last = days.index(changes.pop("cut")) if "cut" in changes else len(days)-1
+        if last < len(days)-1:
+            short = create_snapshot(batch_ids=(batch.batch_id,), root=market,
+                                    selection=replace(selection, end_date=days[last]))
+            project.update(snapshot_id=short.snapshot_id,
+                           snapshot_requirements=json.loads(short.path.read_text())["selection"])
+            changes.update(calendar=days[:last+1], end_date=days[last], next_session=days[last+1])
+        else:
+            project.update(snapshot_id=snap.snapshot_id, snapshot_requirements=json.loads(
+                snap.path.read_text())["selection"])
+        if changes.pop("drift", False):
+            source_text = prices.read_text()
+            prices.write_text(source_text.replace(",10000,", ",12345,", 1))
+            # Independent second data centre. The first one rejects conflicting imports.
+            market.rename(root / "original-market")
+            changed = import_batch(csv_path=prices, root=market, manifest=dict(
+                **details, schema_version=1, fields=list(MARKET_DATA_FIELDS),
+                export_code_sha256="b"*64, corporate_actions=dict(
+                    source=dict(name="joinquant", dataset="finance.FUND_DIVIDEND"),
+                    knowledge_cutoff_date=days[-1], status="verified_empty")))
+            new = create_snapshot(batch_ids=(changed.batch_id,), root=market, selection=selection)
+            project.update(snapshot_id=new.snapshot_id)
         case = dict(scenario, gold_group=group, **changes)
         if group in ("G04", "G05"):
             project.update(project_id="strategy-003", strategy=dict(
@@ -365,7 +388,7 @@ def test_seven_exclusions(gold):
     assert cuts["round_3"]["days"] == len(pd.bdate_range("2023-01-01", "2025-12-31")) - 18
 
 
-def analyze(root, packages, plan=None):
+def analyze(root, packages, plan=None, prior=None):
     from scripts.research.market_data.benchmark_sets import BENCHMARK_IDS, write_benchmark_set
     from tests.quant_analysis.test_unified_analysis import _benchmark_sources, _standard_plan_document
 
@@ -381,7 +404,7 @@ def analyze(root, packages, plan=None):
         plan = _standard_plan_document()
         plan["analyses"]["rolling"]["window_years"] = 3
         plan["analyses"]["position_shocks"][0]["asset_group_shocks"] = {"gold": -.1}
-        plan["analyses"]["fixed_periods"] = [dict(id="sample", start=case["start_date"],
+        plan["analyses"]["fixed_periods"] = [dict(id="sample", start=case.get("validation_start", case["start_date"]),
                                                 end=case["end_date"])]
     plan.update(strategy_id=case["project_id"], baseline_config="baseline.json")
     (root / "baseline.json").write_text(json.dumps(case))
@@ -389,10 +412,13 @@ def analyze(root, packages, plan=None):
     (root / "benchmark-location").write_text(str(data.root / "manifest.json"))
     output = cli(root, ANALYZE, "run", "--repository", root, "--analysis-plan", "plan.json",
                  "--benchmark-manifest", data.root / "manifest.json",
+                 *(("--prior-package", prior) if prior else ()),
                  *(arg for path in packages for arg in ("--package", path)))
     folder = root / ".local/standard-strategy-analysis" / output["analysis_id"]
     delivery = cli(root, ANALYZE, "report", "--repository", root, "--workspace", folder)
     report = (root / delivery["report"]).read_text(encoding="utf8")
+    if prior:
+        assert signature(prior) in report and "仅统计" in report
     assert "完整持仓与集中度" in report and "仍盈利" in report and "年化与回撤比" in report
     return json.loads((folder / "deterministic-analysis.json").read_text(encoding="utf8"))
 
@@ -558,3 +584,57 @@ def test_tail_too_short(gold, repo_root):
     result = analyze(root, [base], plan)
     assert all(row["status"] == "evidence_insufficient"
                for row in result["robustness"]["cvar"] + result["robustness"]["bootstrap"])
+
+
+def signature(package):
+    return json.loads((package / "manifest.json").read_text(encoding="utf8"))["package_sha256"]
+
+
+@pytest.mark.parametrize("gold", [WIDE], indirect=True)
+def test_carry(gold):
+    root, run = gold
+    prior = run("G04", cut="2018-12-31")
+    package = run("G04", phase="carry", validation_start="2019-01-01", prior_sha256=signature(prior))
+    assert package == run("G04", phase="carry", validation_start="2019-01-01",
+                          prior_sha256=signature(prior))
+    study = rounds(root, package, "--prior-package", prior)
+    assert study["performance"]["observations"] == 9
+    assert study["complete"] == 0 and study["cross_boundary"]["buys"] == 3
+    assert study["cross_boundary"]["exit"] == "stop"
+    assert study["cross_boundary"]["net"] == pytest.approx(study["net"])
+
+
+@pytest.mark.parametrize("group", ["G00", "G01", "G02", "G03", "G04", "G05"])
+@pytest.mark.parametrize("gold", [WIDE], indirect=True)
+def test_two_validation_modes(gold, group):
+    root, run = gold
+    prior = run(group, cut="2018-12-31")
+    common = dict(validation_start="2019-01-01", prior_sha256=signature(prior))
+    for phase in ("carry", "independent"):
+        start = "2018-12-31" if phase == "carry" else "2019-01-01"
+        package = run(group, phase=phase, start_date=start, **common)
+        result = analyze(root, [package], prior=prior)
+        assert result["validation"]["phase"] == phase
+        assert result["baseline"]["metrics"]["observations"] == 9
+        assert result["single_asset"]["performance"]["observations"] == 9
+        balance = pd.read_parquet(package / "data/balances.parquet")
+        initial = balance.total_value.iloc[0] if phase == "carry" else 1000000
+        assert result["single_asset"]["net"] == pytest.approx(balance.total_value.iloc[-1]-initial)
+        if phase == "independent" and group != "G00":
+            assert balance.cash.iloc[0] == 1000000
+            assert result["single_asset"]["cross_boundary"] is None
+        assert result["pre_vibe_recommendation"]["decision"] == "validation_only"
+        cli(root, LOCAL, "verify", "--source", package)
+        cli(root, LOCAL, "read", "--source", package, "--table", "positions")
+
+
+def test_history_drift(gold):
+    root, run = gold
+    prior = run("G00", cut="2018-12-31")
+    case = dict(phase="carry", validation_start="2019-01-01", prior_sha256=signature(prior))
+    assert "invalid_validation_boundary" in run("G00", phase="independent", ok=False)
+    changed = run("G00", drift=True, **case)
+    args = ("metric", "--metric", "rounds", "--package", changed)
+    assert "historical prices changed" in cli(root, ANALYZE, *args, "--prior-package", prior, ok=False)
+    assert "requires prior" in cli(root, ANALYZE, *args, ok=False)
+    assert "prior identity" in cli(root, ANALYZE, *args, "--prior-package", changed, ok=False)

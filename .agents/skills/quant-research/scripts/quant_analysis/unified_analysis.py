@@ -323,7 +323,12 @@ def _package_attribution_events(package: PackageSource) -> pd.DataFrame:
     return events
 
 
-def load_package_scenario(package: PackageSource) -> ScenarioInput:
+def load_package_scenario(package: PackageSource, prior_path=None) -> ScenarioInput:
+    from .holdout import validation
+    return validation(package, _full_scenario(package), prior_path, _full_scenario)
+
+
+def _full_scenario(package: PackageSource) -> ScenarioInput:
     returns, balances, positions, orders = _load_common_facts(package)
     attribution_status = str(package.capabilities["attribution"]["status"])
     return ScenarioInput(
@@ -1296,6 +1301,7 @@ def run_standard_analysis(
     package_paths: Sequence[Path],
     analysis_plan_path: Path,
     benchmark_manifest_path: Path,
+    prior_path: Path | None = None,
 ) -> dict[str, object]:
     root = Path(repo_root).resolve()
     try:
@@ -1344,15 +1350,11 @@ def run_standard_analysis(
                 f"result package parameters differ from analysis plan: {package.scenario_id}"
             )
     if "all_challenges" in expanded:
-        def provenance(package):
-            config = package.root / "config"
-            code = _load_json(config / "code-identity.json", label="source identity")
-            project = _load_json(config / "project-run.json", label="project")
-            return project["snapshot_id"], project["strategy"], code["files"], code["inputs"]["declared_inputs"]
+        from .holdout import provenance
         if any(provenance(package) != provenance(packages[0]) for package in packages[1:]):
             raise UnifiedAnalysisError("single asset snapshot or code mismatch")
     scenarios = {
-        package.scenario_id: load_package_scenario(package) for package in packages
+        package.scenario_id: load_package_scenario(package, prior_path) for package in packages
     }
     analysis_root = root / ".local" / "standard-strategy-analysis" / analysis_id
     package_document = _standard_package_document(packages)
@@ -1497,7 +1499,7 @@ def run_standard_analysis(
             reasons=tuple(cross_scenario["reasons"]),
         )
     evidence.append(cross_evidence)
-    if expanded.get("all_challenges") is False:
+    if expanded.get("all_challenges") is False and baseline.params.get("phase") == "experiment":
         _, missing = _unavailable_result("challenge-coverage", "cost_execution",
                                          "incomplete_challenge_plan")
         evidence.append(missing)
@@ -1542,6 +1544,10 @@ def run_standard_analysis(
     ]
     try:
         final_packages = open_package_sources(package_paths)
+        if prior_path is not None:
+            from .package_source import open_package_source
+            if open_package_source(prior_path).content_sha256 != baseline.params["prior_sha256"]:
+                raise UnifiedAnalysisError("prior package changed")
         final_expanded = expand_analysis_plan(root, analysis_plan_path)
         final_benchmark, _ = _validated_benchmark(benchmark_manifest_path)
         final_identity = _analysis_input_identity(
@@ -1631,7 +1637,13 @@ def run_standard_analysis(
         "next_action": "generate_standard_strategy_analysis_report",
     }
     if "gold_group" in baseline.params:
-        if baseline.params["gold_group"] == "G00":
+        if baseline.params["phase"] in ("carry", "independent"):
+            summary["pre_vibe_recommendation"]["decision"] = "validation_only"
+            summary["validation"] = dict(phase=baseline.params["phase"],
+                                         prior_sha256=baseline.params["prior_sha256"],
+                                         start=baseline.params["start_date"],
+                                         end=baseline.params["end_date"])
+        elif baseline.params["gold_group"] == "G00":
             summary["pre_vibe_recommendation"]["decision"] = "reference_only"
         summary["robustness"]["asset_deletion_status"] = "not_applicable"
         from .rounds import study

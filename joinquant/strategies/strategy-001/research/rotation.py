@@ -605,7 +605,8 @@ def prepare_gold(snapshot, config):
             raise ValueError("invalid next session")
         weeks = days.append(pd.DatetimeIndex([next_day])).to_period("W-FRI")
         tradable = full.loc[~full.paused.astype(bool)]
-        for i in range(max(0, offset - 1), len(full)):
+        first = offset if config["phase"] == "independent" else max(0, offset - 1)
+        for i in range(first, len(full)):
             if weeks[i] == weeks[i + 1] or full.paused.iloc[i]:
                 continue
             evidence = {}

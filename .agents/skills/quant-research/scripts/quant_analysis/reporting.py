@@ -327,6 +327,11 @@ def render_standard_analysis_report(
     if "single_asset" in analysis:
         single = analysis["single_asset"]
         lines.extend(["## 完整持仓与集中度", ""])
+        if "validation" in analysis:
+            validation = analysis["validation"]
+            mode = "延续持仓" if validation["phase"] == "carry" else "独立起步"
+            lines.append(f"{mode}验证，仅统计 {validation['start']} 至 {validation['end']}。")
+            lines.append(f"实验期结果摘要 `{validation['prior_sha256']}`。")
 
         def percent(value):
             return "无法计算" if value is None else f"{value:.2%}"
@@ -351,6 +356,8 @@ def render_standard_analysis_report(
             for item in single["rounds"]:
                 lines.append(f"- {describe(item)}，持有 {item['days']} 天，"
                              f"最大浮盈 {item['peak']:.2f} 元，回吐 {item['giveback']:.2f} 元。")
+            if single.get("cross_boundary"):
+                lines.append("跨期持仓只计本期变化，单列不计胜率。" + describe(single["cross_boundary"]))
             if single["unclosed"]:
                 lines.append("未平仓只计入账户收益。" + describe(single["unclosed"]))
         else:

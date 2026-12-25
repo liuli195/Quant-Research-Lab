@@ -38,6 +38,8 @@ def register(commands):
         required=True,
     )
     p.add_argument("--reference", type=Path)
+    p.add_argument("--prior-package", type=Path)
+    p.add_argument("--reference-prior", type=Path)
     p.add_argument("--security")
     p.add_argument("--benchmark-manifest", type=Path)
     p.add_argument("--benchmark", choices=core.BENCHMARK_IDS)
@@ -189,11 +191,13 @@ def metric(args):
         require_coverage(scope, tables[args.metric], args.start, args.end)
     if getattr(args, "reference", None) and args.metric != "rounds":
         raise ValueError("reference requires rounds")
+    if args.metric != "rounds" and package.params.get("gold_group") and package.params["phase"] != "experiment":
+        raise ValueError("validation requires rounds metric with prior package")
     if args.metric == "rounds":
         if args.by_year or args.start or args.end or args.security:
             raise ValueError("rounds require the complete account history")
         from .rounds import compare_reference, study
-        scenario = core.load_package_scenario(package)
+        scenario = core.load_package_scenario(package, args.prior_package)
         result = study(scenario, core.calculate_return_metrics)
         if args.reference:
             reference = open_package_source(args.reference)
@@ -202,7 +206,7 @@ def metric(args):
             if snapshot(package) != snapshot(reference):
                 raise ValueError("reference snapshot mismatch")
             result["reference"] = compare_reference(
-                scenario, core.load_package_scenario(reference), core.calculate_return_metrics)
+                scenario, core.load_package_scenario(reference, args.reference_prior), core.calculate_return_metrics)
             result["reference"]["input"] = reference.content_sha256
         return dict(study=result)
     if args.metric == "contribution":
@@ -297,6 +301,9 @@ def calculate(args):
         sources = [args.package] + ([args.other] if args.command == "compare" else [])
         if getattr(args, "reference", None):
             sources.append(args.reference)
+        for name in ("prior_package", "reference_prior"):
+            if getattr(args, name, None):
+                sources.append(getattr(args, name))
         if any(args.out.resolve().is_relative_to(p.resolve()) for p in sources):
             raise ValueError("output cannot modify input package")
         save(args.out, result)
