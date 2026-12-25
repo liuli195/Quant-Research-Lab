@@ -94,13 +94,13 @@ def respond(args):
 
 
 def identity(root):
-    from .delivery import read, validate, origin_id, VERSION
+    from .delivery import read, validate, origin_id, VERSIONS
     from .parameters import condition
 
     doc = validate(root)
     obj = dict(doc["object"])
     params = read(root / "config/scenario.json")
-    if doc["schema_version"] == VERSION:
+    if doc["schema_version"] in VERSIONS:
         source = read(root / "source/manifest.json")
         obj["delivery_id"] = doc.get("delivery_id", obj["run_id"])
         if doc.get("execution"):
@@ -108,6 +108,8 @@ def identity(root):
             obj["study"]=doc["execution"]["study"]
         else:
             obj["run_id"] = origin_id(obj["strategy_id"], source, doc["snapshot_id"])
+        if "coverage" in doc:
+            obj["coverage"] = doc["coverage"]
         obj["native_id"] = source["object"]["local_id"]
         obj["snapshot"] = doc["snapshot_id"]
         obj["source_hash"] = doc["source_sha256"]
@@ -341,7 +343,7 @@ def history(args):
 
 def data(args):
     import pandas as pd
-    from .delivery import VERSION, read, deliver, sha, digest
+    from .delivery import VERSIONS, read, deliver, sha, digest
 
     root = args.source.resolve()
     if args.action == "deliver":
@@ -377,7 +379,7 @@ def data(args):
         return dict(package=identity(args.out), reused=False)
     doc = read(root / "manifest.json")
     if (
-        doc.get("schema_version") == VERSION
+        doc.get("schema_version") in VERSIONS
         or doc["object"]["kind"] == "local_research"
     ):
         ref = identity(root)

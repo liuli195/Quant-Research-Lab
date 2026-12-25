@@ -135,6 +135,35 @@ def _attribution_capability(
     }
 
 
+def analysis_scope(manifest):
+    scope = manifest.get("coverage")
+    if manifest["object"]["kind"] == "joinquant_simulation" and not scope:
+        raise PackageSourceError("legacy simulation: deliver again to verify closing coverage")
+    return scope
+
+
+def require_coverage(scope, tables=(), start=None, end=None, *, first_return=None):
+    """Reject only missing facts used by this request, without trimming its dates."""
+    if not scope:
+        return
+    lower, upper = scope["start"], scope["end"]
+    first = pd.Timestamp(start).date().isoformat() if start else lower
+    last = pd.Timestamp(end).date().isoformat() if end else upper
+    if (start and first != start) or (end and last != end):
+        raise PackageSourceError("expected YYYY-MM-DD for closing period")
+    if first < lower or last > upper or first > last:
+        raise PackageSourceError(f"outside closing period {lower}..{upper}")
+    if start and first_return is not None and pd.Timestamp(first) < first_return:
+        raise PackageSourceError("unverified opening return: " + lower)
+    problems = []
+    for name in tables:
+        missing = [d for d in scope["missing"].get(name, ()) if first <= d <= last]
+        if missing:
+            problems.append(name + " " + ", ".join(missing))
+    if problems:
+        raise PackageSourceError("missing close: " + " / ".join(problems))
+
+
 def _capabilities(
     root: Path, manifest: Mapping[str, object]
 ) -> Mapping[str, Mapping[str, object]]:
@@ -150,6 +179,11 @@ def _capabilities(
                 keys = ["algorithm_return", "annual_algo_return", "max_drawdown", "algorithm_volatility"]
                 if len(frame) == 1:
                     risk = {"status": "available", **json.loads(frame.filter(items=keys).to_json(orient="records"))[0]}
+    scope = analysis_scope(manifest)
+    if scope:
+        extra["coverage"] = scope
+        if risk["status"] == "available":
+            risk = {"status": "period_unverified"}
     return {
         **extra,
         "common_facts": {"status": "available"},
