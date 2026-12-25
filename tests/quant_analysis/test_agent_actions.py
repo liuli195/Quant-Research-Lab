@@ -223,7 +223,8 @@ def test_isolated_delivery(tmp_path,monkeypatch,capsys):
 
 
 @pytest.mark.real
-def test_market_update_and_missing_session(tmp_path,capsys):
+def test_market_update_and_missing_session(tmp_path,capsys,monkeypatch):
+    monkeypatch.setenv("QUANT_PROJECT_ROOT", str(tmp_path))
     import csv
     from scripts.research.market_data.cli import main as market
     from scripts.research.market_data.contracts import SnapshotSelection, MARKET_DATA_FIELDS
@@ -251,23 +252,34 @@ def test_market_update_and_missing_session(tmp_path,capsys):
     sel["end_date"]=end
     new=create_snapshot(root=root,batch_ids=[first,second],selection=SnapshotSelection(**sel))
     scene=tmp_path/"scene.json"
-    save(scene,dict(start_date=start,end_date=end,universe=[dict(security="000001.XSHG")]))
+    save(scene,dict(scenario_id="demo", start_date=start,end_date=end,universe=[dict(security="000001.XSHG")]))
     cfg=tmp_path/"run.json"
-    save(cfg,dict(snapshot_id=new.snapshot_id,snapshot_requirements=sel,scenario_config=str(scene)))
+    save(cfg,dict(schema_version=2, project_id="demo", declared_inputs=[],
+                  strategy=dict(root="data", module="sample", symbol="MODULE"),
+                  snapshot_id=new.snapshot_id, snapshot_requirements=sel, scenario_config=scene.name))
     call=["coverage","--root",str(root),"--config",str(cfg)]
     assert market(call)==0
     assert json.loads(capsys.readouterr().out)["days"]==2
     assert market(["catalog", "--root", str(root), "--security", "000001.XSHG"]) == 0
     assert len(json.loads(capsys.readouterr().out)["snapshots"]) == 2
+    assert market(["catalog", "--root", str(root), "--security", "unknown"]) == 0
+    assert not json.loads(capsys.readouterr().out)["snapshots"]
+    original = read(cfg)
+    saved = dict(original, snapshot_id=old.snapshot_id, snapshot_requirements=dict(sel, end_date=start))
+    cfg.write_text(json.dumps(saved), "utf8")
     out = tmp_path / "bound.json"
     bind = ["bind", *call[1:], "--out", str(out), "--snapshot"]
+    cfg.write_text(json.dumps(dict(saved, strategy={})), "utf8")
+    assert market(bind + [new.snapshot_id]) == 2
+    cfg.write_text(json.dumps(saved), "utf8")
     assert market(bind + [old.snapshot_id]) == 2
     assert not out.exists()
     assert market(bind + [new.snapshot_id]) == 0
-    assert read(out) == read(cfg)
+    assert read(out) == original and read(cfg) == saved
     assert market(bind + [new.snapshot_id]) == 2
-    assert read(out) == read(cfg)
+    assert read(out) == original and read(cfg) == saved
     capsys.readouterr()
+    cfg.write_text(json.dumps(original), "utf8")
     scene.write_text(json.dumps(dict(read(scene),universe=[dict(security="missing")])),"utf8")
     assert market(call)==2
     assert len(json.loads(capsys.readouterr().out)["missing"])==2

@@ -37,7 +37,14 @@ def coverage(root, config, calendar, *, snapshot=None, out=None):
     from .query import open_snapshot
     from datetime import date
     import math
-    cfg=json.loads(config.read_text("utf8"))
+    from scripts.project_paths import project_root
+    if out is not None:
+        from ..local_quant_research.runner import load_run_config
+        if not out.resolve().is_relative_to(project_root()):
+            raise ValueError("output must be in the project")
+        cfg = dict(load_run_config(config, repo_root=project_root()).document)
+    else:
+        cfg = json.loads(config.read_text("utf8"))
     sid = snapshot if snapshot is not None else cfg["snapshot_id"]
     snap=open_snapshot(sid,root=root)
     selection=json.loads((root/"snapshots"/(sid+".json")).read_text("utf8"))["selection"]
@@ -45,11 +52,10 @@ def coverage(root, config, calendar, *, snapshot=None, out=None):
         cfg.update(snapshot_id=sid, snapshot_requirements=selection)
     if selection!=cfg["snapshot_requirements"]:
         raise ValueError("snapshot selection mismatch")
-    from scripts.project_paths import project_root
     scene=json.loads((project_root() / cfg["scenario_config"]).read_text("utf8"))
     start,end=scene["start_date"],scene["end_date"]
     if not selection["start_date"]<=start<=end<=selection["end_date"]:
-        raise ValueError(f"dates {start}..{end} outside snapshot ending {selection['end_date']}")
+        raise ValueError(f"{[x['security'] for x in scene['universe']]} dates {start}..{end} outside snapshot ending {selection['end_date']}")
     symbols=[x["security"] for x in scene["universe"]]
     if not symbols or len(symbols)!=len(set(symbols)):
         raise ValueError("invalid universe")
@@ -66,12 +72,40 @@ def coverage(root, config, calendar, *, snapshot=None, out=None):
             missing=[k for k in ("open","close") if not row or not isinstance(row.get(k),(float,int)) or not math.isfinite(row[k]) or row[k]<=0]
             if missing:
                 gaps.append(dict(date=day,security=symbol,fields=missing))
+    comparisons = benchmark_gaps(root, days)
     if out is not None and not gaps:
         from .economic_returns import snapshot_return_panel
         from ..delivery import save
+        quote = scene.get("quote_unit")
+        if quote:
+            matches = [item for item in snap.corporate_actions
+                       if item["source_event_id"] == quote["event"]
+                       and item["security"] == quote["security"] and item["status"] == "active"
+                       and item["announcement_date"] == quote["boundary"]
+                       and item["split_ratio"] == quote["ratio"]]
+            if len(matches) != 1:
+                raise ValueError(f"split mismatch {quote['security']} {quote['boundary']}")
         snapshot_return_panel(snap, symbols)
         save(out, cfg)
-    return dict(snapshot=sid,source=selection["source"],prices=selection["price_semantics"],calendar="explicit" if calendar else "observed",days=len(days),missing=gaps)
+    return dict(benchmark_sets=comparisons,snapshot=sid,source=selection["source"],prices=selection["price_semantics"],calendar="explicit" if calendar else "observed",days=len(days),missing=gaps)
+
+
+def benchmark_gaps(root, days):
+    import pyarrow.parquet as pq
+    from .benchmark_sets import open_benchmark_set, BenchmarkSetError
+
+    results = {}
+    for path in sorted((root / "benchmark-sets").glob("*/manifest.json")):
+        try:
+            entry = open_benchmark_set(path.parent)
+            rows = pq.read_table(entry.root / "benchmark-returns.parquet").to_pylist()
+            results[entry.benchmark_set_id] = {
+                key: sorted(days - {row["time"] for row in rows if row["benchmark_id"] == key})
+                for key in entry.manifest["benchmarks"]
+            }
+        except (BenchmarkSetError, OSError, ValueError, TypeError, KeyError) as exc:
+            results[path.parent.name] = {"unavailable": str(exc)}
+    return results
 
 
 def catalog(root, securities):
