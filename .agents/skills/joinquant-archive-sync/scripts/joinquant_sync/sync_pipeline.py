@@ -10,6 +10,7 @@ import re
 import shutil
 import time
 import uuid
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -33,6 +34,7 @@ from .archive import (
     verify_existing_manifest,
     verify_existing_manifest_files,
     verify_partial_manifest,
+    verify_research_overlap,
     write_code_context,
     write_raw_gzip,
 )
@@ -685,6 +687,9 @@ def _manifest_time_cursors(manifest: dict[str, object] | None) -> dict[str, str]
     }
 
 
+_SNAPSHOT_TABLES = ("results", "balances", "positions")
+
+
 def _research_after_times(
     manifest: dict[str, object] | None, object_dir: Path
 ) -> dict[str, str]:
@@ -702,31 +707,30 @@ def _research_after_times(
     ):
         return {}
     cursors = _manifest_time_cursors(manifest)
-    results_cursor = cursors.get("results")
-    if not results_cursor:
-        return cursors
-    cursors.pop("results")
+    # The latest intraday observation can disappear independently in each table.
+    pending = {name: cursors.pop(name) for name in _SNAPSHOT_TABLES if name in cursors}
     for record in reversed(lineage):
+        if not pending:
+            break
         try:
             with gzip.open(
                 object_dir / str(record.get("path") or ""), "rt", encoding="utf-8"
             ) as stream:
                 payload = json.load(stream)
         except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
-            raise IntegrityError("research results overlap evidence is invalid") from error
-        results = payload.get("results") if isinstance(payload, dict) else None
-        if not isinstance(results, list):
-            raise IntegrityError("research results overlap evidence is invalid")
-        previous_times = {
-            str(row["time"])
-            for row in results
-            if isinstance(row, dict)
-            and row.get("time") not in {None, ""}
-            and str(row["time"]) < results_cursor
-        }
-        if previous_times:
-            cursors["results"] = max(previous_times)
-            break
+            raise IntegrityError("research overlap evidence is invalid") from error
+        for name, latest in list(pending.items()):
+            rows = payload.get(name) if isinstance(payload, dict) else None
+            if not isinstance(rows, list):
+                raise IntegrityError(f"research {name} overlap evidence is invalid")
+            previous = max(
+                (str(row["time"]) for row in rows if isinstance(row, dict)
+                 and row.get("time") not in {None, ""} and str(row["time"]) < latest),
+                default=None,
+            )
+            if previous is not None:
+                cursors[name] = previous
+                del pending[name]
     return cursors
 
 
@@ -890,6 +894,21 @@ def _merge_fact_rows(
     )
 
 
+def verify_snapshot_coverage(
+    name: str,
+    previous: list[dict[str, object]],
+    current: list[dict[str, object]],
+) -> None:
+    """A full response replaces the table, so it must cover all old keys."""
+    fields = _fact_key_fields(name, previous + current)
+
+    def counts(rows: list[dict[str, object]]) -> Counter:
+        return Counter(tuple(row.get(field) for field in fields) for row in rows)
+
+    if counts(previous) - counts(current):
+        raise IntegrityError(f"research full refresh loses history: {name}")
+
+
 def _compact_incremental_bundle(
     bundle: dict[str, object],
     previous: dict[str, object] | None,
@@ -906,7 +925,8 @@ def _compact_incremental_bundle(
     if not isinstance(after, dict) or not isinstance(modes, dict):
         return
     for name in _INCREMENTAL_TABLES:
-        if not after.get(name) or modes.get(name) != "after_time_overlap":
+        incremental = after.get(name) and modes.get(name) == "after_time_overlap"
+        if not incremental and name not in _SNAPSHOT_TABLES:
             continue
         prior = prior_datasets.get(name)
         current_value = bundle.get(name)
@@ -919,7 +939,16 @@ def _compact_incremental_bundle(
             previous_rows.extend(
                 pq.read_table(object_dir / str(item["path"])).to_pylist()
             )
-        bundle[name] = _merge_fact_rows(name, previous_rows, _rows(current_value, name))
+        current_rows = _rows(current_value, name)
+        if not incremental:
+            if after.get(name):
+                raise IntegrityError(f"research overlap evidence is incomplete: {name}")
+            verify_snapshot_coverage(name, previous_rows, current_rows)
+            continue
+        # Check before merging: an unchanged snapshot bypasses staged verification.
+        if name in _SNAPSHOT_TABLES:
+            verify_research_overlap(name, str(after[name]), current_rows)
+        bundle[name] = _merge_fact_rows(name, previous_rows, current_rows)
         modes[name] = "compacted_after_time_overlap"
 
 

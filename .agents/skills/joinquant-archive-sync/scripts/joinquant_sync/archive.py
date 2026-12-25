@@ -741,6 +741,14 @@ def _verify_fact_dataset(
     return parquet_rows
 
 
+def verify_research_overlap(
+    name: str, cursor: str, source_rows: list[dict[str, object]]
+) -> None:
+    times = (str(row["time"]) for row in source_rows if row.get("time") not in {None, ""})
+    if not cursor or min(times, default=None) != cursor:
+        raise IntegrityError(f"research overlap evidence is incomplete: {name}")
+
+
 def _verify_research_response(
     object_dir: Path,
     manifest: dict[str, object],
@@ -846,16 +854,7 @@ def _verify_research_response(
             ):
                 raise IntegrityError(f"research full response is incomplete: {name}")
             if mode == "after_time_overlap":
-                cursor = str(after.get(name) or "")
-                times = [
-                    str(row.get("time") or "")
-                    for row in source_rows
-                    if row.get("time") not in {None, ""}
-                ]
-                if not cursor or not times or min(times) != cursor:
-                    raise IntegrityError(
-                        f"research overlap evidence is incomplete: {name}"
-                    )
+                verify_research_overlap(name, str(after.get(name) or ""), source_rows)
         elif source_counts != archived_counts:
             raise IntegrityError(f"research summary response is incomplete: {name}")
 
