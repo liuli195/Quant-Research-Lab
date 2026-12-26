@@ -269,6 +269,9 @@ def weekly_limits(full, frame, config, context):
             last = float(value)
 
 
+CANCEL_BUY = -2.
+
+
 @njit
 def limit_order(view, inputs, params, state, trace, orders):
     bars, plans = inputs
@@ -278,8 +281,10 @@ def limit_order(view, inputs, params, state, trace, orders):
     i = view.row
     if i:
         raw[i], ceiling[i], requested[i], source[i] = raw[i-1], ceiling[i-1], requested[i-1], source[i-1]
-    if plans[i, 0] == -2 and pending[0] > 0 and pending[4] > 0:
+    if plans[i, 0] == CANCEL_BUY and pending[0] > 0 and pending[4] > 0:
         pending[0] = -1.
+        raw[i], ceiling[i], source[i] = plans[i, 1:4]
+        requested[i] = min(raw[i], ceiling[i])
     # A full exit blocked at the open remains first in line.
     if plans[i, 0] >= 0 and pending[0] != 0:
         pending[:] = plans[i]
@@ -333,15 +338,15 @@ def limit_fill(event, inputs, params, state, trace, orders):
 
 
 def limited_program(prepared, targets, preserve_order=False):
-    """Negative target means no new instruction. Preserve the pending frozen plan."""
+    """Keep pending orders on -1. CANCEL_BUY retracts an unfilled buy only."""
     program = prepared.primary_program
     frame, context = prepared.context
     costs = program.params[0]
     plans = np.full((len(frame), 5), -1.)
     for i, (target, info) in enumerate(zip(targets, context)):
         due = i + costs[3]
-        if info.get("cancel_buy") and due < len(frame):
-            plans[due, 0] = -2.
+        if "cancel_buy" in info and due < len(frame):
+            plans[due, :4] = CANCEL_BUY, info["cancel_buy"], info["cap"], i
         if target >= 0 and due < len(frame):
             info.setdefault("plan_reason", "review" if i else "entry")
             freeze = info.get("threshold_hold", info.get("action") == 0)

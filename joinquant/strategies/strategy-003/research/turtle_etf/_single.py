@@ -310,8 +310,8 @@ def controlled(prepared, primary):
     for i, row in enumerate(context):
         action = trace["action"][i]
         row.update({key: float(trace[key][i]) for key in FIELDS[1:]})
-        if i and not action and trace["action"][i-1] > 0:
-            row["cancel_buy"] = True
+        if i and not action and trace["action"][i-1] > 0 and trace["decision"][i-1] != 1:
+            row["cancel_buy"] = float(trace["opening_target"][i])
         if action or (i and context[i-1]["review"] and trace["opening_target"][i] > 0):
             targets[i] = trace["opening_target"][i]
             row["plan_reason"] = {ENTER: "entry", ADD: "add", EXIT: "exit",

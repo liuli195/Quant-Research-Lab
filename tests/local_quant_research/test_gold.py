@@ -1580,6 +1580,7 @@ def test_edge_cancel(gold):
     rows = events(gold[1]("G11"))
     assert rows[0]["decision"] == 3 and rows[0]["signal"] == 0
     assert rows[1]["actual_fill"] == 0
+    assert rows[1]["original_target"] == rows[1]["requested"] == 0
 
 
 @pytest.mark.parametrize("gold", [{**TWENTY, 113: dict(close=9, low=9),
@@ -1600,3 +1601,11 @@ def test_edge_turtle_split(gold):
     assert [abs(x["actual_fill"]) for x in rows if x["actual_fill"]] == orders.filled.tolist()
     short = events(run("G11", cut="2022-01-17", execution=dict(additional_delay_days=1)))
     assert rows[:len(short)] == short
+
+
+@pytest.mark.parametrize("gold", [{**SMOOTH, 111: dict(open=10, high=10, close=10, low=10,
+                                                       money=0, volume=0, paused=1)}], indirect=True)
+def test_edge_paused(gold):
+    rows = events(gold[1]("G11", execution=dict(additional_delay_days=1)))
+    assert rows[1]["decision"] == 2
+    assert rows[2]["actual_fill"] > 0
