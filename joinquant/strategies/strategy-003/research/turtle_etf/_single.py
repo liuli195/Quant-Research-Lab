@@ -121,6 +121,8 @@ def send(view, inputs, params, state, trace, orders):
     if fixed and action == ENTER:
         quantity = view.cash / bars[i, 0]
     if mode == 8 and (action == REDUCE or action > 0):
+        trace[1][i], trace[2][i], trace[3][i] = action, quantity, n
+        trace[11][i] = position[3]
         if bars[i, 1]:
             trace[0][i], trace[1][i] = 2, action
             return
@@ -244,9 +246,9 @@ def prepare(snapshot, config):
         vols = series.reindex(full.index).fillna(-1.).to_numpy(float)
         context = [dict(volatility=None if v < 0 else v, paused=bool(p))
                    for v, p in zip(vols[start:], frame.paused)]
-    vols = risk_calendar(full, config, mode, vols)
+    calendar = risk_calendar(full, config, mode, vols)
     if mode >= 8:
-        for record, (_, end, weekly) in zip(context, vols[start:]):
+        for record, (_, end, weekly) in zip(context, calendar[start:]):
             record.update(week_end=bool(end), weekly_vol=None if weekly < 0 else weekly,
                           skipped_review=bool(end and record["paused"]))
     pending = np.zeros(7)
@@ -256,9 +258,9 @@ def prepare(snapshot, config):
         costs = (config["commission"], config["minimum_fee"], config["one_way_slippage"],
                  config["execution"]["additional_delay_days"])
         decide(values[start-1], config["initial_cash"], 0., position, (costs, *params),
-               pending, vols[start-1])
+               pending, calendar[start-1])
     return single_asset.prepare(frame, config, send, filled, finish,
-                                (values[start:], np.empty((0, 7)), vols[start:]), params,
+                                (values[start:], np.empty((0, 7)), calendar[start:]), params,
                                 (position, pending), fields, context)
 
 

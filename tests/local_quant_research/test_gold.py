@@ -44,7 +44,7 @@ def gold(repo_root, isolated_research_repo, request):
         writer.writeheader()
         last = previous = 9
         for i, day in enumerate(days):
-            close = 9 if "cycle" in options else (9 + i * .005 if i < 109 else
+            close = 9 if "cycle" in options or i >= 120 else (9 + i * .005 if i < 109 else
                      [10, 10.4, 10.6, 10.8, 11, 11.1, 9, 8, 8, 8, 8][i-109])
             overrides = options.get(i, {})
             if "cycle" in options:
@@ -1185,3 +1185,46 @@ def test_weekly_delayed_split(gold):
     assert rows[4]["split_ratio"] == 5
     assert rows[6]["action"] == -3 and rows[6]["order_cap"] == pytest.approx(.08 / rows[4]["volatility"])
     assert rounds(root, package)["rounds"][0]["reductions"]
+
+
+@pytest.mark.parametrize("gold", [{**TWENTY, 115: dict(open=6, low=6)}], indirect=True)
+def test_cap_gap_cancel(gold):
+    rows = events(gold[1]("G08"))
+    assert rows[5]["decision"] == 6 and rows[5]["actual_fill"] == 0
+    assert rows[5]["frozen_n"] == rows[4]["signal_n"] > 0
+
+
+@pytest.mark.parametrize("gold", [{**TWENTY, "days": pd.bdate_range(
+    end="2019-01-10", periods=120).strftime("%Y-%m-%d").tolist()}], indirect=True)
+def test_cap_holiday(gold):
+    rows = events(gold[1]("G08", next_session="2019-01-14"))
+    assert rows[-1]["week_end"] and rows[-1]["weekly_vol"] == rows[-1]["volatility"]
+
+
+@pytest.mark.parametrize("gold", [TWENTY], indirect=True)
+def test_cap_bad_account(gold):
+    root, run = gold
+    package = run("G08")
+    path = package / "data/orders.parquet"
+    trades = pd.read_parquet(path)
+    trades.loc[0, "commission"] += 1
+    trades.to_parquet(path)
+    assert "failed" in cli(root, ANALYZE, "metric", "--package", package,
+                           "--metric", "rounds", ok=False)
+
+
+EXTENDED = {**TWENTY, "days": pd.bdate_range(start="2018-07-30", periods=155).strftime(
+    "%Y-%m-%d").tolist()}
+for idx in range(110, 155):
+    px = 10.4 if idx in (110, 151, 152, 153, 154) else 10
+    EXTENDED[idx] = dict(open=10, low=9.99, high=px+.01, close=px)
+
+
+@pytest.mark.parametrize("gold", [EXTENDED], indirect=True)
+def test_cap_release_then_add(gold):
+    root, run = gold
+    rows = events(run("G08", next_session="2019-03-04"))
+    assert rows[5]["action"] == -3 and rows[5]["actual_fill"] > 0
+    assert rows[39]["signal_cap"] > rows[34]["signal_cap"]
+    assert rows[40]["actual_fill"] == 0
+    assert rows[42]["action"] == 2 and rows[42]["units"] == 2

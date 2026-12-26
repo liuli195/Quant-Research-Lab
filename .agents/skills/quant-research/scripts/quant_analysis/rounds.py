@@ -125,7 +125,7 @@ def _ledger(scenario):
     group = scenario.params["gold_group"]
     managed = group in ("G07", "G08")
     fields = {"decision", "open_price"}
-    if group in ("G04", "G05", "G06", "G07", "G08"):
+    if managed or group in ("G04", "G05", "G06"):
         fields.add("action")
     if managed:
         fields.update(("actual_fill", "raw_order", "order_limited", "order_cap"))
@@ -198,7 +198,7 @@ def _ledger(scenario):
                     _allocate_sale(active, order, day, info["action"] == -3, shares-order.filled)
             if buy and not shares:
                 active["entry_weight"] = float(order.price * order.filled / previous)
-            if buy and group in ("G04", "G05", "G07", "G08") and not active.get("carried"):
+            if buy and (managed or group in ("G04", "G05")) and not active.get("carried"):
                 active.setdefault("lots", []).append(dict(
                     date=day.date().isoformat(), filled=int(order.filled), shares=int(order.filled),
                     cost=float(order.price * order.filled + order.commission)))
