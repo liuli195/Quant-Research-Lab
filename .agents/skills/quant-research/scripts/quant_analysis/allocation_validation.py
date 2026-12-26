@@ -30,6 +30,22 @@ def _version(package):
     return version
 
 
+def matrix_versions(left, right, *, historical_reference):
+    a, b = provenance(left), provenance(right)
+    same_pool = left.params["matrix_pool"] == right.params["matrix_pool"]
+    if same_pool and a[0] != b[0]:
+        raise ValueError("allocation snapshot mismatch")
+    versions = (_version(left), _version(right))
+    if a[1:] == b[1:]:
+        return versions
+    # The two frozen lists differ only in allocation.py and allocation_window.py.
+    if (not same_pool or not historical_reference
+            or versions != (BALANCE_VERSION, MATRIX_VERSION)
+            or a[1] != b[1] or a[3] != b[3]):
+        raise ValueError("allocation code mismatch")
+    return versions
+
+
 def _batches(package):
     path = package.root / "evidence/market-snapshot.json"
     return json.loads(path.read_text(encoding="utf8"))["batches"]

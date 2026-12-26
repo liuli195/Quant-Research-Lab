@@ -3,7 +3,7 @@
 import json
 import pandas as pd
 
-from .allocation_validation import matrix_segments
+from .allocation_validation import matrix_segments, matrix_versions
 from .edge import _exclude, _months, _recovery, _rolling
 from .holdout import provenance
 from .rounds import periods
@@ -94,6 +94,15 @@ def pool_id(symbols):
     return next((name for name, pool in zip("ABCDEFG", pools) if symbols == pool), "?")
 
 
+# New versus reference, with the same portfolio control on both sides.
+BALANCE_REFERENCES = {
+    (group, reference)
+    for odd, even in (("07", "08"), ("09", "10"), ("11", "12"))
+    for group, reference in ((odd, "01"), (odd, "03"), (even, "02"), (even, "04"))
+}
+CONTROL_PAIRS = {("02", "01"), ("04", "03"), ("08", "07"), ("10", "09"), ("12", "11")}
+
+
 def compare_allocation(left, right, prior_path=None):
     for p in (left, right):
         if p.strategy_id != "strategy-002" or "allocation_group" not in p.params:
@@ -109,7 +118,7 @@ def compare_allocation(left, right, prior_path=None):
             raise ValueError("cannot mix matrix and legacy accounts")
         pair = a["matrix_pool"] + b["matrix_pool"]
         if a["matrix_pool"] == b["matrix_pool"]:
-            if groups not in (("03", "01"), ("04", "02"), ("02", "01"), ("04", "03")):
+            if groups not in BALANCE_REFERENCES | CONTROL_PAIRS | {("03", "01"), ("04", "02")}:
                 raise ValueError("not an approved matrix mechanism comparison")
         elif groups[0] != groups[1] or pair not in (
             "HB", "IB", "IH", "FB", "JF", "JH", "KF", "KJ", "KI",
@@ -129,7 +138,9 @@ def compare_allocation(left, right, prior_path=None):
             raise ValueError("not an approved mechanism comparison")
     elif groups != ("04", "04") or pair not in ("BA", "CB", "DC", "FC", "GF", "GD"):
         raise ValueError("not an approved single change in pool")
-    if provenance(left)[1:] != provenance(right)[1:]:
+    if matrix:
+        versions = matrix_versions(left, right, historical_reference=groups in BALANCE_REFERENCES)
+    elif provenance(left)[1:] != provenance(right)[1:]:
         raise ValueError("allocation code mismatch")
     for field in (set(a) | set(b)) - {"universe", "allocation_group", "prior_runs", "matrix_pool"}:
         if a.get(field) != b.get(field):
@@ -145,6 +156,9 @@ def compare_allocation(left, right, prior_path=None):
         raise ValueError("allocation history mismatch")
     result = _comparison(x, y)
     if matrix:
+        result.update(versions=versions, scenario_id=left.scenario_id,
+                      execution=dict(commission=a["commission"], minimum_fee=a["minimum_fee"],
+                                     one_way_slippage=a["one_way_slippage"], **a["execution"]))
         xs, ys = matrix_segments(x), matrix_segments(y)
         result["segments"] = {key: _comparison(xs[key], ys[key]) for key in xs}
     if x.full_period is not None:

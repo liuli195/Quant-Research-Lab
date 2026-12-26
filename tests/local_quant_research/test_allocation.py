@@ -1179,3 +1179,28 @@ def test_balance_targets(allocation, odd, even, expected):
         assert any(row.get("portfolio_vol") == 0 and row["scale"] == 1 for row in signals)
         if group == "11":
             assert any(max(row.get("current", [0])) > .30 for row in signals)
+
+
+@pytest.mark.parametrize("allocation", ["stock"], indirect=True)
+def test_balance_comparisons(allocation):
+    root, run = allocation
+    m = {g: run(g, MATRIX["M"], matrix_pool="M") for g in ("04", "11", "12")}
+    g12 = run("12", MATRIX["G"], matrix_pool="G")
+    assert "mechanism" in compare_pools(root, m["11"], m["04"], ok=False)
+    assert "matrix pool" in compare_pools(root, m["11"], g12, ok=False)
+    for reference, pools, group in ((m["04"], "MM", "04"), (m["11"], "MM", "11"), (g12, "MG", "12")):
+        result = compare_pools(root, m["12"], reference)
+        assert result["pools"] == pools and result["groups"] == ["12", group]
+        assert result["versions"][0] == result["versions"][1]
+        assert result["scenario_id"] == "baseline"
+        assert result["execution"] == dict(commission=.0001, minimum_fee=5,
+                                           one_way_slippage=.0005, additional_delay_days=0)
+        for part in (result, *result["segments"].values()):
+            active = part["active"]["metrics"]
+            ref = part["reference"]["metrics"]
+            assert part["return_points"] == pytest.approx(
+                100 * (active["cumulative_return"] - ref["cumulative_return"])
+            )
+            assert part["drawdown_saved_points"] == pytest.approx(
+                100 * (active["max_drawdown"] - ref["max_drawdown"])
+            )
