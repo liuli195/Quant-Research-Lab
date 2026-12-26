@@ -393,6 +393,9 @@ def test_allocation_report(allocation, repo_root, pool, group):
     packages = [base]
     for spec in expanded["scenarios"][1:]:
         packages.append(run(group, assets=pool, **spec["params"]))
+    for package in packages:
+        assert cli(root, LOCAL, "verify", "--source", package)["status"] == "complete"
+        cli(root, LOCAL, "read", "--source", package, "--table", "balances")
     dates = pd.to_datetime(pd.read_parquet(base / "data/results.parquet").time)
     data = write_benchmark_set(
         market_data_root=root / ".local/market-data",
@@ -468,7 +471,22 @@ def test_mechanism(allocation, left, right):
     p = run(left)
     q = run(right)
     comparison = compare_pools(root, p, q)
-    assert "annual_points" in comparison
+    assert comparison["groups"] == [left, right]
+
+    def independent_metrics(package):
+        wealth = (
+            pd.read_parquet(package / "data/balances.parquet").total_value / 1_000_000
+        )
+        annual = wealth.iloc[-1] ** (252 / len(wealth)) - 1
+        loss = (1 - wealth / wealth.cummax().clip(lower=1.0)).max()
+        return annual, loss
+
+    a, x = independent_metrics(p)
+    b, y = independent_metrics(q)
+    assert comparison["annual_points"] == pytest.approx(100 * (a - b), abs=1e-8)
+    assert comparison["drawdown_saved_points"] == pytest.approx(100 * (y - x), abs=1e-8)
+    if (left, right) == ("04", "03"):
+        assert abs(a - b) > 0.00001 and abs(y - x) > 0.00001
     for group, package in ((left, p), (right, q)):
         info = events(package)[0]
         if group in ("01", "02"):
@@ -506,6 +524,6 @@ def test_prefix_and_boundary(allocation):
     # The terminal coverage digest identifies different snapshot lengths.
     prefix = events(short)
     assert prefix[-3].pop("history") != events(full)[-3]["history"]
-    assert events(full)[:len(prefix)] == prefix
+    assert events(full)[: len(prefix)] == prefix
     assert "evidence_insufficient" in run("06", start_date="2024-04-26", ok=False)
     assert "mismatch" in compare_pools(root, full, run("04", limit=111), ok=False)
