@@ -809,6 +809,14 @@ def test_mixed_recovery(allocation):
     prices.write_text(valid.replace(STOCK + ",10.0,", STOCK + ",30.0,", 1))
     notice = cli(root, *cmd, ok=False)
     assert STOCK in notice and "price" in notice
+    for field, bad in (("high", "25.01"), ("low", "0.49")):
+        rows = list(csv.DictReader(valid.splitlines()))
+        next(row for row in rows if row["security"] == STOCK)[field] = bad
+        with prices.open("w", newline="") as file:
+            writer = csv.DictWriter(file, fieldnames=MARKET_DATA_FIELDS)
+            writer.writeheader()
+            writer.writerows(rows)
+        assert STOCK in cli(root, *cmd, ok=False)
     prices.write_text(valid)
     source.write_text(original.replace("issuer", "joinquant.finance.FUND_DIVIDEND"))
     assert "source" in cli(root, *cmd, ok=False)

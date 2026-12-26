@@ -1004,8 +1004,12 @@ def _import_batch_locked(
         for row in rows:
             if row["security"] == ALLOCATION_STOCK:
                 low, high = row["low_limit"], row["high_limit"]
-                if not (low and high and 0 < low < high and
-                        all(row[k] and low <= row[k] <= high for k in ("open", "close"))):
+                if not (
+                    low and high and 0 < low < high
+                    and all(row[k] for k in ("low", "high", "open", "close"))
+                    and low <= row["low"] <= min(row["open"], row["close"])
+                    and max(row["open"], row["close"]) <= row["high"] <= high
+                ):
                     raise MarketDataIntegrityError(f"{ALLOCATION_STOCK} {row['date']} price outside limits")
         contract = declared["corporate_actions"]
         if contract["source"] != {"name": "offline", "dataset": "mixed"}:
