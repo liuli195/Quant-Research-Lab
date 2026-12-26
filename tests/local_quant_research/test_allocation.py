@@ -698,7 +698,7 @@ def test_window_matrix(allocation, repo_root, phase):
         assert totals == {"2014-01-02": 4, "2021-02-26": 40, "2024-01-02": 20}
 
 @pytest.mark.parametrize("allocation", ["validation"], indirect=True)
-def test_carry_pair(allocation):
+def test_carry_pair(allocation, monkeypatch, capsys):
     root, run = allocation
     paths, opening, returns = [], [], []
     for group in ("05", "03"):
@@ -720,19 +720,33 @@ def test_carry_pair(allocation):
         )
 
 
-    # Inject a single changed signal in memory after the public package reader.
-    from scripts.quant_analysis.allocation_validation import validate
-    from scripts.quant_analysis.package_source import open_package_source
-    from scripts.quant_analysis.unified_analysis import load_package_scenario
+        values = pd.read_parquet(paths[j] / "data/balances.parquet").total_value.to_numpy()
+        for report, start, initial in ((out, -238, opening[j]), (out["full_period"], 0, 1_000_000)):
+            equity = np.r_[initial, values[start:]]
+            drawdown = (equity / np.maximum.accumulate(equity) - 1).min()
+            assert report[side]["metrics"]["max_drawdown"] == pytest.approx(drawdown)
 
-    package = open_package_source(paths[0])
-    mapping = root / "sources.json"
-    full = load_package_scenario(package, mapping).full_period
-    rows = full.events
-    index = rows.index[rows.date == "2025-12-31"][-1]
-    detail = json.loads(rows.at[index, "details_json"])
-    detail["asof"] = "2025-12-23"
-    rows.at[index, "details_json"] = json.dumps(detail)
-    with pytest.raises(ValueError, match="events.details_json 2025-12-31"):
-        validate(package, full, mapping, load_package_scenario)
+    # Inject a single changed signal at read time, leaving both packages intact.
+    from analyze_quant_robustness import main, unified_analysis
+
+    read_events = unified_analysis._package_attribution_events
+
+    def changed_signal(package):
+        rows = read_events(package)
+        if package.root == paths[0].resolve():
+            index = rows.index[rows.date == "2025-12-31"][-1]
+            detail = json.loads(rows.at[index, "details_json"])
+            detail["asof"] = "2025-12-23"
+            rows.at[index, "details_json"] = json.dumps(detail)
+        return rows
+
+    destination = root / "failed-pair.json"
+    with monkeypatch.context() as patch:
+        patch.setattr(unified_analysis, "_package_attribution_events", changed_signal)
+        assert main(["compare", "--package", str(paths[0]), "--other", str(paths[1]),
+                     "--table", "allocation", "--prior-package", str(root / "sources.json"),
+                     "--out", str(destination)]) != 0
+    captured = capsys.readouterr()
+    assert "events.details_json 2025-12-31" in captured.out + captured.err
+    assert not destination.exists()
     assert compare_pools(root, *paths) == out

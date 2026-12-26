@@ -9,7 +9,7 @@ import pandas as pd
 import pyarrow as pa
 from numba import njit
 
-from scripts.research.local_quant_research.allocation_window import check_window
+from scripts.research.market_data.allocation_window import check_window
 from scripts.research.local_quant_research.contracts import (
     FundLedgerInput,
     OrderBuffer,

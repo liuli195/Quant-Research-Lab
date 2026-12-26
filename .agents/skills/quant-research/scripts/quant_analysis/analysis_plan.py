@@ -179,7 +179,7 @@ def expand_analysis_plan(
 
     extra = {}
     if "allocation_group" in baseline:
-        from scripts.research.local_quant_research.allocation_window import FIRST, check_window
+        from scripts.research.market_data.allocation_window import FIRST, check_window
 
         try:
             check_window(baseline)

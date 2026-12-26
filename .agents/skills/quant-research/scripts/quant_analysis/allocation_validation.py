@@ -6,7 +6,7 @@ import hashlib
 import json
 from pathlib import Path
 
-from scripts.research.local_quant_research.allocation_window import FIRST, check_window
+from scripts.research.market_data.allocation_window import FIRST, check_window
 
 from .holdout import provenance
 from .package_source import open_package_source
@@ -14,7 +14,7 @@ from .package_source import open_package_source
 
 # Frozen execution file lists. Analysis code and package locations are not part of them.
 ORIGINAL = "e15b2805c765a46ba4db24e8ede3a1fc81ea01122344cb812fb41ab9b7ee3c68"
-VALIDATOR = "0ea25f3668b7a51c843b993c918e30fc84a443977883dfcb9095c96c2714f301"
+VALIDATOR = "058500a94c4f75416d1d0091714098e15b9a7587b59c7ccc152de7c0f0d60697"
 
 
 def _version(package):
