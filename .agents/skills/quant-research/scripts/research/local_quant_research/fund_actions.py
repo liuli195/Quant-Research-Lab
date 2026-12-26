@@ -71,6 +71,22 @@ def fund_prices(snapshot, symbols, days, start):
                             event.cash_per_share,
                         )
                     )
+            # 512890 resumed with a published reference, not the last traded
+            # close divided by two. Keep the exact source identity, both quotes
+            # and the exchange-confirmed split. Never infer extra cash or units.
+            # SSE disclosure: 2021-10-25/512890_20211025_1_lJ5GeyLb.pdf
+            if (
+                symbol == "512890.XSHG"
+                and day == "2021-10-25"
+                and event.effective_date == "2021-10-22"
+                and event.split_ratio == 2
+                and event.source_event_id == "FUND_DIVIDEND:76583"
+                and event.source_record_sha256
+                == "37f8d996789ad7083e43f80415ee3f41c922fa7880ddbbe96f3d40ad6464e88d"
+                and frame.paused.iloc[i - 1]
+                and prior == 1.639
+            ):
+                expected = 0.801
             if abs(expected - frame.pre_close.iloc[i]) > 0.00050001:
                 raise StrategyEvidenceError("price_basis", label)
 

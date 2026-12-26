@@ -20,7 +20,7 @@ from scripts.research.local_quant_research.fund_actions import (
     lock_rights,
     settle,
 )
-from scripts.research.local_quant_research.target_orders import check_fill
+from dataclasses import replace
 from scripts.research.result_contract import ResultExtension
 
 
@@ -32,7 +32,7 @@ def plan(history, group, symbols):
     return weights, dict(vol=vol.tolist(), weights=weights.tolist())
 
 
-def schedule(days, start, prices, paused, group, symbols, delay):
+def schedule(days, start, prices, paused, group, symbols):
     dates = pd.to_datetime(days)
     weeks = dates.to_period("W-FRI")
     targets = np.full((len(days) - start, len(symbols)), np.nan)
@@ -45,7 +45,7 @@ def schedule(days, start, prices, paused, group, symbols, delay):
         if len(past) < 100:
             raise StrategyEvidenceError("warmup", f"{days[i]} needs 100 common closes")
         target, details = plan(prices[past], group, symbols)
-        row = i - start + delay
+        row = i - start
         if row < len(targets):
             targets[row] = target
             context[row] = dict(details, asof=days[past[-1]])
@@ -58,9 +58,17 @@ def cost(qty, price, rate, minimum):
 
 
 @njit
+def check_fill(event, inputs, params, state, trace, orders):
+    if event.status != 1:
+        if event.column >= inputs[2].shape[1]:
+            raise ValueError("failed dividend posting")
+        trace[0][event.row, event.column] = 6
+
+
+@njit
 def trade(view, inputs, params, state, trace, orders):
     bars, units, targets, claims = inputs
-    rate, minimum, slip = params
+    rate, minimum, slip, delayed = params
     i = view.row
     n = targets.shape[1]
     pending = settle(view, claims, state[0], n, orders)
@@ -71,7 +79,8 @@ def trade(view, inputs, params, state, trace, orders):
     equity = view.cash + pending + np.sum(held * prices)
     current = held * prices / equity
     desired = targets[i]
-    if (
+    trace[1][i, :] = current
+    if not delayed and (
         np.sum(np.abs(current - desired)) <= 0.10
         and current.sum() <= desired.sum() + 1e-10
     ):
@@ -171,9 +180,7 @@ class Allocation:
         group, days, symbols, fees, delay = settings(config)
         start = days.index(config["start_date"])
         bars, prices, units, claims = fund_prices(snapshot, symbols, days, start)
-        targets, context = schedule(
-            days, start, prices, bars[:, :, 2], group, symbols, delay
-        )
+        targets, context = schedule(days, start, prices, bars[:, :, 2], group, symbols)
         bars = bars[start:]
         columns = symbols + tuple(f"claim{k}" for k in range(len(claims)))
         n = len(columns)
@@ -202,19 +209,35 @@ class Allocation:
             check_fill,
             lock_rights,
             (bars, units, targets, claims),
-            fees,
+            (*fees, False),
             (np.zeros(len(claims)),),
-            {"decision": np.zeros_like(targets, dtype=int)},
+            {
+                "decision": np.zeros_like(targets, dtype=int),
+                "current": np.zeros_like(targets),
+            },
             buffer,
         )
-        return PreparedStrategy(ledger, program, (symbols, context))
+        return PreparedStrategy(ledger, program, (symbols, context, delay))
 
     def followup_program(self, prepared, primary_run):
-        return None
+        if not prepared.context[2]:
+            return None
+        program = prepared.primary_program
+        bars, units, targets, claims = program.inputs
+        frozen = np.full_like(targets, np.nan)
+        active = primary_run.trace["decision"][:-1, 0] > 1
+        frozen[1:][active] = targets[:-1][active]
+        return replace(
+            program,
+            inputs=(bars, units, frozen, claims),
+            params=(*program.params[:3], True),
+            state=(np.zeros(len(claims)),),
+            trace={key: np.zeros_like(value) for key, value in program.trace.items()},
+        )
 
     def build_extensions(self, prepared, execution):
         ledger = execution.final.ledger
-        symbols, context = prepared.context
+        symbols, context, delay = prepared.context
         bars, units, targets, claims = prepared.primary_program.inputs
         pnl = ledger.fund_pnl(claims[:, 0].astype(int))
         changes = np.diff(
@@ -222,23 +245,52 @@ class Allocation:
         )
         if not np.allclose(pnl.sum(axis=1), changes, rtol=0, atol=0.02):
             raise ValueError("allocation daily attribution mismatch")
+        registered = {
+            (x["time"][:10], x["security"]): x["amount"] for x in ledger.assets
+        }
         rights = {}
-        for claim, amount in zip(claims, prepared.primary_program.state[0]):
+        for claim in claims:
             j, rec, ex, pay = map(int, claim[:4])
+            amount = (
+                registered.get(
+                    (str(prepared.ledger_input.dates[rec])[:10], symbols[j]), 0.0
+                )
+                * claim[4]
+            )
             for day, action in ((rec, "record"), (ex, "receivable"), (pay, "paid")):
                 rights.setdefault((day, j), []).append(
                     dict(action=action, amount=float(amount))
                 )
         rows = []
-        reasons = ("hold", "threshold", "lot", "blocked", "filled", "budget")
+        reasons = (
+            "hold",
+            "threshold",
+            "lot",
+            "blocked",
+            "filled",
+            "budget",
+            "rejected",
+        )
         for i, day in enumerate(prepared.ledger_input.dates):
+            source = i - delay
+            signal = {}
+            skipped = False
+            if source >= 0 and context[source]:
+                current = execution.primary.trace["current"][source]
+                skipped = execution.primary.trace["decision"][source, 0] == 1
+                signal = dict(
+                    context[source],
+                    current=current.tolist(),
+                    deviation=float(np.abs(targets[source] - current).sum()),
+                    triggered=not bool(skipped),
+                )
             for j, symbol in enumerate(symbols):
                 details = dict(
-                    context[i],
+                    signal,
                     dividends=rights.get((i, j), []),
                     security_daily_pnl=pnl[i, j],
                     share_units=units[i, j],
-                    weight=targets[i, j] if context[i] else None,
+                    weight=targets[source, j] if signal else None,
                 )
                 rows.append(
                     dict(
@@ -246,7 +298,9 @@ class Allocation:
                         time=str(day)[:10] + "T16:00:00",
                         security=symbol,
                         event_type="valuation",
-                        reason_code=reasons[execution.final.trace["decision"][i, j]],
+                        reason_code="threshold"
+                        if skipped
+                        else reasons[execution.final.trace["decision"][i, j]],
                         details_json=json.dumps(details, allow_nan=False),
                     )
                 )

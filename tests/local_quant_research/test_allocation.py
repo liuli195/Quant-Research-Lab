@@ -30,7 +30,8 @@ G, N, A, R, B, L, D, S = (
 
 
 @pytest.fixture
-def allocation(repo_root, isolated_research_repo):
+def allocation(repo_root, isolated_research_repo, request):
+    style = getattr(request, "param", "")
     root = isolated_research_repo
     folder = "joinquant/strategies/strategy-002/research"
     for rel in (SCRIPTS, folder):
@@ -41,7 +42,13 @@ def allocation(repo_root, isolated_research_repo):
             ignore=shutil.ignore_patterns("__pycache__"),
         )
     market = root / ".local/market-data"
-    days = pd.bdate_range(end="2024-05-24", periods=120).strftime("%Y-%m-%d").tolist()
+    days = (
+        pd.bdate_range(
+            end="2021-11-15" if style == "reference" else "2024-05-24", periods=120
+        )
+        .strftime("%Y-%m-%d")
+        .tolist()
+    )
     pool = [G, N, A, R, B, L, D, S]
     prices = root / "prices.csv"
     actions = root / "actions.csv"
@@ -52,49 +59,69 @@ def allocation(repo_root, isolated_research_repo):
         ev.writeheader()
         for j, symbol in enumerate(pool):
             split = symbol in (N, R)
+            reference = style == "reference" and symbol == R
             ratio = 5 if symbol == N else 2
             if split or symbol in (B, L, S):
                 ev.writerow(
                     dict(
-                        source_event_id=f"FUND_DIVIDEND:{j + 1}",
+                        source_event_id="FUND_DIVIDEND:76583"
+                        if reference
+                        else f"FUND_DIVIDEND:{j + 1}",
                         security=symbol,
                         event_type="split" if split else "cash_dividend",
                         announcement_date=days[104 if split else 98],
                         record_date=days[102],
                         ex_date=days[103],
                         effective_date=days[103],
-                        pay_date="" if split else days[106 + j % 3],
+                        pay_date=""
+                        if split
+                        else (
+                            "2024-05-28"
+                            if style == "trading" and symbol == B
+                            else days[106 + j % 3]
+                        ),
                         status="active",
                         knowledge_cutoff_date=days[-1],
                         split_ratio=ratio if split else "",
                         cash_per_share="" if split else 0.833,
                         source="joinquant.finance.FUND_DIVIDEND",
-                        source_record_sha256=str(j) * 64,
+                        source_record_sha256="37f8d996789ad7083e43f80415ee3f41c922fa7880ddbbe96f3d40ad6464e88d"
+                        if reference
+                        else str(j) * 64,
                     )
                 )
             last = 10.0
             for i, day in enumerate(days):
                 if i == 104 and split:
                     last /= ratio
+                    if (style == "bad" and symbol == R) or reference:
+                        last -= 0.0185
                 if i == 103 and symbol in (B, L, S):
                     last -= 0.833
                 close = (
                     10 * np.exp((0.005 * 2 ** (j % 3)) * (i % 2)) if i < 99 else last
                 )
+                if reference and i == 99:
+                    close = 1.639
+                if style == "trading" and symbol == B and i == 104:
+                    close = 16
+                gap = style == "gap" and symbol == G and i == 106
                 out.writerow(
                     dict(
                         date=day,
                         security=symbol,
-                        open=last,
+                        open=19 if gap else last,
                         close=close,
                         pre_close=last,
-                        high=max(last, close) + 0.01,
+                        high=max(19 if gap else last, close) + 0.01,
                         low=min(last, close) - 0.01,
                         paused=int(split and i == 103),
                         volume=10000,
                         money=100000,
                         factor=1,
-                        high_limit=25,
+                        high_limit=last
+                        if style == "trading" and i == 100 and symbol == L
+                        else 25,
                         low_limit=0.5,
                     )
                 )
@@ -233,3 +260,46 @@ def test_execution(allocation, changes, rate, slip, delay):
     assert b.aval_cash.iloc[8] == pytest.approx(b.cash.iloc[8])
     assert b.aval_cash.iloc[6] < b.aval_cash.iloc[7] < b.aval_cash.iloc[8]
     assert (o.filled % 100 == 0).all()
+
+
+@pytest.mark.parametrize("allocation", ["gap"], indirect=True)
+def test_frozen(allocation):
+    _, run = allocation
+    package = run(execution={"additional_delay_days": 1})
+    o = pd.read_parquet(package / "data/orders.parquet")
+    assert not o.time.str.startswith("2024-05-07").any()
+    assert events(package)[18]["deviation"] < 0.10
+
+
+@pytest.mark.parametrize("allocation", ["trading"], indirect=True)
+def test_sold_rights(allocation):
+    _, run = allocation
+    package = run(assets=(G, B, L, N, R))
+    b = pd.read_parquet(package / "data/balances.parquet")
+    o = pd.read_parquet(package / "data/orders.parquet")
+    p = pd.read_parquet(package / "data/positions.parquet")
+    first = p[p.security == B].amount.iloc[0]
+    assert not ((o.security == L) & (o.time.str[:10] == b.time.iloc[0][:10])).any()
+    assert (o[(o.security == B) & (o.action == "close")].filled > 0).any()
+    assert b.cash.iloc[-1] - b.aval_cash.iloc[-1] == pytest.approx(first * 0.833)
+    batch = o[o.time.str[:10] == b.time.iloc[5][:10]].action.tolist()
+    assert batch[0] == "close" and batch[-1] == "open"
+
+
+@pytest.mark.parametrize("allocation", ["bad"], indirect=True)
+def test_bad_basis(allocation):
+    _, run = allocation
+    assert "evidence_insufficient" in run(assets=(G, N, R), ok=False)
+
+
+@pytest.mark.parametrize("allocation", ["reference"], indirect=True)
+def test_split_reference(allocation):
+    _, run = allocation
+    p = run(assets=(G, N, R))
+    pos = pd.read_parquet(p / "data/positions.parquet")
+    r = pos[pos.security == R]
+    assert r.amount.iloc[4] == 2 * r.amount.iloc[3]
+    assert r.price.iloc[4] == pytest.approx(0.801)
+    assert r.daily_gains.iloc[4] == pytest.approx(
+        r.amount.iloc[3] * (2 * 0.801 - 1.639)
+    )
