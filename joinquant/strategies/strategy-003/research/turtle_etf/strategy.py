@@ -50,10 +50,15 @@ class TurtleStrategyModule:
         execution: ExecutionBundle,
     ) -> tuple[ResultExtension, ...]:
         if prepared.primary_program.program_id == "single_asset":
+            mode = prepared.primary_program.params[4]
+            exclude = () if mode == 9 else _single.GUARD_FIELDS
+            if not mode:
+                exclude += _single.RISK_FIELDS
             return single_asset.events(
                 prepared, execution, "turtle_etf",
+                exclude=exclude,
                 prices=("first_fill", "first_n", "frozen_n", "stop", "signal_n", "protecting"),
-                quantities=("quantity", "planned"),
+                quantities=("quantity", "planned", "raw_order", "raw_signal", "actual_fill"),
             )
         return (build_turtle_attribution(prepared, execution),)
 

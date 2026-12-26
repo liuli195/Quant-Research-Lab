@@ -44,7 +44,7 @@ def gold(repo_root, isolated_research_repo, request):
         writer.writeheader()
         last = previous = 9
         for i, day in enumerate(days):
-            close = 9 if "cycle" in options else (9 + i * .005 if i < 109 else
+            close = 9 if "cycle" in options or i >= 120 else (9 + i * .005 if i < 109 else
                      [10, 10.4, 10.6, 10.8, 11, 11.1, 9, 8, 8, 8, 8][i-109])
             overrides = options.get(i, {})
             if "cycle" in options:
@@ -124,7 +124,7 @@ def gold(repo_root, isolated_research_repo, request):
             new = create_snapshot(batch_ids=(changed.batch_id,), root=market, selection=selection)
             project.update(snapshot_id=new.snapshot_id)
         case = dict(scenario, gold_group=group, **changes)
-        if group in ("G04", "G05", "G06"):
+        if group in ("G04", "G05", "G06", "G07", "G08", "G09"):
             project.update(project_id="strategy-003", strategy=dict(
                 root="joinquant/strategies/strategy-003/research",
                 module="turtle_etf.strategy", symbol="MODULE"))
@@ -506,12 +506,14 @@ def test_mixed_pressure_rejected(gold):
                                    "--analysis-plan", "plan.json", ok=False)
 
 
-@pytest.mark.parametrize("group", ["G00", "G01", "G02", "G03", "G04", "G05", "G06"])
+@pytest.mark.parametrize("group", ["G00", "G01", "G02", "G03", "G04", "G05", "G06", "G07", "G08", "G09"])
 @pytest.mark.parametrize("gold", [WIDE], indirect=True)
 def test_group_report(gold, repo_root, group):
     root, run = gold
     template = repo_root / SCRIPTS / "../references/gold-plan.json"
     plan = json.loads(template.read_text())
+    managed = group in ("G07", "G08", "G09")
+    hold = run("G00", start_date="2018-08-27") if managed else None
     base = run(group, start_date="2018-08-27")
     scenario = json.loads((base / "config/scenario.json").read_text())
     plan.update(strategy_id=scenario["project_id"], baseline_config="case.json")
@@ -531,15 +533,26 @@ def test_group_report(gold, repo_root, group):
     assert len(expanded["scenarios"]) == {"G04": 12, "G05": 10, "G06": 6}.get(group, 4)
     packages = [base]
     for entry in expanded["scenarios"][1:]:
-        params = entry["params"]
+        params = dict(entry["params"])
         assert params.pop("gold_group") == group
         packages.append(run(group, **params))
-    result = analyze(root, packages, plan)
+    if managed:
+        for entry, candidate in zip(expanded["scenarios"], packages):
+            settings = dict(entry["params"])
+            settings.pop("gold_group")
+            original = run("G04", **settings)
+            pair = rounds(root, candidate, "--turtle-reference", original)["turtle_reference"]
+            assert pair["original"]["scenario"] == entry["scenario_id"]
+        assert rounds(root, base, "--reference", hold, "--turtle-reference",
+                      run("G04", start_date="2018-08-27"))["reference"]
+    result = analyze(root, packages, plan, reference=hold)
     report = result["robustness"]
     assert len(report["cost_execution"]) == len(report["bootstrap"]) == 3
     assert len(report["position_shocks"]) == len(report["cvar"]) == 3
     assert report["asset_deletion_status"] == "not_applicable"
-    if group != "G00":
+    if managed:
+        assert not any("missing_hold_reference" in row["reasons"] for row in result["evidence_rows"])
+    elif group != "G00":
         assert any("missing_hold_reference" in row["reasons"] for row in result["evidence_rows"])
     assert len(result["challenge_results"]) == len(packages)-1
     assert result["pre_vibe_recommendation"]["decision"] != "recommend_joinquant_confirmation"
@@ -812,7 +825,7 @@ def test_three_weekly(gold, trend):
 
 
 @pytest.mark.parametrize("gold", [{**split_case(), **WIDE}], indirect=True)
-@pytest.mark.parametrize("group,delay", [("G04", 0), ("G05", 1)])
+@pytest.mark.parametrize("group,delay", [("G04", 0), ("G05", 1), ("G07", 1)])
 def test_three_turtle(gold, group, delay):
     root, run = gold
     package = run(group, next_session="2022-01-24", execution=dict(additional_delay_days=delay))
@@ -1018,7 +1031,7 @@ def test_three_plan_counts(repo_root, isolated_research_repo, asset, start):
                     ignore=shutil.ignore_patterns("__pycache__"))
     template = repo_root / SCRIPTS / "../references/gold-plan.json"
     total = 0
-    for i, expected in enumerate((4, 4, 4, 4, 12, 10, 6)):
+    for i, expected in enumerate((4, 4, 4, 4, 12, 10, 6, 4, 4, 4)):
         plan = json.loads(template.read_text())
         project = "strategy-001" if i < 4 else "strategy-003"
         plan.update(strategy_id=project)
@@ -1035,6 +1048,8 @@ def test_three_plan_counts(repo_root, isolated_research_repo, asset, start):
                 plan["scenarios"] = [s for s in plan["scenarios"] if "entry-days" not in s["scenario_id"]]
         else:
             plan["scenarios"] = plan["scenarios"][:4]
+            if i >= 7:
+                base["turtle"] = dict(entry_days=55, exit_days=20, stop_n=2., add_n=.5)
             if i == 6:
                 base["stop_n"] = 2.
                 plan["scenarios"].extend(dict(scenario_id=key, dimension="parameter", overrides=dict(stop_n=value))
@@ -1044,7 +1059,7 @@ def test_three_plan_counts(repo_root, isolated_research_repo, asset, start):
         result = cli(root, ANALYZE, "expand", "--repository", root, "--analysis-plan", "plan.json")
         assert result["all_challenges"] and len(result["scenarios"]) == expected
         total += len(result["scenarios"])
-    assert total == 44
+    assert total == 44 + 12
 
 
 TREND_DAYS = pd.bdate_range("2013-07-01", "2021-03-05").strftime("%Y-%m-%d").tolist()
@@ -1092,3 +1107,327 @@ def test_three_reference_receipt(gold):
     content = (report / "standard-strategy-analysis-report.md").read_text(encoding="utf8")
     assert f"持有对照结果包内容摘要 `{signature(held)}`" in content
     assert "缺少同基金" not in content
+
+
+@pytest.mark.parametrize("gold", [WIDE, {**WIDE, "asset": AI}], indirect=True)
+def test_scaled_order(gold):
+    root, run = gold
+    package = run("G07")
+    first = events(package)[0]
+    cli(root, LOCAL, "verify", "--source", package)
+    cli(root, LOCAL, "read", "--source", package, "--table", "orders")
+    assert first["action"] == 1
+    assert first["order_vol"] == pytest.approx(.11969681779578)
+    assert first["raw_order"] > first["quantity"] > 0
+    assert first["quantity"] == int(first["raw_order"] * .08 / first["order_vol"] / 100) * 100
+    assert rounds(root, package)["rounds"][0]["lots"][0]["filled"] == first["quantity"]
+
+
+def test_scaled_reject_mixed(gold):
+    reason = gold[1]("G07", commission=.0002, minimum_fee=10,
+                     execution=dict(additional_delay_days=1), ok=False)
+    assert "invalid_managed_scenario" in reason
+
+
+@pytest.mark.parametrize("gold", [{"cycle": []}], indirect=True)
+def test_scaled_history(gold):
+    package = gold[1]("G07", start_date="2018-08-01")
+    rows = events(package)
+    assert rows[0]["volatility"] is None and rows[0]["actual_fill"] == 0
+    assert rows[-1]["volatility"] == 0 and rows[-1]["actual_fill"] == 0
+
+
+# 39 flat returns and one jump of 20% * sqrt(40/252).
+FLAT = 10 / (1 + .2 * (40 / 252) ** .5)
+RANGE = (20 * .1998 - (10.02 - FLAT)) / 19
+TWENTY = {i: dict(open=FLAT, close=FLAT, high=FLAT+RANGE/2, low=FLAT-RANGE/2)
+          for i in range(109)}
+TWENTY[109] = dict(open=FLAT, high=10.01, low=FLAT-.01)
+
+
+@pytest.mark.parametrize("gold", [TWENTY], indirect=True)
+def test_twenty_percent(gold):
+    first = events(gold[1]("G07"))[0]
+    assert first["order_vol"] == pytest.approx(.2)
+    assert first["raw_order"] == 50000
+    assert first["actual_fill"] == 20000
+
+
+@pytest.mark.parametrize("gold", [TWENTY], indirect=True)
+def test_weekly_cap(gold):
+    root, run = gold
+    package = run("G08")
+    rows = events(package)
+    assert rows[0]["order_cap"] == pytest.approx(.4)
+    assert rows[0]["actual_fill"] == 39900  # 400 lots would exceed 40% after costs
+    assert rows[4]["signal"] == rows[5]["action"] == -3
+    assert rows[5]["units"] == rows[4]["units"] > 0
+    assert rows[5]["stop"] == rows[4]["stop"]
+    assert rows[5]["first_fill"] == rows[4]["first_fill"]
+    item = rounds(root, package)["rounds"][0]
+    assert item["reductions"][0]["shares"] == rows[5]["actual_fill"]
+    assert sum(x["net"] for x in item["lots"]) == pytest.approx(item["net"])
+
+
+@pytest.mark.parametrize("gold", [{**TWENTY, 115: dict(low_limit=11.1)}], indirect=True)
+def test_weekly_blocked_upgrade(gold):
+    rows = events(gold[1]("G08"))
+    assert rows[5]["decision"] == 3 and rows[5]["action"] == -3
+    assert rows[5]["signal"] in (-1, -2)
+    assert rows[6]["action"] == rows[5]["signal"] and not rows[6]["units"]
+
+
+@pytest.mark.parametrize("gold", [WIDE], indirect=True)
+def test_weekly_lots(gold):
+    root, run = gold
+    package = run("G08", cut="2019-01-07")
+    item = rounds(root, package)["unclosed"]
+    assert len(item["lots"]) >= 2
+    sale, = item["reductions"]
+    total = sum(x["filled"] for x in item["lots"])
+    for lot in item["lots"]:
+        assert lot["sell_fee"] == pytest.approx(sale["fee"] * lot["filled"] / total)
+        assert lot["shares"] == pytest.approx(lot["filled"] * (1-sale["shares"]/total))
+
+
+@pytest.mark.parametrize("gold", [{**split_case(), **WIDE}], indirect=True)
+def test_weekly_delayed_split(gold):
+    root, run = gold
+    package = run("G08", next_session="2022-01-24", execution=dict(additional_delay_days=1))
+    rows = events(package)
+    assert rows[4]["split_ratio"] == 5
+    assert rows[6]["action"] == -3 and rows[6]["order_cap"] == pytest.approx(.08 / rows[4]["volatility"])
+    assert rounds(root, package)["rounds"][0]["reductions"]
+
+
+@pytest.mark.parametrize("gold", [{**TWENTY, 115: dict(open=6, low=6)}], indirect=True)
+def test_cap_gap_cancel(gold):
+    rows = events(gold[1]("G08"))
+    assert rows[5]["decision"] == 6 and rows[5]["actual_fill"] == 0
+    assert rows[5]["frozen_n"] == rows[4]["signal_n"] > 0
+
+
+@pytest.mark.parametrize("gold", [{**TWENTY, "days": pd.bdate_range(
+    end="2019-01-10", periods=120).strftime("%Y-%m-%d").tolist()}], indirect=True)
+def test_cap_holiday(gold):
+    rows = events(gold[1]("G08", next_session="2019-01-14"))
+    assert rows[-1]["week_end"] and rows[-1]["weekly_vol"] == rows[-1]["volatility"]
+
+
+@pytest.mark.parametrize("gold", [TWENTY], indirect=True)
+def test_cap_bad_account(gold):
+    root, run = gold
+    package = run("G08")
+    path = package / "data/orders.parquet"
+    trades = pd.read_parquet(path)
+    trades.loc[0, "commission"] += 1
+    trades.to_parquet(path)
+    assert "failed" in cli(root, ANALYZE, "metric", "--package", package,
+                           "--metric", "rounds", ok=False)
+
+
+EXTENDED = {**TWENTY, "days": pd.bdate_range(start="2018-07-30", periods=155).strftime(
+    "%Y-%m-%d").tolist()}
+for idx in range(110, 155):
+    px = 10.4 if idx in (110, 151, 152, 153, 154) else 10
+    EXTENDED[idx] = dict(open=10, low=9.99, high=px+.01, close=px)
+
+
+@pytest.mark.parametrize("gold", [EXTENDED], indirect=True)
+def test_cap_release_then_add(gold):
+    root, run = gold
+    rows = events(run("G08", next_session="2019-03-04"))
+    assert rows[5]["action"] == -3 and rows[5]["actual_fill"] > 0
+    assert rows[39]["signal_cap"] > rows[34]["signal_cap"]
+    assert rows[40]["actual_fill"] == 0
+    assert rows[42]["action"] == 2 and rows[42]["units"] == 2
+
+
+@pytest.mark.parametrize("gold", [TWENTY], indirect=True)
+def test_guard(gold):
+    root, run = gold
+    package = run("G09")
+    rows = events(package)
+    assert rows[0]["actual_fill"] == 50000
+    assert rows[0]["order_cap"] == 1
+    assert rows[0]["projected_risk"] > .12 and rows[0]["triggered"]
+    assert rows[1]["action"] == -3 and rows[1]["actual_fill"] > 0
+    assert rows[1]["guarded"] and rows[1]["units"] == 1
+    assert not rows[6]["guarded"]
+    assert rounds(root, package)["rounds"][0]["reductions"]
+
+
+def guard_case(risk):
+    # 50,000 shares at 10, plus 250 slippage and 50.025 commission.
+    price = 10 / (1 + risk * (1000000 - 300.025) / 500000 * (40 / 252) ** .5)
+    width = (20 * .1998 - (10.02 - price)) / 19
+    case = {i: dict(open=price, close=price, high=price+width/2, low=price-width/2)
+            for i in range(109)}
+    case[109] = dict(open=price, high=10.01, low=price-.01)
+    return case
+
+
+@pytest.mark.parametrize("gold,trigger", [(guard_case(.12), False), (guard_case(.12001), True)],
+                         indirect=["gold"])
+def test_guard_boundary(gold, trigger):
+    row = events(gold[1]("G09"))[0]
+    assert row["raw_order"] == 50000
+    assert row["order_projected"] == pytest.approx(.12001 if trigger else .12)
+    assert bool(row["order_triggered"]) == trigger
+    assert (row["actual_fill"] < 50000) == trigger
+
+
+@pytest.mark.parametrize("gold", [TWENTY], indirect=True)
+def test_guard_frozen(gold):
+    root, run = gold
+    rows = events(run("G09", execution=dict(additional_delay_days=1)))
+    assert rows[0]["triggered"] and rows[1]["order_cap"] == 1
+    assert rows[2]["action"] == -3 and rows[2]["order_triggered"]
+    assert rows[2]["order_cap"] == pytest.approx(.08 / rows[0]["volatility"])
+
+
+@pytest.mark.parametrize("gold", [{**EXTENDED, 115: dict(open=10, high=10.41, close=10.4)}],
+                         indirect=True)
+def test_guard_release(gold):
+    rows = events(gold[1]("G09", next_session="2019-03-04"))
+    assert rows[0]["triggered"] and rows[1]["guarded"]
+    for index in (4, 9):
+        assert rows[index]["actual_risk"] > .08 and rows[index]["guarded"]
+    assert rows[14]["actual_risk"] <= .08 and rows[14]["released"] and not rows[14]["guarded"]
+    assert any(row["triggered"] for row in rows[15:])
+
+
+@pytest.mark.parametrize("gold", [{**EXTENDED, **{i: dict(open=10, low_limit=10, low=10,
+                          high=10, close=10) for i in range(111, 116)}}], indirect=True)
+def test_guard_pending(gold):
+    rows = events(gold[1]("G09", next_session="2019-03-04"))
+    assert rows[4]["guarded"] and not rows[4]["released"]
+    assert rows[4]["decision"] == 3 and rows[6]["action"] == -3
+
+
+EIGHTY = guard_case(.2 * 500000 / (1000000 - 300.025))
+for idx in range(109):
+    width = (20 * .12485 - (10.02 - FLAT)) / 19
+    EIGHTY[idx].update(high=FLAT + width/2, low=FLAT - width/2)
+
+
+@pytest.mark.parametrize("gold", [EIGHTY], indirect=True)
+def test_guard_eighty(gold):
+    row = events(gold[1]("G09"))[0]
+    assert row["order_vol"] == pytest.approx(.2)
+    assert row["raw_order"] == 80000 and row["order_triggered"]
+    assert row["order_cap"] == pytest.approx(.4) and row["actual_fill"] == 39900
+
+
+@pytest.mark.parametrize("gold", [TWENTY], indirect=True)
+def test_turtle_reference(gold):
+    root, run = gold
+    original, managed = run("G04"), run("G08")
+    assert not cli(root, SCRIPTS + "research/market_data/cli.py", "coverage",
+                   "--root", ".local/market-data", "--config", "run.json")["missing"]
+    cli(root, LOCAL, "verify", "--source", managed)
+    cli(root, LOCAL, "read", "--source", managed, "--table", "balances")
+    result = rounds(root, managed, "--turtle-reference", original)["turtle_reference"]
+    row, = result["windows"]
+    assert row["original"]["before"] == row["managed"]["before"] == 1000000
+    assert row["original"]["after"] == pytest.approx(1000000 + rounds(root, original)["net"])
+    assert result["loss_reduction"] == pytest.approx(1-row["managed"]["return"]/row["original"]["return"])
+    assert result["profit_retention"] is None
+    assert result["original"]["package"] == signature(original)
+    assert result["managed"]["package"] == signature(managed)
+    assert result["interventions"]["reductions"] == 1
+
+
+@pytest.mark.parametrize("gold", [{**split_case(), **WIDE}], indirect=True)
+def test_window_split(gold):
+    root, run = gold
+    original, managed = [run(group, next_session="2022-01-24") for group in ("G04", "G09")]
+    result = rounds(root, managed, "--turtle-reference", original)["turtle_reference"]
+    assert result["windows"][0]["original"]["before"] == 1000000
+    assert result["windows"][0]["original"]["after"] == pytest.approx(
+        1000000 + rounds(root, original)["net"])
+
+
+@pytest.mark.parametrize("gold", [{"cycle": []}], indirect=True)
+def test_window_empty(gold):
+    root, run = gold
+    managed = run("G07")
+    result = rounds(root, managed, "--turtle-reference", run("G04"))["turtle_reference"]
+    assert result["status"] == "evidence_insufficient" and not result["windows"]
+    assert result["profit_retention"] is result["loss_reduction"] is None
+    assert result["proportional"] is None
+
+
+def test_window_mismatch(gold):
+    root, run = gold
+    managed = run("G08")
+    for other, why in [(run("G05"), "G04"), (run("G04", one_way_slippage=.001), "one_way_slippage"),
+                       (run("G04", next_session="2019-01-15"), "next_session"),
+                       (run("G04", drift=True), "snapshot")]:
+        error = cli(root, ANALYZE, "metric", "--metric", "rounds", "--package", managed,
+                    "--turtle-reference", other, ok=False)
+        assert why in error
+
+
+# Two isolated breakouts. The first exits up despite the low close that day.
+def two_windows():
+    days = pd.bdate_range("2018-01-01", periods=266).strftime("%Y-%m-%d").tolist()
+    flat = 10 / (1 + (.08 / .6) * (40 / 252) ** .5)
+    spread = (20 * .19975 - (10.02 - flat)) / 19
+    case = {i: dict(open=flat, close=flat, low=flat-spread/2, high=flat+spread/2)
+            for i in range(len(days))}
+    for i, price in ((109, 10.015), (259, 8.)):
+        case[i] = dict(open=flat, low=flat-.01, high=10.01, close=10.)
+        case[i+1] = dict(open=10., low=8.9, high=10.01, close=9.)
+        case[i+2] = dict(open=price, low=min(price, flat)-.01, high=max(flat, price)+.01, close=flat)
+    case.update(days=days)
+    return case
+
+
+@pytest.mark.parametrize("gold", [two_windows()], indirect=True)
+def test_window_signed(gold):
+    root, run = gold
+    original, managed = [run(group, next_session="2019-02-01") for group in ("G04", "G07")]
+    result = rounds(root, managed, "--turtle-reference", original)["turtle_reference"]
+    first, second = result["windows"]
+    assert first["original"]["return"] > 0 > second["original"]["return"]
+    assert first["original"]["exit"]["open"] == 10.015
+    assert result["profit_retention"] == pytest.approx(.6)
+    assert result["loss_reduction"] == pytest.approx(.4, abs=.0001)
+    assert result["flat"] and result["status"] == "complete"
+    # Separate starting balances after the first gain cause a small real difference.
+    assert not result["proportional"]
+
+
+GAP = {i: dict(open=9.54, close=9.54, low=9.385, high=9.695) for i in range(109)}
+GAP[109] = dict(open=9.54, low=9.53, high=10.01)
+GAP[111] = dict(open=14, high=14.01)
+
+
+@pytest.mark.parametrize("gold", [GAP], indirect=True)
+def test_open_limited_add(gold):
+    root, run = gold
+    original, candidate = [run(group, cut="2019-01-01") for group in ("G04", "G08")]
+    rows = events(candidate)
+    assert rows[0]["signal_limited"] == 0 and rows[0]["signal"] == 2
+    assert 0 < rows[1]["actual_fill"] < rows[0]["planned"]
+    result = rounds(root, candidate, "--turtle-reference", original)["turtle_reference"]
+    assert result["unclosed"] and not result["windows"]
+    assert result["interventions"]["restricted_adds"] == 1
+    assert result["interventions"]["events"][0]["reason"] == "open_cap"
+
+
+# Round one earns 0.6671114% on 500 lots. Round two trades 503 vs 301 lots,
+# so the ratios are identical only if each account uses its own starting value.
+EXACT = two_windows()
+EXACT[111].update(open=10.145509579993531, high=10.16)
+
+
+@pytest.mark.parametrize("gold", [EXACT], indirect=True)
+def test_window_proportional(gold):
+    root, run = gold
+    original, managed = [run(group, next_session="2019-02-01") for group in ("G04", "G07")]
+    result = rounds(root, managed, "--turtle-reference", original)["turtle_reference"]
+    assert result["profit_retention"] == pytest.approx(.6)
+    assert result["loss_reduction"] == pytest.approx(.4)
+    assert result["proportional"] is True
