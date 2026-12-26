@@ -45,6 +45,7 @@ def account(scenario):
     return dict(
         metrics=calculate_return_metrics(series),
         average_weights=weights.mean().to_dict(),
+        available_cash_ratio=float((balance.aval_cash / balance.total_value).mean()),
         cash_ratio=float((balance.cash / balance.total_value).mean()),
         fees=float(trades.commission.sum()),
         slippage=float(impact),
@@ -66,6 +67,24 @@ def history(scenario):
     raise ValueError("missing allocation history")
 
 
+def pool_id(symbols):
+    core = {"513100.XSHG", "518880.XSHG"}
+    red = core | {"512890.XSHG"}
+    ten = red | {"511260.XSHG"}
+    thirty = red | {"511090.XSHG"}
+    meal = {"159985.XSHE"}
+    pools = (
+        core | {"159819.XSHE"},
+        red,
+        ten,
+        ten | meal,
+        core | {"511010.XSHG"},
+        thirty,
+        thirty | meal,
+    )
+    return next((name for name, pool in zip("ABCDEFG", pools) if symbols == pool), "?")
+
+
 def compare_allocation(left, right):
     for p in (left, right):
         if p.strategy_id != "strategy-002" or "allocation_group" not in p.params:
@@ -79,6 +98,8 @@ def compare_allocation(left, right):
         or any(p["allocation_group"] != "04" for p in (a, b))
     ):
         raise ValueError("pool comparison requires distinct pools and 04")
+    if "".join(map(pool_id, pools)) not in ("BA", "CB", "DC", "FC", "GF", "GD"):
+        raise ValueError("not an approved single change in pool")
     if provenance(left)[1:] != provenance(right)[1:]:
         raise ValueError("allocation code mismatch")
     for field in (set(a) | set(b)) - {"universe", "allocation_group"}:

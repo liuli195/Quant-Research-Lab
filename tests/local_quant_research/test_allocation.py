@@ -330,6 +330,8 @@ def test_pool(allocation, pool):
     if pool == POOLS[0]:
         assert info["portfolio_vol"] > 0.12
         assert info["scale"] < 0.67
+    if pool == POOLS[6]:
+        assert "single change" in compare_pools(root, p, run("04"), ok=False)
     if pool == POOLS[1]:
         other = run("04")
         assert (
@@ -355,7 +357,8 @@ def compare_pools(root, p, other, ok=True):
     )
 
 
-def test_allocation_report(allocation, repo_root):
+@pytest.mark.parametrize("pool", [POOLS[0], POOLS[6]])
+def test_allocation_report(allocation, repo_root, pool):
     from scripts.research.market_data.benchmark_sets import (
         BENCHMARK_IDS,
         write_benchmark_set,
@@ -366,7 +369,7 @@ def test_allocation_report(allocation, repo_root):
     )
 
     root, run = allocation
-    base = run("04")
+    base = run("04", assets=pool)
     plan = _standard_plan_document()
     plan.update(strategy_id="strategy-002", baseline_config="baseline.json")
     plan["scenarios"] = json.loads(
@@ -383,7 +386,7 @@ def test_allocation_report(allocation, repo_root):
     expanded = cli(root, ANALYZE, "expand", *flags)
     packages = [base]
     for spec in expanded["scenarios"][1:]:
-        packages.append(run("04", **spec["params"]))
+        packages.append(run("04", assets=pool, **spec["params"]))
     dates = pd.to_datetime(pd.read_parquet(base / "data/results.parquet").time)
     data = write_benchmark_set(
         market_data_root=root / ".local/market-data",
