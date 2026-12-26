@@ -1587,7 +1587,11 @@ def run_standard_analysis(
         if reference:
             if reference_prior and open_package_source(reference_prior).content_sha256 != reference.params.get("prior_sha256"):
                 raise UnifiedAnalysisError("reference prior changed")
-        if prior_path is not None:
+        if prior_path is not None and "allocation_group" in baseline.params:
+            from .allocation_validation import sources
+            for package in final_packages:
+                sources(package, prior_path)
+        elif prior_path is not None:
             from .package_source import open_package_source
             if open_package_source(prior_path).content_sha256 != baseline.params["prior_sha256"]:
                 raise UnifiedAnalysisError("prior package changed")

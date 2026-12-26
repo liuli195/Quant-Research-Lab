@@ -50,7 +50,8 @@ def allocation(repo_root, isolated_research_repo, request):
         .tolist()
     )
     if style == "validation":
-        days = pd.bdate_range(end="2025-12-31", periods=130).strftime("%Y-%m-%d").tolist()
+        days = pd.bdate_range(end="2021-02-26", periods=101).strftime("%Y-%m-%d").tolist()
+        days += ["2024-01-02"] + pd.bdate_range(end="2025-12-31", periods=28).strftime("%Y-%m-%d").tolist()
         holidays = {"04-06", "06-19", "09-25", "05-01", "05-04", "05-05"}
         days += [
             d for d in pd.bdate_range("2026-01-05", "2026-12-25").strftime("%Y-%m-%d")
@@ -78,15 +79,15 @@ def allocation(repo_root, isolated_research_repo, request):
                         security=symbol,
                         event_type="split" if split else "cash_dividend",
                         announcement_date=days[104 if split else 98],
-                        record_date=days[102],
-                        ex_date=days[103],
-                        effective_date=days[103],
+                        record_date=days[132 if style == "validation" and not split else 102],
+                        ex_date=days[133 if style == "validation" and not split else 103],
+                        effective_date=days[133 if style == "validation" and not split else 103],
                         pay_date=""
                         if split
                         else (
                             "2024-05-28"
                             if style == "trading" and symbol == B
-                            else days[106 + j % 3]
+                            else days[(136 if style == "validation" else 106) + j % 3]
                         ),
                         status="active",
                         knowledge_cutoff_date=days[-1],
@@ -104,7 +105,7 @@ def allocation(repo_root, isolated_research_repo, request):
                     last /= ratio
                     if (style == "bad" and symbol == R) or reference:
                         last -= 0.0185
-                if i == 103 and symbol in (B, L, S):
+                if i == (133 if style == "validation" else 103) and symbol in (B, L, S):
                     last -= 0.833
                 close = (
                     10 * np.exp((0.005 * 2 ** (j % 3)) * (i % 2)) if i < 99 else last
@@ -367,6 +368,7 @@ def compare_pools(root, p, other, ok=True):
         other,
         "--table",
         "allocation",
+        *(["--prior-package", root / "sources.json"] if (root / "sources.json").exists() else []),
         ok=ok,
     )
 
@@ -405,7 +407,8 @@ def check_report(allocation, repo_root, pool, group, phase):
         refs = {}
         for row in plan["scenarios"]:
             key = row["scenario_id"]
-            refs[key] = prior_ref(run(group, assets=pool, limit=130, scenario_id=key,
+            refs[key] = prior_ref(root, run(group, assets=pool, limit=130, scenario_id=key,
+                                      start_date="2024-01-02",
                                       **row["overrides"]))
         options = dict(phase=phase, prior_runs=refs, start_date="2026-01-05")
     base = run(group, assets=pool, **options)
@@ -441,6 +444,7 @@ def check_report(allocation, repo_root, pool, group, phase):
             )
             for i, d in enumerate(dates)
             for name in BENCHMARK_IDS
+            if not (options and i == 5 and name == BENCHMARK_IDS[1])
         ],
         sources=_benchmark_sources(),
         start_date=dates.iloc[0].date(),
@@ -453,6 +457,7 @@ def check_report(allocation, repo_root, pool, group, phase):
         *flags,
         "--benchmark-manifest",
         data.root / "manifest.json",
+        *(["--prior-package", root / "sources.json"] if options else []),
         *(arg for p in packages for arg in ("--package", p)),
     )
     workspace = root / ".local/standard-strategy-analysis" / out["analysis_id"]
@@ -465,7 +470,14 @@ def check_report(allocation, repo_root, pool, group, phase):
     )
     if options:
         assert result["validation"]["phase"] == phase
-        assert "238" in (root / delivery["report"]).read_text(encoding="utf8")
+        assert result["benchmarks"]["alignment"]["common_samples"] == 237
+        balance = pd.read_parquet(base / "data/balances.parquet").tail(238)
+        assert balance.iloc[3].cash > balance.iloc[3].aval_cash
+        assert balance.iloc[9].cash == pytest.approx(balance.iloc[9].aval_cash)
+        text = (root / delivery["report"]).read_text(encoding="utf8")
+        assert "238" in text and "修复" in text and "平均仓位" in text
+        for security, pnl in result["validation"]["accounts"]["baseline"]["pnl"].items():
+            assert security in text and f"{pnl:.2f}" in text
         assert result["baseline"]["metrics"]["observations"] == 238
         assert result["pre_vibe_recommendation"]["decision"] == "validation_only"
     else:
@@ -568,8 +580,16 @@ def test_prefix_and_boundary(allocation):
     assert "evidence_insufficient" in run("06", start_date="2024-04-26", ok=False)
     assert "mismatch" in compare_pools(root, full, run("04", limit=111), ok=False)
 
-def prior_ref(path):
-    return {path.name: json.loads((path / "manifest.json").read_text())["package_sha256"]}
+def prior_ref(root, path):
+    manifest = root / "sources.json"
+    files = json.loads(manifest.read_text()) if manifest.exists() else {}
+    digest = json.loads((path / "manifest.json").read_text())["package_sha256"]
+    start = json.loads((path / "config/scenario.json").read_text())["start_date"]
+    moved = root / ("renamed-" + str(len(files)))
+    path.rename(moved)
+    files[digest] = moved.name
+    manifest.write_text(json.dumps(files))
+    return {start: digest}
 
 
 @pytest.mark.parametrize("allocation", ["validation"], indirect=True)
@@ -578,8 +598,8 @@ def test_independent(allocation):
     def independent(group):
         old = run(group, limit=130)
         return run(group, offset=15, phase="independent", start_date="2026-01-05",
-                   prior_runs={"baseline": prior_ref(old)})
-    first, second = independent("04"), independent("03")
+                   prior_runs={"baseline": prior_ref(root, old)})
+    first, second = independent("05"), independent("03")
     compare = compare_pools(root, first, second)
     assert compare["phase"] == "independent"
     values = []
@@ -599,11 +619,51 @@ def test_independent_rejections(allocation):
     assert "evidence_insufficient" in run("03", ok=False)
     opts = dict(phase="independent", start_date="2026-01-05")
     assert "evidence_insufficient" in run("03", ok=False, **opts)
-    opts["prior_runs"] = {"baseline": prior_ref(past)}
+    opts["prior_runs"] = {"baseline": prior_ref(root, past)}
     for changes in (dict(offset=31), dict(limit=367), dict(commission=0.0009)):
         assert "evidence_insufficient" in run("03", ok=False, **opts, **changes)
-    wrong = run("04", **opts)
+    assert "evidence_insufficient" in run("04", ok=False, **opts)
+    wrong = run("05", **opts)
     correct = run("03", **opts)
     assert "prior mismatch" in compare_pools(root, wrong, correct, ok=False)
-    assert "mismatch" in compare_pools(root, wrong, past, ok=False)
+    moved = next(root.glob("renamed-*"))
+    assert "mismatch" in compare_pools(root, wrong, moved, ok=False)
 
+
+@pytest.mark.parametrize("allocation", ["validation"], indirect=True)
+def test_window_matrix(allocation, repo_root):
+    """Expand only: twelve independent accounts cover all original start dates."""
+    from tests.quant_analysis.test_unified_analysis import _standard_plan_document
+
+    root, run = allocation
+    run("03", limit=130)
+    scene = json.loads((root / "case.json").read_text())
+    with (root / "prices.csv").open() as source:
+        days = [r["date"] for r in csv.DictReader(source) if r["security"] == G]
+    scene.update(calendar=days, start_date="2026-01-05", end_date=days[-1], phase="independent")
+    plan = _standard_plan_document()
+    plan.update(strategy_id="strategy-002", baseline_config="baseline.json")
+    plan["scenarios"] = json.loads(
+        (repo_root / SCRIPTS / "../references/gold-plan.json").read_text()
+    )["scenarios"][:4]
+    plan["analyses"]["fixed_periods"] = [dict(id="all", start=days[130], end=days[-1])]
+    (root / "plan.json").write_text(json.dumps(plan))
+    count = original = 0
+    for pool, group in [(p, "04") for p in POOLS] + [(POOLS[0], g) for g in ("01", "02", "03", "05", "06")]:
+        starts = []
+        if pool == POOLS[4]:
+            starts.append("2014-01-02")
+        if pool in POOLS[:5]:
+            starts.append("2021-02-26")
+        if group == "04" and pool not in (POOLS[1], POOLS[4]):
+            starts.append("2024-01-02")
+        refs = {item["scenario_id"]: {start: f"{100*i+j:064x}" for j, start in enumerate(starts)}
+                for i, item in enumerate(plan["scenarios"])}
+        scene.update(prior_runs=refs, allocation_group=group,
+                     universe=[dict(security=s, asset_group="etf") for s in pool])
+        (root / "baseline.json").write_text(json.dumps(scene))
+        for row in cli(root, ANALYZE, "expand", "--repository", root,
+                       "--analysis-plan", "plan.json")["scenarios"]:
+            count += 1
+            original += len(row["params"]["prior_runs"][row["scenario_id"]])
+    assert (count, original) == (48, 64)

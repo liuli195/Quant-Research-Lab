@@ -85,7 +85,7 @@ def pool_id(symbols):
     return next((name for name, pool in zip("ABCDEFG", pools) if symbols == pool), "?")
 
 
-def compare_allocation(left, right):
+def compare_allocation(left, right, prior_path=None):
     for p in (left, right):
         if p.strategy_id != "strategy-002" or "allocation_group" not in p.params:
             raise ValueError("expected 002 allocation package")
@@ -112,7 +112,7 @@ def compare_allocation(left, right):
     for field in (set(a) | set(b)) - {"universe", "allocation_group", "prior_runs"}:
         if a.get(field) != b.get(field):
             raise ValueError("allocation mismatch at " + field)
-    x, y = map(load_package_scenario, (left, right))
+    x, y = (load_package_scenario(p, prior_path) for p in (left, right))
     hx, hy = map(history, (x, y))
     if (
         not x.returns.index.equals(y.returns.index)

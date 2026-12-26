@@ -1,30 +1,27 @@
-"""Match each 002 validation account to its own frozen experiment evidence."""
+"""Match each validation account against explicitly supplied experiment packages."""
 
+import hashlib
 import json
+from pathlib import Path
+
+from scripts.research.local_quant_research.allocation_window import FIRST, check_window
 
 from .holdout import provenance
 from .package_source import open_package_source
-from scripts.research.local_quant_research.allocation_window import FIRST, check_window
 
 
-def _code_matches(old, new):
-    before, after = provenance(old)[1:], provenance(new)[1:]
-    if before == after:
-        return True
-    # Reviewed transition from 5506518. All other execution sources must match.
-    strategy = "joinquant/strategies/strategy-002/research/allocation.py"
-    window = "scripts/research/local_quant_research/allocation_window.py"
-    def files(version):
-        return {f["path"]: f["sha256"] for f in version[1]}
+# Frozen execution file lists. Analysis code and package locations are not part of them.
+ORIGINAL = "e15b2805c765a46ba4db24e8ede3a1fc81ea01122344cb812fb41ab9b7ee3c68"
+VALIDATOR = "f73cf65740d0d88db2a1cabb01c46f451868bc46779c93fe9f6132080eaed16a"
 
-    left, right = files(before), files(after)
-    return (
-        before[0] == after[0] and before[2] == after[2]
-        and left.pop(strategy, None) == "69a97538e94dfd8f3ec5a619ffd4cb9f0bf99fba8c2b955d1a36c3d4d51054d7"
-        and right.pop(strategy, None) == "e32750b7323c4bfbe83ddb331c9b2e989b574e6aeb8a2e9a3816c5c975306cc8"
-        and right.pop(window, None) == "6c561dc55cea61dd0fd912c3f4a977a24ca4fc864a8f1625633ecceb2f921ce4"
-        and left == right
-    )
+
+def _version(package):
+    _, strategy, files, inputs = provenance(package)
+    sources = {f["path"]: f["sha256"] for f in files}
+    version = hashlib.sha256(json.dumps(sources, sort_keys=True).encode()).hexdigest()
+    if strategy.get("module") != "allocation" or inputs or len(sources) != len(files):
+        raise ValueError("unexpected allocation source")
+    return version
 
 
 def _batches(package):
@@ -37,28 +34,41 @@ def _settings(params):
     return {k: v for k, v in params.items() if k not in variable}
 
 
-def _prior(package, run, digest):
-    path = package.root.parent / run
-    if path.resolve().parent != package.root.parent:
-        raise ValueError("invalid allocation prior location")
-    old = open_package_source(path)
-    a, b = old.params, package.params
-    if (old.content_sha256 != digest or old.strategy_id != "strategy-002"
-            or a.get("phase") != "experiment" or a["end_date"] != "2025-12-31"
-            or _settings(a) != _settings(b) or not _code_matches(old, package)):
-        raise ValueError(f"allocation prior mismatch: {run}")
-    history = b["calendar"][:b["calendar"].index(FIRST)]
-    if a["calendar"][-len(history):] != history or _batches(old) != _batches(package):
-        raise ValueError(f"allocation prior history mismatch: {run}")
-    return old
+def prior_paths(manifest):
+    if not manifest:
+        raise ValueError("allocation requires --prior-package mapping")
+    paths = json.loads(manifest.read_text(encoding="utf8"))
+    if not isinstance(paths, dict) or not all(isinstance(p, str) for p in paths.values()):
+        raise ValueError("invalid prior package mapping")
+    return {digest: manifest.parent / Path(path) for digest, path in paths.items()}
 
 
-def validate(package, scenario):
-    params = scenario.params
+def sources(package, manifest):
+    params = package.params
     check_window(params)
-    for run, digest in params["prior_runs"][package.scenario_id].items():
-        _prior(package, run, digest)
-    if list(scenario.returns.index.strftime("%Y-%m-%d")) != params["calendar"][-238:]:
+    if _version(package) != VALIDATOR:
+        raise ValueError("unexpected allocation validation version")
+    history = params["calendar"][:params["calendar"].index(FIRST)]
+    paths = prior_paths(manifest)
+    result = []
+    for start, digest in params["prior_runs"][package.scenario_id].items():
+        if digest not in paths:
+            raise ValueError(f"missing allocation prior: {start}")
+        old = open_package_source(paths[digest])
+        original = old.params
+        if (old.content_sha256 != digest or old.strategy_id != "strategy-002"
+                or original.get("phase") != "experiment" or original["end_date"] != "2025-12-31"
+                or original["start_date"] != start or _settings(original) != _settings(params)
+                or _version(old) not in (ORIGINAL, VALIDATOR)):
+            raise ValueError(f"allocation prior mismatch: {start}")
+        if original["calendar"][-len(history):] != history or _batches(old) != _batches(package):
+            raise ValueError(f"allocation prior history mismatch: {start}")
+        result.append(old)
+    return result
+
+
+def validate(package, scenario, manifest):
+    sources(package, manifest)
+    if list(scenario.returns.index.strftime("%Y-%m-%d")) != scenario.params["calendar"][-238:]:
         raise ValueError("unexpected independent dates")
     return scenario
-

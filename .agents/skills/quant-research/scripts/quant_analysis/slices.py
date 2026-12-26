@@ -50,6 +50,7 @@ def register(commands):
     p.add_argument("--start")
     p.add_argument("--end")
     q = commands.add_parser("compare")
+    q.add_argument("--prior-package", type=Path)
     q.add_argument("--other", type=Path, required=True)
     q.add_argument(
         "--table", choices=(*DIMENSIONS, "signals", "performance", "allocation"), required=True
@@ -68,7 +69,7 @@ def compare_table(args):
     paths = [args.package, args.other]
     if args.table == "allocation":
         from .allocation import compare_allocation
-        return compare_allocation(*(open_package_source(p) for p in paths))
+        return compare_allocation(*(open_package_source(p) for p in paths), prior_path=args.prior_package)
     docs = [validate(p) for p in paths]
     if len({condition(read(p / "config/scenario.json")) for p in paths}) != 1:
         raise ValueError("different experimental conditions")
@@ -197,7 +198,7 @@ def metric(args):
     if (getattr(args, "edge_reference", None) or getattr(args, "reference", None) or getattr(args, "turtle_reference", None)) and args.metric != "rounds":
         raise ValueError("reference requires rounds")
     validated = None
-    if package.params.get("gold_group") and package.params.get("phase") in ("carry", "independent"):
+    if (package.params.get("gold_group") or package.params.get("allocation_group")) and package.params.get("phase") in ("carry", "independent"):
         validated = core.load_package_scenario(package, args.prior_package)
         require_coverage({"start": validated.params["start_date"], "end": validated.params["end_date"]},
                          start=args.start, end=args.end)
@@ -224,6 +225,13 @@ def metric(args):
     if args.metric == "contribution":
         if args.by_year or args.start or args.end:
             raise ValueError("contribution requires the full period")
+        if validated and package.params.get("allocation_group"):
+            from .allocation import account
+            pnl = account(validated)["pnl"]
+            if args.security and args.security not in pnl:
+                raise ValueError("unknown security")
+            return dict(unit="CNY", rows=[dict(security=s, net=v) for s, v in pnl.items()
+                                          if not args.security or s == args.security])
         if validated:
             symbol = package.params["universe"][0]["security"]
             if args.security and args.security != symbol:
@@ -327,6 +335,9 @@ def calculate(args):
         for name in ("prior_package", "reference_prior", "turtle_reference", "edge_reference"):
             if getattr(args, name, None):
                 sources.append(getattr(args, name))
+        if getattr(args, "prior_package", None) and args.prior_package.is_file():
+            from .allocation_validation import prior_paths
+            sources.extend(prior_paths(args.prior_package).values())
         if any(args.out.resolve().is_relative_to(p.resolve()) for p in sources):
             raise ValueError("output cannot modify input package")
         save(args.out, result)
