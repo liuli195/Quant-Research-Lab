@@ -1452,7 +1452,7 @@ def test_edge_recover_hold(gold):
     assert rows[1]["actual_fill"] == 39900
     assert rows[6]["actual_fill"] < 0
     assert rows[41]["actual_fill"] > 0
-    assert rows[41]["plan_row"] == 40
+    assert rows[41]["plan_row"] == 40 and rows[41]["limit_reason"] == "restore"
 
 
 def test_edge_hold_history(gold):
@@ -1460,3 +1460,14 @@ def test_edge_hold_history(gold):
     rows = events(run("G10", start_date="2018-08-06"))
     assert rows[0]["weekly_vol"] is None and not rows[0]["actual_fill"]
     assert "invalid_weekly_conditions" in run("G10", ok=False, next_session=None)
+
+
+@pytest.mark.parametrize("gold", [{**split_case(), **WIDE}], indirect=True)
+def test_edge_split(gold):
+    package = gold[1]("G10", next_session="2022-01-24")
+    rows = events(package)
+    orders = pd.read_parquet(package / "data/orders.parquet")
+    assert abs(rows[5]["actual_fill"]) == orders.iloc[1].filled > 0
+    assert rows[2]["original_target"] == 1
+    assert rows[5]["limit_reason"] == "risk_cut"
+    assert orders.iloc[1].commission == pytest.approx(max(5, orders.iloc[1].filled * orders.iloc[1].price * .0001))

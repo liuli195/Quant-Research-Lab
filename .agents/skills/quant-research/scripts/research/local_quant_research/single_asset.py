@@ -180,6 +180,17 @@ def events(prepared, execution, name, *, prices=(), quantities=(), exclude=()):
         details = {key: float(values[i]) for key, values in trace.items() if key not in exclude}
         if "signal" in execution.primary.trace:
             details["original_signal"] = float(execution.primary.trace["signal"][i])
+        if "plan_row" in details:
+            source = context[int(details["plan_row"])]
+            delta = details["actual_fill"]
+            reason = source.get("plan_reason", "none")
+            if not details["decision"]:
+                reason = "none"
+            elif delta < 0 and reason == "review":
+                reason = "risk_cut"
+            elif delta > 0 and reason == "review":
+                reason = "restore"
+            details.update(limit_reason=reason, limited=details["requested"] < details["original_target"])
         units = float(frame.share_units.iloc[i])
         if units != 1:
             for key in prices:
@@ -257,6 +268,8 @@ def limit_order(view, inputs, params, state, trace, orders):
     pending, = state
     decision, raw, ceiling, requested, source, actual = trace
     i = view.row
+    if i:
+        raw[i], ceiling[i], requested[i], source[i] = raw[i-1], ceiling[i-1], requested[i-1], source[i-1]
     if plans[i, 0] >= 0:
         pending[:] = plans[i]
     if pending[0] < 0:
@@ -295,6 +308,7 @@ def limited_program(prepared, targets):
     for i, (target, info) in enumerate(zip(targets, context)):
         due = i + costs[3]
         if target >= 0 and due < len(frame):
+            info.setdefault("plan_reason", "review" if i else "entry")
             plans[due] = target, info["cap"], i
     fields = ("decision", "original_target", "frozen_cap", "requested", "plan_row", "actual_fill")
     return OrderProgram("single_asset", limit_order, limit_fill, None,

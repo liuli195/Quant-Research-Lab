@@ -699,7 +699,7 @@ class Rotation:
 
     def build_extensions(self, prepared, execution):
         if prepared.primary_program.program_id == "single_asset":
-            return single_asset.events(prepared, execution, "rotation")
+            return single_asset.events(prepared, execution, "rotation", quantities=("actual_fill",))
         dates, plans = prepared.context
         trace = execution.final.trace
         values = execution.final.ledger.value["total_value"]
