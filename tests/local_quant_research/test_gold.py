@@ -1394,3 +1394,23 @@ def test_window_signed(gold):
     assert result["profit_retention"] == pytest.approx(.6)
     assert result["loss_reduction"] == pytest.approx(.4, abs=.0001)
     assert result["flat"] and result["status"] == "complete"
+    # Separate starting balances after the first gain cause a small real difference.
+    assert not result["proportional"]
+
+
+GAP = {i: dict(open=9.54, close=9.54, low=9.385, high=9.695) for i in range(109)}
+GAP[109] = dict(open=9.54, low=9.53, high=10.01)
+GAP[111] = dict(open=14, high=14.01)
+
+
+@pytest.mark.parametrize("gold", [GAP], indirect=True)
+def test_open_limited_add(gold):
+    root, run = gold
+    original, candidate = [run(group, cut="2019-01-01") for group in ("G04", "G08")]
+    rows = events(candidate)
+    assert rows[0]["signal_limited"] == 0 and rows[0]["signal"] == 2
+    assert 0 < rows[1]["actual_fill"] < rows[0]["planned"]
+    result = rounds(root, candidate, "--turtle-reference", original)["turtle_reference"]
+    assert result["unclosed"] and not result["windows"]
+    assert result["interventions"]["restricted_adds"] == 1
+    assert result["interventions"]["events"][0]["reason"] == "open_cap"

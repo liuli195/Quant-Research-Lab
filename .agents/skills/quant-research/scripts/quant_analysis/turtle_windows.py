@@ -36,6 +36,33 @@ def _validate(package, reference):
     return left, right
 
 
+def _intervention(info, status, cash, params, fee):
+    action, raw = info["action"], info.get("raw_order", 0.)
+    filled = info.get("actual_fill", 0.)
+    if action != -3 and (action <= 0 or raw <= filled):
+        return None
+    blocked = info["decision"] in (2, 3, 5, 7)
+    if blocked:
+        reason = status
+    elif action == -3:
+        reason = "reduce" if filled else "cap_already_met"
+    else:
+        # Compare with the affordable original order at this open, in real shares.
+        price = info["open_price"] * (1 + params["one_way_slippage"])
+        affordable = min((cash-params["minimum_fee"])/price, cash/(price*(1+params["commission"])))
+        capacity = max(0, int(affordable / 100)) * 100
+        if filled >= capacity:
+            reason = "cash"
+        elif info["order_limited"] == 1:
+            reason = "signal_limit"
+        else:
+            reason = "open_cap"
+    return dict(action=action, decision=status, raw=raw, filled=filled, reason=reason,
+                limited=info.get("order_limited"), cap=info.get("order_cap"), fee=fee,
+                restricted_add=(action == 2 and reason in ("signal_limit", "open_cap"))
+                               or (action == -3 and raw > 0 and not blocked))
+
+
 def _opens(scenario):
     cash = scenario.balances.set_index("date").cash
     shares = scenario.positions.set_index("date").amount.reindex(cash.index, fill_value=0.)
@@ -50,6 +77,7 @@ def _opens(scenario):
         if not all(evidence[day]) or not math.isfinite(price) or price <= 0:
             raise ValueError("missing open or history")
         before = previous_cash + previous_shares * ratio * price
+        available = previous_cash
         previous_cash, previous_shares = cash.at[event.date], shares.at[event.date]
         after = previous_cash + previous_shares * price
         order = orders.get(event.date)
@@ -59,11 +87,9 @@ def _opens(scenario):
             raise ValueError("open balances do not reconcile")
         result[day] = dict(before=float(before), after=float(after), fee=fee,
                            slippage=float(shortfall), open=price)
-        action = info["action"]
-        if action == -3 or (action > 0 and info.get("raw_order", 0) > info.get("actual_fill", 0)):
-            changes.append(dict(date=day, action=action, decision=event.reason_code,
-                                raw=info.get("raw_order"), filled=info.get("actual_fill"),
-                                limited=info.get("order_limited"), cap=info.get("order_cap"), fee=fee))
+        change = _intervention(info, event.reason_code, available, scenario.params, fee)
+        if change:
+            changes.append(dict(date=day, **change))
     return result, evidence, changes
 
 
@@ -112,7 +138,7 @@ def compare_windows(package, scenario, study, reference, original):
         return sum(w["managed"]["return"] for w in selected) / denominator
 
     gain, loss = ratio(1), ratio(-1)
-    proportional = gain is not None and loss is not None and math.isclose(gain, loss, abs_tol=1e-10)
+    proportional = None if gain is None or loss is None else math.isclose(gain, loss, abs_tol=1e-10)
     reduced = [c for c in changes if c["action"] == -3 and c["filled"]]
     return dict(status="complete" if gain is not None and loss is not None else "evidence_insufficient",
                 managed=managed_id, original=original_id, windows=windows, flat=flat,
@@ -121,5 +147,4 @@ def compare_windows(package, scenario, study, reference, original):
                 loss_reduction=None if loss is None else 1-loss,
                 interventions=dict(events=changes, reductions=len(reduced),
                                    reduction_fees=sum(c["fee"] for c in reduced),
-                                   restricted_adds=sum(c["action"] == 2 and c["limited"] == 1
-                                                       for c in changes)))
+                                   restricted_adds=sum(c["restricted_add"] for c in changes)))
