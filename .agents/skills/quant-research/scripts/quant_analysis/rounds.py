@@ -123,11 +123,22 @@ def _ledger(scenario):
         return None
     details = {row.date: json.loads(row.details_json or "{}") for row in events.itertuples()}
     group = scenario.params["gold_group"]
-    managed = group in ("G07", "G08", "G09")
+    controlled = group in ("G10", "G11", "G13")
+    managed = controlled or group in ("G07", "G08", "G09")
+    restorations = []
     fields = {"decision", "open_price"}
     if managed or group in ("G04", "G05", "G06"):
         fields.add("action")
-    if managed:
+    if controlled:
+        for info in details.values():
+            if not isinstance(info, dict) or not {"actual_fill", "limit_reason", "plan_row"} <= info.keys():
+                return None
+            reason = info["limit_reason"]
+            info["action"] = {"stop": -1, "exit": -2, "withdrawal": -2}.get(
+                reason, -3 if info["actual_fill"] < 0 else 1)
+            if reason == "stop":
+                info["protecting"] = details[series.index[int(info["plan_row"])]]["protecting"]
+    if managed and not controlled:
         fields.update(("actual_fill", "raw_order", "order_limited", "order_cap"))
     if any(not isinstance(info, dict) or any(info.get(k) is None for k in fields)
            for info in details.values()):
@@ -178,7 +189,8 @@ def _ledger(scenario):
                                         loss_below_stop=max(0., (stop-price)*shares)))
             else:
                 stop_events.append(dict(day=day.date().isoformat(), status="evidence_insufficient"))
-        if managed and info["actual_fill"] != (order.filled if order else 0):
+        signed = -1 if controlled and order and order.action == "close" else 1
+        if managed and info["actual_fill"] != (signed * order.filled if order else 0):
             raise ValueError("risk execution does not match fill")
         if order:
             if order.action not in ("open", "close") or order.filled <= 0:
@@ -196,6 +208,10 @@ def _ledger(scenario):
                     raise ValueError("inconsistent execution terms")
                 if not buy:
                     _allocate_sale(active, order, day, info["action"] == -3, shares-order.filled)
+            if controlled and buy and info["limit_reason"] == "restore":
+                restorations.append(dict(day=str(day.date()), shares=int(order.filled),
+                                         fee=float(order.commission),
+                                         slippage=float(abs(order.price-info["open_price"]) * order.filled)))
             if buy and not shares:
                 active["entry_weight"] = float(order.price * order.filled / previous)
             if buy and (managed or group in ("G04", "G05")) and not active.get("carried"):
@@ -227,7 +243,11 @@ def _ledger(scenario):
                     _settle_lots(active, float(order.price), float(order.commission))
                 if "action" in fields and info["action"] not in ((-1, -2, -3) if managed else (-1, -2)):
                     raise ValueError("inconsistent exit action")
-                if info.get("action") == -3:
+                if controlled and info["limit_reason"] == "withdrawal":
+                    active["exit"] = "withdrawal"
+                elif controlled and group == "G13" and info["limit_reason"] == "exit":
+                    active["exit"] = "target"
+                elif info.get("action") == -3:
                     active["exit"] = "risk_clear"
                 elif info.get("action") == -1:
                     active["exit"] = "stop"
@@ -247,7 +267,7 @@ def _ledger(scenario):
         if shares:
             signal = info.get("original_signal", info.get("signal"))
             if ("action" in fields and signal in (-1, -2)) or (
-                    "action" not in fields and signal == 0):
+                    (controlled and group == "G13" or "action" not in fields) and signal == 0):
                 active.setdefault("exit_signal", day.date().isoformat())
         previous = value
     net = sum(r["net"] for r in completed) + (active["net"] if active else 0)
@@ -257,7 +277,7 @@ def _ledger(scenario):
         net += cross["net"]
     if abs(opening + net - equity.iloc[-1]) > .01:
         raise ValueError("rounds do not reconcile")
-    return dict(cross_boundary=cross, stop_events=stop_events, rounds=completed, unclosed=active, fees=fees, slippage=slippage,
+    return dict(**({"restorations": restorations} if controlled else {}), cross_boundary=cross, stop_events=stop_events, rounds=completed, unclosed=active, fees=fees, slippage=slippage,
                 traded_value=turnover, turnover=turnover/float(equity.mean()),
                 held_days=int((holdings > 0).sum()), exposure=float((1 - cash/equity).mean()),
                 unfilled=dict(reasons), net=net)
@@ -282,8 +302,18 @@ def study(scenario, metrics):
         return dict(**identity, status="evidence_insufficient", reason="missing_daily_details",
                     performance=metrics(series), years=years, months=months,
                     exclusions=exclusions(series, years, months, [], metrics,
-                                          params["gold_group"] == "G00"))
+                                          params["gold_group"] in ("G00", "G10")))
     result.update(identity, status="complete")
+    quarters = periods(series, "Q", previous, following)
+    result["quarters"] = quarters
+    ranked = sorted((k for k in quarters if quarters[k]["complete"]),
+                    key=lambda k: (-quarters[k]["net_return"], k))
+    result["best_quarter_removed"] = dict(status="evidence_insufficient")
+    if ranked:
+        kept = series[series.index.to_period("Q").astype(str) != ranked[0]]
+        if len(kept):
+            result["best_quarter_removed"] = dict(status="complete", removed=ranked[0],
+                                                  days=len(kept), metrics=metrics(kept))
     completed = result["rounds"]
     wins = [r["net"] for r in completed if r["net"] > 0]
     losses = [-r["net"] for r in completed if r["net"] < 0]
@@ -307,7 +337,7 @@ def study(scenario, metrics):
                   worst_round=min((r["net"] for r in completed), default=None),
                   longest_loss_streak=worst, years=years, months=months,
                   exclusions=exclusions(series, years, months, completed, metrics,
-                                        params["gold_group"] == "G00"))
+                                        params["gold_group"] in ("G00", "G10")))
     return result
 
 

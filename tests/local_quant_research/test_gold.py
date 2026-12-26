@@ -506,7 +506,7 @@ def test_mixed_pressure_rejected(gold):
                                    "--analysis-plan", "plan.json", ok=False)
 
 
-@pytest.mark.parametrize("group", ["G00", "G01", "G02", "G03", "G04", "G05", "G06", "G07", "G08", "G09"])
+@pytest.mark.parametrize("group", ["G00", "G01", "G02", "G03", "G04", "G05", "G06", "G07", "G08", "G09", "G10", "G11", "G12", "G13"])
 @pytest.mark.parametrize("gold", [WIDE], indirect=True)
 def test_group_report(gold, repo_root, group):
     root, run = gold
@@ -1543,6 +1543,9 @@ def test_edge_turtle(gold):
     assert rows[5]["limit_reason"] == "risk_cut"
     assert rows[40]["actual_fill"] > 0 and rows[40]["limit_reason"] == "restore"
     assert rows[40]["units"] == rows[39]["units"] == original[40]["units"]
+    result = rounds(root, package)
+    assert any(r["shares"] == rows[40]["actual_fill"] and r["fee"] >= 5
+               for r in result["restorations"])
     for field in ("units", "stop", "signal"):
         assert [x[field] for x in rows] == [x[field] for x in original]
     cli(root, LOCAL, "verify", "--source", package)
@@ -1632,4 +1635,45 @@ def test_edge_add_cancel(gold):
     assert rows[5]["original_target"] > 0 and rows[5]["actual_fill"] == 0
     delayed = events(gold[1]("G11", execution=dict(additional_delay_days=1)))
     assert delayed[5]["actual_fill"] > 0 and delayed[6]["actual_fill"] < 0
-    assert delayed[6]["requested"] > 0
+    assert delayed[6]["requested"] > 0 and delayed[6]["limit_reason"] == "withdrawal"
+    assert abs(sum(x["actual_fill"] for x in delayed[:7]) - rows[0]["actual_fill"]) <= 100
+
+
+def test_edge_pair(gold):
+    root, run = gold
+    hold = run("G00")
+    capped = run("G10")
+    pair = rounds(root, capped, "--edge-reference", hold)["edge"]
+    assert pair["groups"] == ["G10", "G00"]
+    assert pair["annual_points"] == pytest.approx(
+        100 * (pair["active"]["cagr"] - pair["reference"]["cagr"]))
+    assert pair["drawdown_saved_points"] > 0
+    assert pair["recovery"]["reference"]["status"] == "unrecovered"
+    assert pair["months"]["down"]["count"] == 1
+    assert pair["rolling"]["252"]["status"] == "evidence_insufficient"
+    assert pair["synchronized"]["Q"]["status"] == "evidence_insufficient"
+    wrong = run("G00", execution=dict(additional_delay_days=1))
+    assert "execution" in cli(root, ANALYZE, "metric", "--package", capped, "--metric", "rounds",
+                              "--edge-reference", wrong, ok=False)
+
+
+@pytest.mark.parametrize("gold", [CYCLE], indirect=True)
+def test_edge_matrix(gold):
+    root, run = gold
+    names = ["G00", "G10", "G12", "G13", "G01", "G04", "G11", "G08"]
+    packages = {name: run(name, start_date="2023-01-01", next_session="2026-01-01")
+                for name in names}
+    pairs = [(1, 0), (5, 0), (2, 0), (6, 1), (3, 1), (6, 3), (6, 5),
+             (3, 2), (4, 3), (7, 6)]
+    assert len(pairs) == len(set(pairs)) == 10
+    for i, j in pairs:
+        current, reference = names[i], names[j]
+        result = rounds(root, packages[current], "--edge-reference", packages[reference])
+        pair = result["edge"]
+        assert pair["groups"] == [current, reference]
+        for row in pair["synchronized"].values():
+            assert row["status"] == "complete"
+            assert row["active"]["observations"] == row["reference"]["observations"]
+        assert result["best_quarter_removed"]["days"] < 730
+    assert "unsupported edge pair" in cli(root, ANALYZE, "metric", "--package", packages["G11"],
+        "--metric", "rounds", "--edge-reference", packages["G11"], ok=False)
