@@ -263,7 +263,7 @@ def package_returns(package: PackageSource) -> pd.Series:
         name="return",
     )
     verified = package.capabilities.get("opening", {}).get("verified")
-    if "gold_group" in package.params:
+    if "gold_group" in package.params or "allocation_group" in package.params:
         initial = float(package.params["initial_cash"])
         values = pq.read_table(data / "balances.parquet", columns=["total_value"]).to_pandas()
         if not np.allclose(values.total_value, initial * (1 + cumulative), atol=.01, rtol=0):
@@ -1376,10 +1376,11 @@ def run_standard_analysis(
             raise UnifiedAnalysisError(
                 f"result package parameters differ from analysis plan: {package.scenario_id}"
             )
-    if "all_challenges" in expanded:
+    if "all_challenges" in expanded or "allocation_group" in packages[0].params:
         from .holdout import provenance
         if any(provenance(package) != provenance(packages[0]) for package in packages[1:]):
-            raise UnifiedAnalysisError("single asset snapshot or code mismatch")
+            raise UnifiedAnalysisError("allocation snapshot or code mismatch" if "allocation_group" in packages[0].params
+                                       else "single asset snapshot or code mismatch")
     scenarios = {
         package.scenario_id: load_package_scenario(package, prior_path) for package in packages
     }

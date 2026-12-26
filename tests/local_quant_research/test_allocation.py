@@ -1,0 +1,529 @@
+"""Exercise 002 through public commands with synthetic market data."""
+
+import csv
+import json
+import shutil
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from scripts.research.market_data.contracts import (
+    CORPORATE_ACTION_FIELDS,
+    SnapshotSelection,
+)
+from scripts.research.market_data.query import MARKET_DATA_FIELDS
+from scripts.research.market_data.storage import create_snapshot, import_batch
+from test_gold import cli, LOCAL, SCRIPTS, events
+
+pytestmark = pytest.mark.real
+G, N, A, R, B, L, D, S = (
+    "518880.XSHG",
+    "513100.XSHG",
+    "159819.XSHE",
+    "512890.XSHG",
+    "511260.XSHG",
+    "511090.XSHG",
+    "159985.XSHE",
+    "511010.XSHG",
+)
+
+
+@pytest.fixture
+def allocation(repo_root, isolated_research_repo, request):
+    style = getattr(request, "param", "")
+    root = isolated_research_repo
+    folder = "joinquant/strategies/strategy-002/research"
+    for rel in (SCRIPTS, folder):
+        shutil.copytree(
+            repo_root / rel,
+            root / rel,
+            dirs_exist_ok=True,
+            ignore=shutil.ignore_patterns("__pycache__"),
+        )
+    market = root / ".local/market-data"
+    days = (
+        pd.bdate_range(
+            end="2021-11-15" if style == "reference" else "2024-05-24", periods=120
+        )
+        .strftime("%Y-%m-%d")
+        .tolist()
+    )
+    pool = [G, N, A, R, B, L, D, S]
+    prices = root / "prices.csv"
+    actions = root / "actions.csv"
+    with prices.open("w", newline="") as f, actions.open("w", newline="") as h:
+        out = csv.DictWriter(f, fieldnames=MARKET_DATA_FIELDS)
+        ev = csv.DictWriter(h, fieldnames=CORPORATE_ACTION_FIELDS)
+        out.writeheader()
+        ev.writeheader()
+        for j, symbol in enumerate(pool):
+            split = symbol in (N, R)
+            reference = style == "reference" and symbol == R
+            ratio = 5 if symbol == N else 2
+            if split or symbol in (B, L, S):
+                ev.writerow(
+                    dict(
+                        source_event_id="FUND_DIVIDEND:76583"
+                        if reference
+                        else f"FUND_DIVIDEND:{j + 1}",
+                        security=symbol,
+                        event_type="split" if split else "cash_dividend",
+                        announcement_date=days[104 if split else 98],
+                        record_date=days[102],
+                        ex_date=days[103],
+                        effective_date=days[103],
+                        pay_date=""
+                        if split
+                        else (
+                            "2024-05-28"
+                            if style == "trading" and symbol == B
+                            else days[106 + j % 3]
+                        ),
+                        status="active",
+                        knowledge_cutoff_date=days[-1],
+                        split_ratio=ratio if split else "",
+                        cash_per_share="" if split else 0.833,
+                        source="joinquant.finance.FUND_DIVIDEND",
+                        source_record_sha256="37f8d996789ad7083e43f80415ee3f41c922fa7880ddbbe96f3d40ad6464e88d"
+                        if reference
+                        else str(j) * 64,
+                    )
+                )
+            last = 10.0
+            for i, day in enumerate(days):
+                if i == 104 and split:
+                    last /= ratio
+                    if (style == "bad" and symbol == R) or reference:
+                        last -= 0.0185
+                if i == 103 and symbol in (B, L, S):
+                    last -= 0.833
+                close = (
+                    10 * np.exp((0.005 * 2 ** (j % 3)) * (i % 2)) if i < 99 else last
+                )
+                if isinstance(style, float) and i < 100:
+                    close = 10 * np.exp(style * np.sqrt(39 / 40 / 252) * (i % 2))
+                if style in ("rise", "fall") and i == 99:
+                    close = (15 if style == "rise" else 6) if symbol == A else 10
+                if reference and i == 99:
+                    close = 1.639
+                if style == "trading" and symbol == B and i == 104:
+                    close = 16
+                gap = style == "gap" and symbol == G and i == 106
+                out.writerow(
+                    dict(
+                        date=day,
+                        security=symbol,
+                        open=19 if gap else last,
+                        close=close,
+                        pre_close=last,
+                        high=max(19 if gap else last, close) + 0.01,
+                        low=min(last, close) - 0.01,
+                        paused=int(split and i == 103),
+                        volume=10000,
+                        money=100000,
+                        factor=1,
+                        high_limit=last
+                        if style == "trading" and i == 100 and symbol == L
+                        else 25,
+                        low_limit=0.5,
+                    )
+                )
+                last = close
+    details = dict(
+        source=dict(name="joinquant", environment="research"),
+        asset_type="etf",
+        frequency="1d",
+        price_semantics=dict(fq=None, skip_paused=False),
+    )
+    batch = import_batch(
+        csv_path=prices,
+        corporate_actions_csv_path=actions,
+        root=market,
+        manifest=dict(
+            **details,
+            schema_version=1,
+            fields=list(MARKET_DATA_FIELDS),
+            export_code_sha256="a" * 64,
+            corporate_actions=dict(
+                source=dict(name="joinquant", dataset="finance.FUND_DIVIDEND"),
+                knowledge_cutoff_date=days[-1],
+                status="complete",
+            ),
+        ),
+    )
+    project = json.loads((root / folder / "project-run.json").read_text())
+    project["strategy"]["module"] = "allocation"
+
+    def run(group="03", assets=(G, N, A), ok=True, **changes):
+        calendar = days[: changes.pop("limit", len(days))]
+        selection = SnapshotSelection(
+            **details,
+            securities=tuple(sorted(assets)),
+            start_date=days[0],
+            end_date=calendar[-1],
+            fields=MARKET_DATA_FIELDS,
+        )
+        snap = create_snapshot(
+            batch_ids=(batch.batch_id,), selection=selection, root=market
+        )
+        project.update(
+            snapshot_id=snap.snapshot_id,
+            declared_inputs=[],
+            snapshot_requirements=json.loads(snap.path.read_text())["selection"],
+            scenario_config="case.json",
+        )
+        scenario = dict(
+            project_id="strategy-002",
+            scenario_id="baseline",
+            frequency="day",
+            initial_cash=1000000,
+            start_date=days[100],
+            end_date=calendar[-1],
+            calendar=calendar,
+            universe=[dict(security=s, asset_group="etf") for s in assets],
+            allocation_group=group,
+            phase="experiment",
+            commission=0.0001,
+            one_way_slippage=0.0005,
+            minimum_fee=5,
+            execution=dict(additional_delay_days=0),
+        )
+        scenario.update(changes)
+        (root / "case.json").write_text(json.dumps(scenario))
+        (root / "run.json").write_text(json.dumps(project))
+        result = cli(root, LOCAL, "run", "--config", "run.json", ok=ok)
+        return root / result["run_path"] if ok else result
+
+    return root, run
+
+
+def test_entitlements(allocation):
+    root, run = allocation
+    package = run()
+    cli(root, LOCAL, "verify", "--source", package)
+    p = pd.read_parquet(package / "data/positions.parquet")
+    n = p[p.security == N]
+    assert n.amount.iloc[4] == 5 * n.amount.iloc[0]
+    assert [e["weight"] for e in events(package)[:3]] == pytest.approx(
+        [1 / 7, 2 / 7, 4 / 7]
+    )
+    package = run(assets=(G, N, R, B, D))
+    b = pd.read_parquet(package / "data/balances.parquet")
+    assert b.total_value.iloc[3] == pytest.approx(b.total_value.iloc[2], abs=0.01)
+    pos = pd.read_parquet(package / "data/positions.parquet")
+    shares = pos[pos.security == B].amount.iloc[2]
+    assert b.cash.iloc[3] - b.aval_cash.iloc[3] == pytest.approx(shares * 0.833)
+    assert b.aval_cash.iloc[3] == b.aval_cash.iloc[2]
+    assert b.aval_cash.iloc[7] > b.aval_cash.iloc[6]
+    assert b.total_value.iloc[7] == pytest.approx(b.total_value.iloc[6], abs=0.01)
+
+    assert b.aval_cash.iloc[7] - b.aval_cash.iloc[6] == pytest.approx(shares * 0.833)
+    assert set(pd.read_parquet(package / "data/orders.parquet").security) <= {
+        G,
+        N,
+        R,
+        B,
+        D,
+    }
+    assert (
+        cli(
+            root,
+            SCRIPTS + "research/market_data/cli.py",
+            "coverage",
+            "--root",
+            ".local/market-data",
+            "--config",
+            "run.json",
+        )["missing"]
+        == []
+    )
+    cli(root, LOCAL, "read", "--source", package, "--table", "balances")
+    other = run(assets=(B, R, N, D, G))
+    pd.testing.assert_frame_equal(b, pd.read_parquet(other / "data/balances.parquet"))
+
+
+@pytest.mark.parametrize(
+    "changes,rate,slip,delay",
+    [
+        (dict(commission=0.0002, minimum_fee=10), 0.0002, 0.0005, 0),
+        (dict(one_way_slippage=0.001), 0.0001, 0.001, 0),
+        (dict(execution=dict(additional_delay_days=1)), 0.0001, 0.0005, 1),
+    ],
+)
+def test_execution(allocation, changes, rate, slip, delay):
+    _, run = allocation
+    p = run(assets=(G, N, L, B, S), **changes)
+    b = pd.read_parquet(p / "data/balances.parquet")
+    o = pd.read_parquet(p / "data/orders.parquet")
+    assert o.time.iloc[0][:10] == b.time.iloc[delay][:10]
+    assert o.price.iloc[0] == pytest.approx(10 * (1 + slip))
+    assert o.commission.iloc[0] == pytest.approx(
+        rate * o.price.iloc[0] * o.filled.iloc[0]
+    )
+    assert (b.aval_cash >= 0).all()
+    assert b.aval_cash.iloc[8] == pytest.approx(b.cash.iloc[8])
+    assert b.aval_cash.iloc[6] < b.aval_cash.iloc[7] < b.aval_cash.iloc[8]
+    assert (o.filled % 100 == 0).all()
+
+
+@pytest.mark.parametrize("allocation", ["gap"], indirect=True)
+def test_frozen(allocation):
+    _, run = allocation
+    package = run(execution={"additional_delay_days": 1})
+    o = pd.read_parquet(package / "data/orders.parquet")
+    assert not o.time.str.startswith("2024-05-07").any()
+    assert events(package)[18]["deviation"] < 0.10
+
+
+@pytest.mark.parametrize("allocation", ["trading"], indirect=True)
+def test_sold_rights(allocation):
+    _, run = allocation
+    package = run(assets=(G, B, L, N, R))
+    b = pd.read_parquet(package / "data/balances.parquet")
+    o = pd.read_parquet(package / "data/orders.parquet")
+    p = pd.read_parquet(package / "data/positions.parquet")
+    first = p[p.security == B].amount.iloc[0]
+    assert not ((o.security == L) & (o.time.str[:10] == b.time.iloc[0][:10])).any()
+    assert (o[(o.security == B) & (o.action == "close")].filled > 0).any()
+    assert b.cash.iloc[-1] - b.aval_cash.iloc[-1] == pytest.approx(first * 0.833)
+    batch = o[o.time.str[:10] == b.time.iloc[5][:10]].action.tolist()
+    assert batch[0] == "close" and batch[-1] == "open"
+
+
+@pytest.mark.parametrize("allocation", ["bad"], indirect=True)
+def test_bad_basis(allocation):
+    _, run = allocation
+    assert "evidence_insufficient" in run(assets=(G, N, R), ok=False)
+
+
+@pytest.mark.parametrize("allocation", ["reference"], indirect=True)
+def test_split_reference(allocation):
+    _, run = allocation
+    p = run(assets=(G, N, R))
+    pos = pd.read_parquet(p / "data/positions.parquet")
+    r = pos[pos.security == R]
+    assert r.amount.iloc[4] == 2 * r.amount.iloc[3]
+    assert r.price.iloc[4] == pytest.approx(0.801)
+    assert r.daily_gains.iloc[4] == pytest.approx(
+        r.amount.iloc[3] * (2 * 0.801 - 1.639)
+    )
+
+
+POOLS = [
+    (G, N, A),
+    (G, N, R),
+    (G, N, R, B),
+    (G, N, R, B, D),
+    (G, N, S),
+    (G, N, R, L),
+    (G, N, R, L, D),
+]
+ANALYZE = SCRIPTS + "analyze_quant_robustness.py"
+
+
+@pytest.mark.parametrize("pool", POOLS)
+def test_pool(allocation, pool):
+    root, run = allocation
+    p = run("04", assets=pool)
+    info = events(p)[0]
+    assert sum(info["weights"]) == pytest.approx(1.0)
+    assert info["scale"] == pytest.approx(min(1, 0.08 / info["portfolio_vol"]))
+    assert info["weight"] == pytest.approx(info["scale"] * info["weights"][0])
+    if pool == POOLS[0]:
+        assert info["portfolio_vol"] > 0.12
+        assert info["scale"] < 0.67
+    if pool == POOLS[6]:
+        assert "single change" in compare_pools(root, p, run("04"), ok=False)
+    if pool == POOLS[1]:
+        other = run("04")
+        assert (
+            compare_pools(root, p, other)["rolling"]["756"]["status"]
+            == "evidence_insufficient"
+        )
+        bad = run("04", one_way_slippage=0.001)
+        assert "mismatch" in compare_pools(root, p, bad, ok=False)
+
+
+def compare_pools(root, p, other, ok=True):
+    return cli(
+        root,
+        ANALYZE,
+        "compare",
+        "--package",
+        p,
+        "--other",
+        other,
+        "--table",
+        "allocation",
+        ok=ok,
+    )
+
+
+@pytest.mark.parametrize(
+    "pool,group",
+    [(POOLS[0], g) for g in ("01", "02", "03", "04", "05", "06")] + [(POOLS[6], "04")],
+)
+def test_allocation_report(allocation, repo_root, pool, group):
+    from scripts.research.market_data.benchmark_sets import (
+        BENCHMARK_IDS,
+        write_benchmark_set,
+    )
+    from tests.quant_analysis.test_unified_analysis import (
+        _benchmark_sources,
+        _standard_plan_document,
+    )
+
+    root, run = allocation
+    base = run(group, assets=pool)
+    plan = _standard_plan_document()
+    plan.update(strategy_id="strategy-002", baseline_config="baseline.json")
+    plan["scenarios"] = json.loads(
+        (repo_root / SCRIPTS / "../references/gold-plan.json").read_text()
+    )["scenarios"][:4]
+    case = json.loads((root / "case.json").read_text())
+    (root / "baseline.json").write_text(json.dumps(case))
+    plan["analyses"]["fixed_periods"] = [
+        dict(id="all", start=case["start_date"], end=case["end_date"])
+    ]
+    plan["analyses"]["rolling"]["window_years"] = 3
+    (root / "plan.json").write_text(json.dumps(plan))
+    flags = ["--repository", root, "--analysis-plan", "plan.json"]
+    expanded = cli(root, ANALYZE, "expand", *flags)
+    packages = [base]
+    for spec in expanded["scenarios"][1:]:
+        packages.append(run(group, assets=pool, **spec["params"]))
+    for package in packages:
+        assert cli(root, LOCAL, "verify", "--source", package)["status"] == "complete"
+        cli(root, LOCAL, "read", "--source", package, "--table", "balances")
+    dates = pd.to_datetime(pd.read_parquet(base / "data/results.parquet").time)
+    data = write_benchmark_set(
+        market_data_root=root / ".local/market-data",
+        rows=[
+            dict(
+                time=d.date().isoformat(),
+                benchmark_id=name,
+                returns=0.0 if i == 0 else 0.001 * (-1) ** i,
+            )
+            for i, d in enumerate(dates)
+            for name in BENCHMARK_IDS
+        ],
+        sources=_benchmark_sources(),
+        start_date=dates.iloc[0].date(),
+        end_date=dates.iloc[-1].date(),
+    )
+    out = cli(
+        root,
+        ANALYZE,
+        "run",
+        *flags,
+        "--benchmark-manifest",
+        data.root / "manifest.json",
+        *(arg for p in packages for arg in ("--package", p)),
+    )
+    workspace = root / ".local/standard-strategy-analysis" / out["analysis_id"]
+    delivery = cli(
+        root, ANALYZE, "report", "--repository", root, "--workspace", workspace
+    )
+    assert (root / delivery["report"]).is_file()
+    result = json.loads(
+        (workspace / "deterministic-analysis.json").read_text(encoding="utf8")
+    )
+    assert result["baseline"]["metrics"]["observations"] == 20
+    assert len(result["robustness"]["cost_execution"]) == 3
+
+
+@pytest.mark.parametrize(
+    "allocation,expected",
+    [(0.16, 0.5), (0.06, 1.0), (0.0, 1.0)],
+    indirect=["allocation"],
+)
+def test_risk_target(allocation, expected):
+    _, run = allocation
+    first = events(run("04"))[:3]
+    assert sum(r["weight"] for r in first) == pytest.approx(expected)
+    assert all(r["weight"] == pytest.approx(expected / 3) for r in first)
+
+
+@pytest.mark.parametrize("allocation", [0.0], indirect=True)
+def test_neutral_factors(allocation):
+    _, run = allocation
+    evidence = events(run("06"))[0]
+    assert evidence["scores"] == [0.0, 0.0, 0.0]
+    assert evidence["weights"] == pytest.approx([1 / 3] * 3)
+    assert "evidence_insufficient" in run("05", assets=POOLS[1], ok=False)
+
+
+@pytest.mark.parametrize(
+    "left,right",
+    [
+        ("05", "03"),
+        ("06", "04"),
+        ("03", "01"),
+        ("04", "02"),
+        ("02", "01"),
+        ("04", "03"),
+        ("06", "05"),
+    ],
+)
+def test_mechanism(allocation, left, right):
+    root, run = allocation
+    p = run(left)
+    q = run(right)
+    comparison = compare_pools(root, p, q)
+    assert comparison["groups"] == [left, right]
+
+    def independent_metrics(package):
+        wealth = (
+            pd.read_parquet(package / "data/balances.parquet").total_value / 1_000_000
+        )
+        annual = wealth.iloc[-1] ** (252 / len(wealth)) - 1
+        loss = (1 - wealth / wealth.cummax().clip(lower=1.0)).max()
+        return annual, loss
+
+    a, x = independent_metrics(p)
+    b, y = independent_metrics(q)
+    assert comparison["annual_points"] == pytest.approx(100 * (a - b), abs=1e-8)
+    assert comparison["drawdown_saved_points"] == pytest.approx(100 * (y - x), abs=1e-8)
+    if (left, right) == ("04", "03"):
+        assert abs(a - b) > 0.00001 and abs(y - x) > 0.00001
+    for group, package in ((left, p), (right, q)):
+        info = events(package)[0]
+        if group in ("01", "02"):
+            assert info["weights"] == pytest.approx([1 / 3] * 3)
+        if group in ("05", "06"):
+            assert all(-1 <= v <= 1 for v in info["scores"])
+            assert info["weights"] != pytest.approx([1 / 7, 2 / 7, 4 / 7])
+        else:
+            assert "scores" not in info
+        if group in ("01", "03", "05"):
+            assert info["scale"] == 1.0
+        else:
+            assert info["scaled_vol"] == pytest.approx(0.08)
+
+
+@pytest.mark.parametrize(
+    "allocation,sign", [("rise", 1), ("fall", -1)], indirect=["allocation"]
+)
+def test_clipped_scores(allocation, sign):
+    _, run = allocation
+    info = events(run("05"))[0]
+    # A single large AI move saturates momentum, trend and the volatility penalty.
+    assert info["scores"][0] == pytest.approx(0.50 if sign == 1 else -1.0)
+    assert info["symbols"][0] == A
+    assert info["weights"][0] > 0
+
+
+def test_prefix_and_boundary(allocation):
+    root, run = allocation
+    full = run("06")
+    short = run("06", limit=111)
+    for table in ["orders", "positions", "balances"]:
+        a, b = [pd.read_parquet(p / f"data/{table}.parquet") for p in (full, short)]
+        pd.testing.assert_frame_equal(a.iloc[: len(b)], b)
+    # The terminal coverage digest identifies different snapshot lengths.
+    prefix = events(short)
+    assert prefix[-3].pop("history") != events(full)[-3]["history"]
+    assert events(full)[: len(prefix)] == prefix
+    assert "evidence_insufficient" in run("06", start_date="2024-04-26", ok=False)
+    assert "mismatch" in compare_pools(root, full, run("04", limit=111), ok=False)

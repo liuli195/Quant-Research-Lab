@@ -52,7 +52,7 @@ def register(commands):
     q = commands.add_parser("compare")
     q.add_argument("--other", type=Path, required=True)
     q.add_argument(
-        "--table", choices=(*DIMENSIONS, "signals", "performance"), required=True
+        "--table", choices=(*DIMENSIONS, "signals", "performance", "allocation"), required=True
     )
     for command in (p, q):
         command.add_argument("--package", type=Path, required=True)
@@ -66,6 +66,9 @@ def _table(path, name):
 
 def compare_table(args):
     paths = [args.package, args.other]
+    if args.table == "allocation":
+        from .allocation import compare_allocation
+        return compare_allocation(*(open_package_source(p) for p in paths))
     docs = [validate(p) for p in paths]
     if len({condition(read(p / "config/scenario.json")) for p in paths}) != 1:
         raise ValueError("different experimental conditions")
