@@ -26,7 +26,8 @@ def validate(left, right):
             or left.scenario_id != right.scenario_id):
         raise ValueError("edge scenario mismatch")
     terms = {key: a[key] for key in SINGLE_BASE}
-    if not any(terms == {**SINGLE_BASE, **change} for change in [{}, *single_cost_changes()]):
+    if ((left.scenario_id == "baseline") != (terms == SINGLE_BASE)
+            or not any(terms == {**SINGLE_BASE, **change} for change in [{}, *single_cost_changes()])):
         raise ValueError("edge condition mismatch")
     for package in (left, right):
         params = package.params

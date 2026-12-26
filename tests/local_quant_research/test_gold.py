@@ -1686,3 +1686,12 @@ def test_edge_alias(gold):
     paired = rounds(root, run("G10", **options), "--edge-reference", reference)
     assert paired["win_rate_status"] == "not_applicable" and paired["win_rate"] is None
     assert paired["edge"]["sources"][0]["scenario"] == "commission-extra"
+
+
+def test_edge_mislabeled(gold):
+    root, run = gold
+    costs = dict(commission=.0002, minimum_fee=10)
+    reference = run("G00", **costs)
+    active = run("G10", **costs)
+    assert "edge condition mismatch" in cli(root, ANALYZE, "metric", "--package", active,
+        "--metric", "rounds", "--edge-reference", reference, ok=False)
