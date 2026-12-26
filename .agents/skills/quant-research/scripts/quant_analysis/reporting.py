@@ -114,7 +114,13 @@ def _round_details(item):
 
 def _allocation_lines(period):
     if "pool" in period:
-        lines = [f"## 002号十池四组 · {period['pool']}池 {period['group']}组", "",
+        group = period["group"]
+        title = "十池四组"
+        for odd, even, method in (("07", "08", "混合分配"), ("09", "10", "温和风险平价"),
+                                  ("11", "12", "单只目标上限30%")):
+            if group in (odd, even):
+                title = method + (" · 不控总仓" if group == odd else " · 8%控仓")
+        lines = [f"## 002号{title} · {period['pool']}池 {period['group']}组", "",
                  "股票分红按税前计。2026年已观察，延续原账户。全期723日不足756日，"
                  "滚动三年证据不足。2026年段238日不足252日，按累计收益评价。", ""]
         headings = {"accounts": "完整区间", "through_2025": "截至2025年底", "from_2026": "2026年延续"}

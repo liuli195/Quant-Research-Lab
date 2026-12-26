@@ -10,7 +10,7 @@ import pyarrow as pa
 from numba import njit
 
 from scripts.research.market_data.contracts import ALLOCATION_STOCK
-from scripts.research.market_data.allocation_window import MEAL, check_window
+from scripts.research.market_data.allocation_window import BALANCE_GROUPS, MEAL, check_window
 from scripts.research.local_quant_research.contracts import (
     FundLedgerInput,
     OrderBuffer,
@@ -76,6 +76,17 @@ def original_scores(history):
     )
 
 
+def capped_weights(base):
+    weights = base.copy()
+    free = np.ones(len(base), dtype=bool)
+    while np.any(free & (weights > .30)):
+        free &= weights <= .30
+        weights[~free] = .30
+        remaining = 1 - .30 * (~free).sum()
+        weights[free] = remaining * base[free] / base[free].sum()
+    return weights
+
+
 def plan(history, group, symbols):
     returns = np.diff(np.log(history), axis=0)
     vol = returns[-60:].std(axis=0, ddof=1) * np.sqrt(252)
@@ -87,8 +98,16 @@ def plan(history, group, symbols):
         evidence["scores"] = scores.tolist()
         weights *= 1 + 0.3 * scores
         weights /= weights.sum()
+    elif group in ("07", "08"):
+        weights = (weights + 1 / len(weights)) / 2
+    elif group in ("09", "10"):
+        weights = np.sqrt(weights)
+        weights /= weights.sum()
+    elif group in ("11", "12"):
+        weights = capped_weights(weights)
     risk = float(np.std(returns[-40:] @ weights, ddof=1) * np.sqrt(252))
-    scale = min(1.0, 0.08 / risk) if group in ("02", "04", "06") and risk > 0 else 1.0
+    controlled = group in ("02", "04", "06", "08", "10", "12")
+    scale = min(1.0, 0.08 / risk) if controlled and risk > 0 else 1.0
     return weights * scale, dict(
         **evidence,
         vol=vol.tolist(),
@@ -236,7 +255,7 @@ def settings(config):
     fees = (config["commission"], config["minimum_fee"], config["one_way_slippage"])
     delay = config["execution"]["additional_delay_days"]
     if (
-        group not in ("01", "02", "03", "04", "05", "06")
+        group not in ("01", "02", "03", "04", "05", "06") + BALANCE_GROUPS
         or (not matrix and group not in ("03", "04") and symbols != ORIGINAL)
         or not 3 <= len(set(symbols)) == len(symbols) <= (6 if matrix else 5)
         or config["frequency"] != "day"
