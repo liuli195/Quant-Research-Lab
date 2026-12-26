@@ -52,6 +52,7 @@ class TurtleStrategyModule:
         if prepared.primary_program.program_id == "single_asset":
             return single_asset.events(
                 prepared, execution, "turtle_etf",
+                exclude=() if prepared.primary_program.params[4] else _single.RISK_FIELDS,
                 prices=("first_fill", "first_n", "frozen_n", "stop", "signal_n", "protecting"),
                 quantities=("quantity", "planned", "raw_order", "raw_signal", "actual_fill"),
             )

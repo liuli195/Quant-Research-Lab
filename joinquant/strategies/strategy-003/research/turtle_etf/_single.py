@@ -53,7 +53,7 @@ def decide(bar, equity, position, params, pending, vol):
             pending[0], pending[1], pending[6] = 0., 0., 2.
             return
         factor = scale(vol)
-        pending[1] = int(quantity * factor / bar[5]) * bar[5]
+        pending[1] = int(quantity * factor / bar[5] + 1e-10) * bar[5]
         pending[6] = 1. if pending[1] < quantity else 0.
 
 
@@ -162,11 +162,11 @@ def prepare(snapshot, config):
     start = len(full) - len(frame)
     vols = np.zeros(len(full))
     context = [{} for _ in frame.index]
-    fields = FIELDS
+    # Compiled callbacks require identical tuple widths, even in inactive branches.
+    fields = FIELDS + RISK_FIELDS
     if mode:
         series = traded.close.pct_change().rolling(40).std() * np.sqrt(252.)
         vols = series.reindex(full.index).fillna(-1.).to_numpy(float)
-        fields += RISK_FIELDS
         context = [dict(volatility=None if v < 0 else v, paused=bool(p))
                    for v, p in zip(vols[start:], frame.paused)]
     pending = np.zeros(7)

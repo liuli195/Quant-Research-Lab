@@ -1104,6 +1104,7 @@ def test_scaled_order(gold):
     cli(root, LOCAL, "verify", "--source", package)
     cli(root, LOCAL, "read", "--source", package, "--table", "orders")
     assert first["action"] == 1
+    assert first["order_vol"] == pytest.approx(.11969681779578)
     assert first["raw_order"] > first["quantity"] > 0
     assert first["quantity"] == int(first["raw_order"] * .08 / first["order_vol"] / 100) * 100
     assert rounds(root, package)["rounds"][0]["lots"][0]["filled"] == first["quantity"]
@@ -1121,3 +1122,19 @@ def test_scaled_history(gold):
     rows = events(package)
     assert rows[0]["volatility"] is None and rows[0]["actual_fill"] == 0
     assert rows[-1]["volatility"] == 0 and rows[-1]["actual_fill"] == 0
+
+
+# 39 flat returns and one jump of 20% * sqrt(40/252).
+FLAT = 10 / (1 + .2 * (40 / 252) ** .5)
+RANGE = (20 * .1998 - (10.02 - FLAT)) / 19
+TWENTY = {i: dict(open=FLAT, close=FLAT, high=FLAT+RANGE/2, low=FLAT-RANGE/2)
+          for i in range(109)}
+TWENTY[109] = dict(open=FLAT, high=10.01, low=FLAT-.01)
+
+
+@pytest.mark.parametrize("gold", [TWENTY], indirect=True)
+def test_twenty_percent(gold):
+    first = events(gold[1]("G07"))[0]
+    assert first["order_vol"] == pytest.approx(.2)
+    assert first["raw_order"] == 50000
+    assert first["actual_fill"] == 20000

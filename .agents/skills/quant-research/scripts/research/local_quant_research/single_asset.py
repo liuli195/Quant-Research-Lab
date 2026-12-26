@@ -170,14 +170,14 @@ def replay(program, inputs, state):
                    orders=order_buffer())
 
 
-def events(prepared, execution, name, *, prices=(), quantities=()):
+def events(prepared, execution, name, *, prices=(), quantities=(), exclude=()):
     frame, context = prepared.context
     trace = execution.final.trace
     rows = []
     statuses = ("none", "filled", "paused", "limit", "lot_or_cash", "rejected", "threshold",
                 "incompatible_position")
     for i, day in enumerate(frame.index):
-        details = {key: float(values[i]) for key, values in trace.items()}
+        details = {key: float(values[i]) for key, values in trace.items() if key not in exclude}
         if "signal" in execution.primary.trace:
             details["original_signal"] = float(execution.primary.trace["signal"][i])
         units = float(frame.share_units.iloc[i])
