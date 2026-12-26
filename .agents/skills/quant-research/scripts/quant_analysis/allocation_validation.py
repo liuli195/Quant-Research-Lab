@@ -6,7 +6,7 @@ import hashlib
 import json
 from pathlib import Path
 
-from scripts.research.market_data.allocation_window import FIRST, check_window
+from scripts.research.market_data.allocation_window import BALANCE_GROUPS, FIRST, check_window
 
 from .holdout import provenance
 from .package_source import open_package_source
@@ -18,6 +18,7 @@ VALIDATOR = "058500a94c4f75416d1d0091714098e15b9a7587b59c7ccc152de7c0f0d60697"
 
 
 MATRIX_VERSION = "59360d7beb00f9ad6a61d781ec9d5b95c49912d189956fc6e6e77a602a413165"
+BALANCE_VERSION = "25b781ff560bcdaada79673812a52d98c31fd8e913b8e2ce147310bc68d57287"
 
 
 def _version(package):
@@ -27,6 +28,22 @@ def _version(package):
     if strategy.get("module") != "allocation" or inputs or len(sources) != len(files):
         raise ValueError("unexpected allocation source")
     return version
+
+
+def matrix_versions(left, right, *, historical_reference):
+    a, b = provenance(left), provenance(right)
+    same_pool = left.params["matrix_pool"] == right.params["matrix_pool"]
+    if same_pool and a[0] != b[0]:
+        raise ValueError("allocation snapshot mismatch")
+    versions = (_version(left), _version(right))
+    if a[1:] == b[1:]:
+        return versions
+    # The two frozen lists differ only in allocation.py and allocation_window.py.
+    if (not same_pool or not historical_reference
+            or versions != (BALANCE_VERSION, MATRIX_VERSION)
+            or a[1] != b[1] or a[3] != b[3]):
+        raise ValueError("allocation code mismatch")
+    return versions
 
 
 def _batches(package):
@@ -52,9 +69,9 @@ def sources(package, manifest):
     params = package.params
     check_window(params)
     version = _version(package)
-    if version not in (VALIDATOR, MATRIX_VERSION):
+    if version not in (VALIDATOR, MATRIX_VERSION, BALANCE_VERSION):
         raise ValueError("unexpected allocation validation version")
-    allowed_prior = (MATRIX_VERSION,) if version == MATRIX_VERSION else (ORIGINAL, VALIDATOR)
+    allowed_prior = (ORIGINAL, VALIDATOR) if version == VALIDATOR else (version,)
     history = params["calendar"][:params["calendar"].index(FIRST)]
     paths = prior_paths(manifest)
     result = []
@@ -122,7 +139,10 @@ def validate(package, scenario, manifest, load):
 
 def validate_matrix(package, scenario):
     check_window(scenario.params)
-    if package.strategy_id != "strategy-002" or _version(package) != MATRIX_VERSION:
+    allowed = (BALANCE_VERSION,) if scenario.params["allocation_group"] in BALANCE_GROUPS else (
+        MATRIX_VERSION, BALANCE_VERSION
+    )
+    if package.strategy_id != "strategy-002" or _version(package) not in allowed:
         raise ValueError("unexpected allocation matrix version")
     days = scenario.params["calendar"]
     sessions = days[days.index(scenario.params["start_date"]):]

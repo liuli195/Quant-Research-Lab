@@ -64,7 +64,8 @@ def allocation(repo_root, isolated_research_repo, request):
         ]
     pool = [G, N, A, R, B, L, D, S]
     mixed = style in ("stock", "deferred", "curve_stock")
-    if mixed or style in ("matrix", "missing_meal", "curve"):
+    prefix = []
+    if mixed or style in ("matrix", "missing_meal", "curve", "balance"):
         holidays = set("""
         240209 240212 240213 240214 240215 240216 240404 240405 240501 240502 240503
         240610 240916 240917 241001 241002 241003 241004 241007 250101 250128 250129
@@ -73,7 +74,11 @@ def allocation(repo_root, isolated_research_repo, request):
         260223 260406 260501 260504 260505 260619 260925 261001 261002 261005 261006
         261007
         """.split())
-        days = pd.bdate_range(end="2023-12-29", periods=100).strftime("%Y-%m-%d").tolist()
+        # Keep fixture events indexed relative to the last 100 pre-trade closes.
+        warmup = [d for d in pd.bdate_range("2023-06-13", "2023-12-29").strftime("%Y-%m-%d")
+                  if d not in ("2023-06-22", "2023-06-23", "2023-09-29")
+                  and not "2023-10-02" <= d <= "2023-10-06"]
+        prefix, days = warmup[:-100], warmup[-100:]
         days.extend(day.strftime("%Y-%m-%d") for day in pd.bdate_range("2024-01-02", "2026-12-25")
                     if day.strftime("%y%m%d") not in holidays)
     if mixed:
@@ -122,7 +127,7 @@ def allocation(repo_root, isolated_research_repo, request):
                     )
                 )
             last = 10.0
-            for i, day in enumerate(days):
+            for i, day in enumerate(prefix + days, start=-len(prefix)):
                 if style == "missing_meal" and symbol == D and i == 116:
                     continue
                 if i == 104 and split:
@@ -134,6 +139,10 @@ def allocation(repo_root, isolated_research_repo, request):
                 close = (
                     10 * np.exp((0.005 * 2 ** (j % 3)) * (i % 2)) if i < 99 else last
                 )
+                if style == "balance" and i < 100:
+                    # In sorted G order the inverse risks are proportional to 10:5:2:2:1.
+                    factor = {D: 1, L: 2, R: 5, N: 5, G: 10}.get(symbol, 1)
+                    close = 10 * np.exp(.01 * factor * (i % 2))
                 if isinstance(style, float) and i < 100:
                     close = 10 * np.exp(style * np.sqrt(39 / 40 / 252) * (i % 2))
                 if style in ("rise", "fall") and i == 99:
@@ -208,7 +217,7 @@ def allocation(repo_root, isolated_research_repo, request):
     project["strategy"]["module"] = "allocation"
 
     def run(group="03", assets=(G, N, A), ok=True, **changes):
-        calendar = days[: changes.pop("limit", len(days))]
+        calendar = prefix + days[: changes.pop("limit", len(days))]
         calendar = calendar[changes.pop("offset", 0):]
         selection = SnapshotSelection(
             **details,
@@ -538,7 +547,8 @@ def check_report(allocation, repo_root, pool, group, phase, matrix=None):
     )
     if matrix:
         text = (root / delivery["report"]).read_text(encoding="utf8")
-        assert "十池四组" in text and "税前" in text and "756" in text
+        heading = {"01": "十池四组", "12": "单只目标上限30% · 8%控仓"}[group]
+        assert heading in text and "税前" in text and "756" in text
         assert "2026年延续" in text and "2025年底" in text and "完整区间" in text
         assert STOCK in text and "过户费" in text and "印花税" in text
         accounts = result["matrix"]["accounts"]
@@ -549,8 +559,9 @@ def check_report(allocation, repo_root, pool, group, phase, matrix=None):
         wealth = np.r_[1_000_000, balances.total_value]
         drawdown = (wealth / np.maximum.accumulate(wealth) - 1).min()
         assert accounts["baseline"]["metrics"]["max_drawdown"] == pytest.approx(drawdown)
-        assert accounts["baseline"]["recovery"]["recovery"] == "2026-02-04"
-        assert drawdown < -.13
+        if group == "01":
+            assert accounts["baseline"]["recovery"]["recovery"] == "2026-02-04"
+            assert drawdown < -.13
         assert drawdown < result["matrix"]["from_2026"]["baseline"]["metrics"]["max_drawdown"]
         trades = pd.read_parquet(base / "data/orders.parquet")
         late = trades.time.str[:4] == "2026"
@@ -588,7 +599,7 @@ def check_report(allocation, repo_root, pool, group, phase, matrix=None):
 
 @pytest.mark.parametrize(
     "allocation,expected",
-    [(0.16, 0.5), (0.06, 1.0), (0.0, 1.0)],
+    [(0.16, 0.5), (0.08, 1.0), (0.06, 1.0), (0.0, 1.0)],
     indirect=["allocation"],
 )
 def test_risk_target(allocation, expected):
@@ -605,6 +616,7 @@ def test_neutral_factors(allocation):
     assert evidence["scores"] == [0.0, 0.0, 0.0]
     assert evidence["weights"] == pytest.approx([1 / 3] * 3)
     assert "evidence_insufficient" in run("05", assets=POOLS[1], ok=False)
+    assert "allocation" in run("07", ok=False)
 
 
 @pytest.mark.parametrize(
@@ -1007,7 +1019,8 @@ def test_matrix_plan(allocation, repo_root):
         scene.update(matrix_pool=pool, universe=[
             dict(security=k, asset_group="stock" if k == STOCK else "etf") for k in symbols
         ])
-        for group in ("01", "02", "03", "04"):
+        extra = ("07", "08", "09", "10", "11", "12") if pool in ("M", "G") else ()
+        for group in ("01", "02", "03", "04") + extra:
             scene["allocation_group"] = group
             (root / "baseline.json").write_text(json.dumps(scene))
             expanded = cli(root, *command)["scenarios"]
@@ -1022,7 +1035,13 @@ def test_matrix_plan(allocation, repo_root):
             for row in expanded:
                 params = row["params"]
                 ids.add((params["matrix_pool"], params["allocation_group"], params["scenario_id"]))
-    assert len(ids) == 160
+    assert len(ids) == 208
+    assert sum(pool in ("M", "G") for pool, _, _ in ids) == 80
+    scene.update(matrix_pool="B", allocation_group="07",
+                 universe=[dict(security=k, asset_group="etf") for k in MATRIX["B"]])
+    (root / "baseline.json").write_text(json.dumps(scene))
+    assert "invalid allocation" in cli(root, *command, ok=False)
+    scene["allocation_group"] = "01"
     scene["calendar"].pop(-2)
     (root / "baseline.json").write_text(json.dumps(scene))
     assert "invalid allocation" in cli(root, *command, ok=False)
@@ -1107,8 +1126,9 @@ def test_matrix_compare(allocation, monkeypatch, capsys):
 
 
 @pytest.mark.parametrize("allocation", ["curve_stock"], indirect=True)
-def test_matrix_report(allocation, repo_root):
-    check_report(allocation, repo_root, MATRIX["M"], "01", "experiment", "M")
+@pytest.mark.parametrize("group", ["01", "12"])
+def test_matrix_report(allocation, repo_root, group):
+    check_report(allocation, repo_root, MATRIX["M"], group, "experiment", "M")
 
 
 @pytest.mark.parametrize("allocation", ["stock"], indirect=True)
@@ -1134,3 +1154,53 @@ def test_matrix_mechanism_pairs(allocation):
     assert "mechanism" in compare_pools(root, paths["04"], paths["01"], ok=False)
     wrong = run("01", MATRIX["B"], matrix_pool="B", one_way_slippage=.001)
     assert "mismatch" in compare_pools(root, paths["03"], wrong, ok=False)
+
+
+@pytest.mark.parametrize("allocation", ["balance"], indirect=True)
+@pytest.mark.parametrize("odd,even,expected", [
+    ("07", "08", [.35, .225, .15, .15, .125]),
+    ("09", "10", np.sqrt([10, 5, 2, 2, 1]) / np.sqrt([10, 5, 2, 2, 1]).sum()),
+    ("11", "12", [.30, .30, .16, .16, .08]),
+])
+def test_balance_targets(allocation, odd, even, expected):
+    _, run = allocation
+    if odd == "07":
+        assert "allocation" in run("07", MATRIX["G"], matrix_pool="G", offset=1, ok=False)
+    for group in (odd, even):
+        signals = events(run(group, MATRIX["G"], matrix_pool="G"))
+        first = signals[0]
+        assert first["base_weights"] == pytest.approx([.5, .25, .1, .1, .05])
+        assert first["weights"] == pytest.approx(expected)
+        assert first["portfolio_vol"] > .08
+        assert first["scale"] == pytest.approx(1 if group == odd else .08 / first["portfolio_vol"])
+        assert [row["weight"] for row in signals[:5]] == pytest.approx(
+            np.array(expected) * first["scale"]
+        )
+        assert any(row.get("portfolio_vol") == 0 and row["scale"] == 1 for row in signals)
+        if group == "11":
+            assert any(max(row.get("current", [0])) > .30 for row in signals)
+
+
+@pytest.mark.parametrize("allocation", ["stock"], indirect=True)
+def test_balance_comparisons(allocation):
+    root, run = allocation
+    m = {g: run(g, MATRIX["M"], matrix_pool="M") for g in ("04", "11", "12")}
+    g12 = run("12", MATRIX["G"], matrix_pool="G")
+    assert "mechanism" in compare_pools(root, m["11"], m["04"], ok=False)
+    assert "matrix pool" in compare_pools(root, m["11"], g12, ok=False)
+    for reference, pools, group in ((m["04"], "MM", "04"), (m["11"], "MM", "11"), (g12, "MG", "12")):
+        result = compare_pools(root, m["12"], reference)
+        assert result["pools"] == pools and result["groups"] == ["12", group]
+        assert result["versions"][0] == result["versions"][1]
+        assert result["scenario_id"] == "baseline"
+        assert result["execution"] == dict(commission=.0001, minimum_fee=5,
+                                           one_way_slippage=.0005, additional_delay_days=0)
+        for part in (result, *result["segments"].values()):
+            active = part["active"]["metrics"]
+            ref = part["reference"]["metrics"]
+            assert part["return_points"] == pytest.approx(
+                100 * (active["cumulative_return"] - ref["cumulative_return"])
+            )
+            assert part["drawdown_saved_points"] == pytest.approx(
+                100 * (active["max_drawdown"] - ref["max_drawdown"])
+            )

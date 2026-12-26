@@ -25,10 +25,15 @@ MATRIX = {
 }
 
 
+BALANCE_CALENDAR = "489ac32357848387a71d91e4469a30707b6e1b4993d132d9c7d483b3b87a49f0"
+BALANCE_GROUPS = ("07", "08", "09", "10", "11", "12")
+
+
 def check_matrix(config):
     pool = MATRIX.get(config["matrix_pool"])
     universe = config["universe"]
-    if (not pool or config["allocation_group"] not in ("01", "02", "03", "04")
+    extra = BALANCE_GROUPS if config["matrix_pool"] in ("M", "G") else ()
+    if (not pool or config["allocation_group"] not in ("01", "02", "03", "04") + extra
             or len(universe) != len(pool) or {v["security"] for v in universe} != pool):
         raise ValueError("invalid allocation matrix membership")
     for item in universe:
@@ -36,6 +41,9 @@ def check_matrix(config):
         if item.get("asset_group") != kind:
             raise ValueError("invalid allocation security type")
     days = config["calendar"]
+    if (config["allocation_group"] in BALANCE_GROUPS
+            and hashlib.sha256(",".join(days).encode()).hexdigest() != BALANCE_CALENDAR):
+        raise ValueError("invalid allocation balance calendar")
     start = days.index("2024-01-02")
     if (config["phase"] != "experiment" or "prior_runs" in config
             or config["start_date"] != days[start] or start < 100
@@ -78,6 +86,8 @@ def check_window(config):
         raise ValueError("invalid allocation calendar")
     if "matrix_pool" in config:
         return check_matrix(config)
+    if config["allocation_group"] in BALANCE_GROUPS:
+        raise ValueError("balance group requires M or G matrix pool")
     if any(row["security"] == ALLOCATION_STOCK for row in config["universe"]):
         raise ValueError("stock requires matrix_pool")
     if phase == "experiment":
