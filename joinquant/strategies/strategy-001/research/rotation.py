@@ -521,7 +521,7 @@ from scripts.research.local_quant_research.single_asset import submit
 def place_target(view, inputs, params, state, trace, orders):
     bars, targets = inputs
     costs, threshold, hold = params
-    decision, requested = trace
+    decision, requested = trace[:2]
     pending, = state
     i = view.row
     if not np.isnan(targets[i]):
@@ -535,6 +535,8 @@ def place_target(view, inputs, params, state, trace, orders):
     equity = view.cash + held * opening
     if ((hold and weight > 0 and held > 0) or (weight == 0 and held == 0)
             or abs(weight - held * opening / equity) < threshold):
+        if len(trace) > 2:
+            trace[2][i] = held * opening / equity
         decision[i] = 6
         pending[0] = np.nan
         return
@@ -552,7 +554,7 @@ def target_filled(event, inputs, params, state, trace, orders):
 
 def single_target(group, series, params, evidence):
     close = series.close
-    if group == "G01":
+    if group in ("G01", "G12", "G13"):
         prices = history({params["etf_pool"][0]: series}, series.index[-1], params)
         result = signal(prices, params)
         windows = {"trend": params["MA_long_by_etf"][0], "momentum": params["MomLong"]+1,
@@ -563,6 +565,9 @@ def single_target(group, series, params, evidence):
                         trend_days=windows["trend"], crowd_start=params["CrowdStart_by_etf"][0],
                         raw_weight=float(result["raw_weights"][0]),
                         risk_scale=float(result["portfolio_vol_asset_scales"][0]))
+        if group != "G01":
+            evidence.update(risk_scale=1.)
+            return float(apply_weight_constraints(result["raw_weights"].copy(), params)[0])
         return float(result["final_weights"][0])
     if len(close) < 100:
         return None
@@ -575,13 +580,13 @@ def single_target(group, series, params, evidence):
 
 def prepare_single(snapshot, config):
     group = config["gold_group"]
-    if group not in ("G00", "G01", "G02", "G03", "G10"):
+    if group not in ("G00", "G01", "G02", "G03", "G10", "G12", "G13"):
         raise ValueError("invalid rotation group")
     symbol, category = single_asset.instrument(config)
     full, frame = single_asset.market(snapshot, config, symbol, category, "2025-12-31",
         ((.0001, 5, .0005), (.0002, 10, .0005), (.0001, 5, .001)))
     params = dict(config["parameters"])
-    if group == "G01":
+    if group in ("G01", "G12", "G13"):
         if (params["ExecutionTimingMode"] != "weekend-close-signal-next-open"
                 or params["fq_mode"] is not None or params["use_real_price"]):
             raise ValueError("unsupported execution conditions")
@@ -594,8 +599,9 @@ def prepare_single(snapshot, config):
     offset = len(full) - len(frame)
     targets = np.full(len(frame), np.nan)
     context = [dict(signal=None, due=None) for _ in frame.index]
-    if group == "G10":
+    if group in ("G10", "G12", "G13"):
         single_asset.weekly_limits(full, frame, config, context)
+    if group == "G10":
         weights = [1. if i == 0 or context[i-1]["review"] else -1. for i in range(len(frame))]
         targets[0] = 1.
     elif group == "G00":
@@ -625,10 +631,14 @@ def prepare_single(snapshot, config):
             if due < len(frame):
                 context[due]["basis"] = evidence
                 context[due]["due"] = str(days[i].date())
-    threshold = params["RebalanceThreshold"] if group == "G01" else 0.
+    rotation = group in ("G01", "G12", "G13")
+    threshold = params["RebalanceThreshold"] if rotation else 0.
+    if group == "G13":
+        context[0]["limit_rotation"] = True
+    fields = ("decision", "requested") + (("unchanged",) if group == "G13" else ())
     prepared = single_asset.prepare(frame, config, place_target, target_filled, None,
-                                (targets,), (threshold, group != "G01"),
-                                (np.array([np.nan]),), ("decision", "requested"), context)
+                                (targets,), (threshold, not rotation),
+                                (np.array([np.nan]),), fields, context)
     if group == "G10":
         for row, target in zip(context, weights):
             row["limit_target"] = target
@@ -689,6 +699,18 @@ class Rotation:
 
     def followup_program(self, prepared, primary_run):
         program = prepared.primary_program
+        if program.program_id == "single_asset" and prepared.context[1][0].get("limit_rotation"):
+            trace = primary_run.trace
+            targets = np.full(len(trace["requested"]), -1.)
+            previous = 0.
+            for i, row in enumerate(prepared.context[1]):
+                if trace["decision"][i]:
+                    raw = trace["requested"][i]
+                    if trace["decision"][i] != 6 and raw != previous:
+                        row["plan_reason"] = "rebalance" if raw else "exit"
+                        previous = raw
+                    targets[i] = trace["unchanged"][i] if trace["decision"][i] == 6 else previous
+            return single_asset.limited_program(prepared, targets)
         if program.program_id == "single_asset" and "limit_target" in prepared.context[1][0]:
             return single_asset.limited_program(prepared, [x["limit_target"] for x in prepared.context[1]])
         if program.program_id == "single_asset" and program.params[0][3]:

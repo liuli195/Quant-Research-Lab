@@ -1472,3 +1472,29 @@ def test_edge_split(gold):
     assert rows[2]["original_target"] == 1
     assert rows[5]["limit_reason"] == "risk_cut"
     assert orders.iloc[1].commission == pytest.approx(max(5, orders.iloc[1].filled * orders.iloc[1].price * .0001))
+
+
+@pytest.mark.parametrize("group", ["G12", "G13"])
+@pytest.mark.parametrize("gold", [TWENTY], indirect=True)
+def test_edge_rotation(gold, group):
+    root, run = gold
+    package = run(group)
+    first = events(package)[0]
+    assert first["basis"]["risk_scale"] == 1
+    assert first["basis"]["trend_days"] == 100
+    assert first["requested"] == pytest.approx(.4 if group == "G13" else 1)
+    cli(root, LOCAL, "verify", "--source", package)
+    cli(root, LOCAL, "read", "--source", package, "--table", "orders")
+
+
+@pytest.mark.parametrize("gold,trend", [({"asset": AI}, 20), (split_case(), 40)], indirect=["gold"])
+def test_edge_rotation_delay(gold, trend):
+    root, run = gold
+    opts = dict(execution=dict(additional_delay_days=1),
+                next_session="2022-01-24" if trend == 40 else "2019-01-14")
+    for group in ("G12", "G13"):
+        rows = events(run(group, **opts))
+        assert rows[0]["decision"] == 0
+        assert rows[1]["basis"]["trend_days"] == trend
+        assert rows[1]["basis"]["risk_scale"] == 1
+        assert rows[1]["decision"] == 1
