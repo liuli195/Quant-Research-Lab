@@ -37,6 +37,7 @@ def register(commands):
         ],
         required=True,
     )
+    p.add_argument("--turtle-reference", type=Path)
     p.add_argument("--reference", type=Path)
     p.add_argument("--prior-package", type=Path)
     p.add_argument("--reference-prior", type=Path)
@@ -189,7 +190,7 @@ def metric(args):
     scope = package.capabilities.get("coverage")
     if args.metric in tables:
         require_coverage(scope, tables[args.metric], args.start, args.end)
-    if getattr(args, "reference", None) and args.metric != "rounds":
+    if (getattr(args, "reference", None) or getattr(args, "turtle_reference", None)) and args.metric != "rounds":
         raise ValueError("reference requires rounds")
     validated = None
     if package.params.get("gold_group") and package.params.get("phase") in ("carry", "independent"):
@@ -205,6 +206,11 @@ def metric(args):
         if args.reference:
             result["reference"] = core.hold_comparison(
                 package, scenario, open_package_source(args.reference), args.reference_prior)
+        if getattr(args, "turtle_reference", None):
+            from .turtle_windows import compare_windows
+            original = open_package_source(args.turtle_reference)
+            result["turtle_reference"] = compare_windows(
+                package, scenario, result, original, core.load_package_scenario(original))
         return dict(study=result)
     if args.metric == "contribution":
         if args.by_year or args.start or args.end:
@@ -309,7 +315,7 @@ def calculate(args):
         sources = [args.package] + ([args.other] if args.command == "compare" else [])
         if getattr(args, "reference", None):
             sources.append(args.reference)
-        for name in ("prior_package", "reference_prior"):
+        for name in ("prior_package", "reference_prior", "turtle_reference"):
             if getattr(args, name, None):
                 sources.append(getattr(args, name))
         if any(args.out.resolve().is_relative_to(p.resolve()) for p in sources):

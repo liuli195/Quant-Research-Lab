@@ -506,12 +506,14 @@ def test_mixed_pressure_rejected(gold):
                                    "--analysis-plan", "plan.json", ok=False)
 
 
-@pytest.mark.parametrize("group", ["G00", "G01", "G02", "G03", "G04", "G05", "G06"])
+@pytest.mark.parametrize("group", ["G00", "G01", "G02", "G03", "G04", "G05", "G06", "G07", "G08", "G09"])
 @pytest.mark.parametrize("gold", [WIDE], indirect=True)
 def test_group_report(gold, repo_root, group):
     root, run = gold
     template = repo_root / SCRIPTS / "../references/gold-plan.json"
     plan = json.loads(template.read_text())
+    managed = group in ("G07", "G08", "G09")
+    hold = run("G00", start_date="2018-08-27") if managed else None
     base = run(group, start_date="2018-08-27")
     scenario = json.loads((base / "config/scenario.json").read_text())
     plan.update(strategy_id=scenario["project_id"], baseline_config="case.json")
@@ -531,15 +533,26 @@ def test_group_report(gold, repo_root, group):
     assert len(expanded["scenarios"]) == {"G04": 12, "G05": 10, "G06": 6}.get(group, 4)
     packages = [base]
     for entry in expanded["scenarios"][1:]:
-        params = entry["params"]
+        params = dict(entry["params"])
         assert params.pop("gold_group") == group
         packages.append(run(group, **params))
-    result = analyze(root, packages, plan)
+    if managed:
+        for entry, candidate in zip(expanded["scenarios"], packages):
+            settings = dict(entry["params"])
+            settings.pop("gold_group")
+            original = run("G04", **settings)
+            pair = rounds(root, candidate, "--turtle-reference", original)["turtle_reference"]
+            assert pair["original"]["scenario"] == entry["scenario_id"]
+        assert rounds(root, base, "--reference", hold, "--turtle-reference",
+                      run("G04", start_date="2018-08-27"))["reference"]
+    result = analyze(root, packages, plan, reference=hold)
     report = result["robustness"]
     assert len(report["cost_execution"]) == len(report["bootstrap"]) == 3
     assert len(report["position_shocks"]) == len(report["cvar"]) == 3
     assert report["asset_deletion_status"] == "not_applicable"
-    if group != "G00":
+    if managed:
+        assert not any("missing_hold_reference" in row["reasons"] for row in result["evidence_rows"])
+    elif group != "G00":
         assert any("missing_hold_reference" in row["reasons"] for row in result["evidence_rows"])
     assert len(result["challenge_results"]) == len(packages)-1
     assert result["pre_vibe_recommendation"]["decision"] != "recommend_joinquant_confirmation"
@@ -1304,3 +1317,80 @@ def test_guard_eighty(gold):
     assert row["order_vol"] == pytest.approx(.2)
     assert row["raw_order"] == 80000 and row["order_triggered"]
     assert row["order_cap"] == pytest.approx(.4) and row["actual_fill"] == 39900
+
+
+@pytest.mark.parametrize("gold", [TWENTY], indirect=True)
+def test_turtle_reference(gold):
+    root, run = gold
+    original, managed = run("G04"), run("G08")
+    assert not cli(root, SCRIPTS + "research/market_data/cli.py", "coverage",
+                   "--root", ".local/market-data", "--config", "run.json")["missing"]
+    cli(root, LOCAL, "verify", "--source", managed)
+    cli(root, LOCAL, "read", "--source", managed, "--table", "balances")
+    result = rounds(root, managed, "--turtle-reference", original)["turtle_reference"]
+    row, = result["windows"]
+    assert row["original"]["before"] == row["managed"]["before"] == 1000000
+    assert row["original"]["after"] == pytest.approx(1000000 + rounds(root, original)["net"])
+    assert result["loss_reduction"] == pytest.approx(1-row["managed"]["return"]/row["original"]["return"])
+    assert result["profit_retention"] is None
+    assert result["original"]["package"] == signature(original)
+    assert result["managed"]["package"] == signature(managed)
+    assert result["interventions"]["reductions"] == 1
+
+
+@pytest.mark.parametrize("gold", [{**split_case(), **WIDE}], indirect=True)
+def test_window_split(gold):
+    root, run = gold
+    original, managed = [run(group, next_session="2022-01-24") for group in ("G04", "G09")]
+    result = rounds(root, managed, "--turtle-reference", original)["turtle_reference"]
+    assert result["windows"][0]["original"]["before"] == 1000000
+    assert result["windows"][0]["original"]["after"] == pytest.approx(
+        1000000 + rounds(root, original)["net"])
+
+
+@pytest.mark.parametrize("gold", [{"cycle": []}], indirect=True)
+def test_window_empty(gold):
+    root, run = gold
+    managed = run("G07")
+    result = rounds(root, managed, "--turtle-reference", run("G04"))["turtle_reference"]
+    assert result["status"] == "evidence_insufficient" and not result["windows"]
+    assert result["profit_retention"] is result["loss_reduction"] is None
+
+
+def test_window_mismatch(gold):
+    root, run = gold
+    managed = run("G08")
+    for other, why in [(run("G05"), "G04"), (run("G04", one_way_slippage=.001), "one_way_slippage"),
+                       (run("G04", next_session="2019-01-15"), "next_session"),
+                       (run("G04", drift=True), "snapshot")]:
+        error = cli(root, ANALYZE, "metric", "--metric", "rounds", "--package", managed,
+                    "--turtle-reference", other, ok=False)
+        assert why in error
+
+
+# Two isolated breakouts. The first exits up despite the low close that day.
+def two_windows():
+    days = pd.bdate_range("2018-01-01", periods=266).strftime("%Y-%m-%d").tolist()
+    flat = 10 / (1 + (.08 / .6) * (40 / 252) ** .5)
+    spread = (20 * .19975 - (10.02 - flat)) / 19
+    case = {i: dict(open=flat, close=flat, low=flat-spread/2, high=flat+spread/2)
+            for i in range(len(days))}
+    for i, price in ((109, 10.015), (259, 8.)):
+        case[i] = dict(open=flat, low=flat-.01, high=10.01, close=10.)
+        case[i+1] = dict(open=10., low=8.9, high=10.01, close=9.)
+        case[i+2] = dict(open=price, low=min(price, flat)-.01, high=max(flat, price)+.01, close=flat)
+    case.update(days=days)
+    return case
+
+
+@pytest.mark.parametrize("gold", [two_windows()], indirect=True)
+def test_window_signed(gold):
+    root, run = gold
+    original, managed = [run(group, next_session="2019-02-01") for group in ("G04", "G07")]
+    result = rounds(root, managed, "--turtle-reference", original)["turtle_reference"]
+    first, second = result["windows"]
+    assert first["original"]["return"] > 0 > second["original"]["return"]
+    assert first["original"]["exit"]["open"] == 10.015
+    assert result["profit_retention"] == pytest.approx(.6)
+    assert result["loss_reduction"] == pytest.approx(.4, abs=.0001)
+    assert result["flat"] and result["status"] == "complete"
