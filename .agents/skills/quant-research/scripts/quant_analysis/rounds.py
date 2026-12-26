@@ -66,6 +66,37 @@ def exclusions(series, years, months, completed, metrics, hold):
     return result
 
 
+def _allocate_sale(item, order, day, reduction, remaining):
+    lots = item["lots"]
+    total = sum(lot["shares"] for lot in lots)
+    if total <= 0 or not math.isclose(total - order.filled, remaining, abs_tol=1e-6):
+        raise ValueError("sale exceeds recorded lots")
+    for lot in lots:
+        fraction = lot["shares"] / total
+        sold = order.filled * fraction
+        fee = order.commission * fraction
+        cost = lot.get("remaining_cost", lot["cost"])
+        basis = cost * order.filled / total
+        lot["shares"] = lot["shares"] - sold if remaining else 0.
+        lot["remaining_cost"] = cost - basis if remaining else 0.
+        lot["sell_fee"] = lot.get("sell_fee", 0.) + fee
+        lot["realized"] = lot.get("realized", 0.) + sold * order.price - fee - basis
+        lot.setdefault("sales", []).append(dict(date=str(day.date()), shares=sold, fee=fee))
+    if reduction:
+        item.setdefault("reductions", []).append(dict(
+            date=str(day.date()), shares=order.filled, fee=order.commission,
+            cleared=not remaining, price=order.price))
+
+
+def _mark_lots(item, price):
+    for lot in item["lots"]:
+        lot.setdefault("sell_fee", 0.)
+        lot["net"] = (lot.get("realized", 0.) + lot["shares"] * price
+                      - lot.get("remaining_cost", lot["cost"]))
+    if abs(sum(lot["net"] for lot in item["lots"]) - item["net"]) > .01:
+        raise ValueError("buy contributions do not reconcile")
+
+
 def _settle_lots(item, price, sell_fee):
     """Attribute a single full exit (or closing mark) to actual buys."""
     lots = item.get("lots", [])
@@ -92,9 +123,12 @@ def _ledger(scenario):
         return None
     details = {row.date: json.loads(row.details_json or "{}") for row in events.itertuples()}
     group = scenario.params["gold_group"]
+    managed = group in ("G07", "G08")
     fields = {"decision", "open_price"}
-    if group in ("G04", "G05", "G06", "G07"):
+    if group in ("G04", "G05", "G06", "G07", "G08"):
         fields.add("action")
+    if managed:
+        fields.update(("actual_fill", "raw_order", "order_limited", "order_cap"))
     if any(not isinstance(info, dict) or any(info.get(k) is None for k in fields)
            for info in details.values()):
         return None
@@ -144,6 +178,8 @@ def _ledger(scenario):
                                         loss_below_stop=max(0., (stop-price)*shares)))
             else:
                 stop_events.append(dict(day=day.date().isoformat(), status="evidence_insufficient"))
+        if managed and info["actual_fill"] != (order.filled if order else 0):
+            raise ValueError("risk execution does not match fill")
         if order:
             if order.action not in ("open", "close") or order.filled <= 0:
                 raise ValueError("invalid single asset fill")
@@ -151,9 +187,18 @@ def _ledger(scenario):
                 active = dict(start=day.date().isoformat(), opening=float(previous),
                               peak=0., buys=0, sells=0)
             buy = order.action == "open"
+            if managed:
+                direction = 1 if buy else -1
+                expected = info["open_price"] * (1 + direction * scenario.params["one_way_slippage"])
+                fee = max(scenario.params["minimum_fee"], order.price * order.filled * scenario.params["commission"])
+                if (buy != (info["action"] > 0) or not math.isclose(order.price, expected)
+                        or not math.isclose(fee, order.commission)):
+                    raise ValueError("inconsistent execution terms")
+                if not buy:
+                    _allocate_sale(active, order, day, info["action"] == -3, shares-order.filled)
             if buy and not shares:
                 active["entry_weight"] = float(order.price * order.filled / previous)
-            if buy and group in ("G04", "G05", "G07") and not active.get("carried"):
+            if buy and group in ("G04", "G05", "G07", "G08") and not active.get("carried"):
                 active.setdefault("lots", []).append(dict(
                     date=day.date().isoformat(), filled=int(order.filled), shares=int(order.filled),
                     cost=float(order.price * order.filled + order.commission)))
@@ -173,13 +218,18 @@ def _ledger(scenario):
             active.update(end=day.date().isoformat(), net=profit, peak=peak,
                           giveback=peak-profit, contribution=profit/opening,
                           days=len(series.loc[active["start"]:day]))
-            if shares and day == equity.index[-1]:
+            if managed:
+                _mark_lots(active, float(positions.at[day, "price"]) if shares else 0.)
+            elif shares and day == equity.index[-1]:
                 _settle_lots(active, float(positions.at[day, "price"]), 0.)
             if not shares:
-                _settle_lots(active, float(order.price), float(order.commission))
-                if "action" in fields and info["action"] not in (-1, -2):
+                if not managed:
+                    _settle_lots(active, float(order.price), float(order.commission))
+                if "action" in fields and info["action"] not in ((-1, -2, -3) if managed else (-1, -2)):
                     raise ValueError("inconsistent exit action")
-                if info.get("action") == -1:
+                if info.get("action") == -3:
+                    active["exit"] = "risk_clear"
+                elif info.get("action") == -1:
                     active["exit"] = "stop"
                 elif group in ("G02", "G03", "G06"):
                     active["exit"] = "average"
@@ -196,7 +246,7 @@ def _ledger(scenario):
             raise ValueError("unexpected flat account movement")
         if shares:
             signal = info.get("original_signal", info.get("signal"))
-            if ("action" in fields and signal is not None and signal < 0) or (
+            if ("action" in fields and signal in (-1, -2)) or (
                     "action" not in fields and signal == 0):
                 active.setdefault("exit_signal", day.date().isoformat())
         previous = value

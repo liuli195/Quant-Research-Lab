@@ -1,15 +1,17 @@
 """Single-instrument research mode. No portfolio redistribution."""
 import numpy as np
+import pandas as pd
 from numba import njit
 
 from scripts.research.local_quant_research import single_asset
 from scripts.research.local_quant_research.single_asset import submit
 from ._kernel import breakout_levels, turtle_n
 
-MANAGED = ("G07",)
+MANAGED = ("G07", "G08")
 RISK_FIELDS = ("raw_order", "order_vol", "order_cap", "raw_signal", "signal_vol", "signal_cap",
                "actual_fill", "signal_limited", "order_limited")
-ENTER, ADD, STOP, EXIT = 1, 2, -1, -2
+ENTER, ADD, STOP, EXIT, REDUCE = 1, 2, -1, -2, -3
+RAW, VOL, CAP, LIMITED = 3, 4, 5, 6
 FIELDS = ("decision", "action", "quantity", "frozen_n", "units", "stop",
           "signal", "planned", "signal_n", "first_fill", "first_n", "protecting")
 
@@ -41,20 +43,62 @@ def scale(vol):
 
 
 @njit
-def decide(bar, equity, position, params, pending, vol):
+def capped_delta(price, lot, cash, shares, costs, cap, buying, maximum):
+    """Largest feasible post-trade holding, including slippage and commission."""
+    equity = cash + shares * price
+    if not buying and shares * price <= cap * equity:
+        return 0.
+    rate, floor, slip, _ = costs
+    low = 0
+    high = int((maximum if buying else shares) / lot)
+    while low < high:
+        mid = (low + high + 1) // 2
+        delta = mid * lot if buying else mid * lot - shares
+        fill = price * (1 + slip if buying else 1 - slip)
+        fee = max(floor, abs(delta) * fill * rate)
+        after = equity - abs(delta) * price * slip - fee
+        if (shares + delta) * price <= cap * after:
+            low = mid
+        else:
+            high = mid - 1
+    return low * lot if buying else low * lot - shares
+
+
+@njit
+def decide(bar, cash, shares, position, params, pending, risk):
+    vol, week_end, weekly = risk
+    equity = cash + shares * bar[0]
     units, first, initial, stop = position
     action, quantity, n = plan(bar, equity, units, first, initial, stop, params[2], params[3])
+    # A blocked reduction can only be superseded by a full exit.
+    if pending[0] == REDUCE and action >= 0:
+        return
     pending[0], pending[1], pending[2] = action, quantity, n
     if not params[4]:
         return
-    pending[3], pending[4], pending[5], pending[6] = quantity, vol, 1., 0.
+    pending[RAW], pending[VOL], pending[CAP], pending[LIMITED] = quantity, vol, 1., 0.
+    if action < 0:
+        return
+    if params[4] == 8:
+        pending[VOL] = weekly
+        if weekly < 0:
+            pending[0], pending[1], pending[LIMITED] = 0., 0., 2.
+            return
+        cap = scale(weekly)
+        pending[CAP] = cap
+        if week_end and shares * bar[0] > cap * equity:
+            pending[0], pending[1], pending[LIMITED] = REDUCE, 0., 3.
+        elif action > 0:
+            pending[1] = capped_delta(bar[0], bar[5], cash, shares, params[0], cap, True, quantity)
+            pending[LIMITED] = 1. if pending[1] < quantity else 0.
+        return
     if action > 0:
         if vol < 0:
-            pending[0], pending[1], pending[6] = 0., 0., 2.
+            pending[0], pending[1], pending[LIMITED] = 0., 0., 2.
             return
         factor = scale(vol)
         pending[1] = int(quantity * factor / bar[5] + 1e-10) * bar[5]
-        pending[6] = 1. if pending[1] < quantity else 0.
+        pending[LIMITED] = 1. if pending[1] < quantity else 0.
 
 
 def send(view, inputs, params, state, trace, orders):
@@ -63,8 +107,8 @@ def send(view, inputs, params, state, trace, orders):
     position, pending = state
     i = view.row
     if mode:
-        trace[12][i], trace[13][i], trace[14][i] = pending[3], pending[4], pending[5]
-        trace[20][i] = pending[6]
+        trace[12][i], trace[13][i], trace[14][i] = pending[RAW], pending[VOL], pending[CAP]
+        trace[20][i] = pending[LIMITED]
     if frozen.size:
         if (pending[0] == ENTER and position[0]) or (pending[0] == ADD and
                 (not position[0] or position[0] >= 4)):
@@ -76,7 +120,17 @@ def send(view, inputs, params, state, trace, orders):
         return
     if fixed and action == ENTER:
         quantity = view.cash / bars[i, 0]
-    if action < 0:
+    if mode == 8 and (action == REDUCE or action > 0):
+        if bars[i, 1]:
+            trace[0][i], trace[1][i] = 2, action
+            return
+        quantity = capped_delta(bars[i, 0], 100. / bars[i, 4], view.cash, view.positions[0],
+                                costs, pending[CAP], action > 0, quantity)
+        if not quantity:
+            trace[0][i], trace[1][i] = 6, action
+            pending[:] = 0.
+            return
+    elif action < 0:
         quantity = -view.positions[0]
         if not quantity:
             trace[0][i], trace[1][i] = 7, action
@@ -95,7 +149,8 @@ def filled(event, inputs, params, state, trace, orders):
     if params[4]:
         trace[18][event.row] = event.size
     if event.side < 0:
-        position[:] = 0.
+        if event.position_after == 0:
+            position[:] = 0.
     else:
         if not position[0]:
             position[1], position[2] = event.price, pending[2]
@@ -112,18 +167,19 @@ def finish(view, inputs, params, state, trace, orders):
     units, first_fill, first_n, stop = position
     trace[4][i], trace[5][i] = units, stop
     trace[9][i], trace[10][i] = first_fill, first_n
-    if not frozen.size and pending[0] >= 0 and not bars[i, 1]:
+    if not frozen.size and (pending[0] >= 0 or pending[0] == REDUCE) and not bars[i, 1]:
         bar = indicators[i]
-        equity = view.cash + view.positions[0] * bar[0]
-        decide(bar, equity, position, params, pending, vols[i])
+        decide(bar, view.cash, view.positions[0], position, params, pending, vols[i])
+    if frozen.size and pending[0] == REDUCE and frozen[i+1, 0] in (STOP, EXIT):
+        pending[:] = frozen[i + 1]
     if frozen.size and pending[0] >= 0:
         # Record the very order the next open will consume, including paused buys.
         keep_paused_buy = bars[i, 1] and pending[0] > 0 and not frozen[i+1, 0]
         if not keep_paused_buy:
             pending[:] = frozen[i + 1]
     if params[4]:
-        trace[15][i], trace[16][i], trace[17][i] = pending[3], pending[4], pending[5]
-        trace[19][i] = pending[6]
+        trace[15][i], trace[16][i], trace[17][i] = pending[RAW], pending[VOL], pending[CAP]
+        trace[19][i] = pending[LIMITED]
     trace[6][i], trace[7][i], trace[8][i] = pending[0], pending[1], pending[2]
 
 
@@ -137,6 +193,25 @@ def entry_and_risk(group, config, traded):
     if "stop_n" in config:
         raise single_asset.StrategyEvidenceError("conflicting_turtle_config", group)
     return turtle_levels(group, config, traded)
+
+
+def risk_calendar(full, config, mode, volatility):
+    risk = np.full((len(full), 3), -1.)
+    risk[:, 0] = volatility
+    risk[:, 1] = 0
+    if mode < 8:
+        return risk
+    following = pd.Timestamp(config.get("next_session"))
+    if pd.isna(following) or following <= full.index[-1]:
+        raise single_asset.StrategyEvidenceError("invalid_next_session", "next session")
+    weeks = full.index.append(pd.DatetimeIndex([following])).to_period("W-FRI")
+    last = -1.
+    for i, v in enumerate(volatility):
+        risk[i, 1] = weeks[i] != weeks[i+1]
+        if risk[i, 1] and v >= 0:
+            last = v
+        risk[i, 2] = last
+    return risk
 
 
 def prepare(snapshot, config):
@@ -169,11 +244,19 @@ def prepare(snapshot, config):
         vols = series.reindex(full.index).fillna(-1.).to_numpy(float)
         context = [dict(volatility=None if v < 0 else v, paused=bool(p))
                    for v, p in zip(vols[start:], frame.paused)]
+    vols = risk_calendar(full, config, mode, vols)
+    if mode >= 8:
+        for record, (_, end, weekly) in zip(context, vols[start:]):
+            record.update(week_end=bool(end), weekly_vol=None if weekly < 0 else weekly,
+                          skipped_review=bool(end and record["paused"]))
     pending = np.zeros(7)
     position = np.zeros(4)
     params = (multiple, step, fixed, mode)
     if start and config["phase"] != "independent":
-        decide(values[start-1], config["initial_cash"], position, ((), *params), pending, vols[start-1])
+        costs = (config["commission"], config["minimum_fee"], config["one_way_slippage"],
+                 config["execution"]["additional_delay_days"])
+        decide(values[start-1], config["initial_cash"], 0., position, (costs, *params),
+               pending, vols[start-1])
     return single_asset.prepare(frame, config, send, filled, finish,
                                 (values[start:], np.empty((0, 7)), vols[start:]), params,
                                 (position, pending), fields, context)

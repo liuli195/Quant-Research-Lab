@@ -124,7 +124,7 @@ def gold(repo_root, isolated_research_repo, request):
             new = create_snapshot(batch_ids=(changed.batch_id,), root=market, selection=selection)
             project.update(snapshot_id=new.snapshot_id)
         case = dict(scenario, gold_group=group, **changes)
-        if group in ("G04", "G05", "G06", "G07"):
+        if group in ("G04", "G05", "G06", "G07", "G08"):
             project.update(project_id="strategy-003", strategy=dict(
                 root="joinquant/strategies/strategy-003/research",
                 module="turtle_etf.strategy", symbol="MODULE"))
@@ -1018,7 +1018,7 @@ def test_three_plan_counts(repo_root, isolated_research_repo, asset, start):
                     ignore=shutil.ignore_patterns("__pycache__"))
     template = repo_root / SCRIPTS / "../references/gold-plan.json"
     total = 0
-    for i, expected in enumerate((4, 4, 4, 4, 12, 10, 6, 4)):
+    for i, expected in enumerate((4, 4, 4, 4, 12, 10, 6, 4, 4)):
         plan = json.loads(template.read_text())
         project = "strategy-001" if i < 4 else "strategy-003"
         plan.update(strategy_id=project)
@@ -1046,7 +1046,7 @@ def test_three_plan_counts(repo_root, isolated_research_repo, asset, start):
         result = cli(root, ANALYZE, "expand", "--repository", root, "--analysis-plan", "plan.json")
         assert result["all_challenges"] and len(result["scenarios"]) == expected
         total += len(result["scenarios"])
-    assert total == 44 + 4
+    assert total == 44 + 8
 
 
 TREND_DAYS = pd.bdate_range("2013-07-01", "2021-03-05").strftime("%Y-%m-%d").tolist()
@@ -1138,3 +1138,50 @@ def test_twenty_percent(gold):
     assert first["order_vol"] == pytest.approx(.2)
     assert first["raw_order"] == 50000
     assert first["actual_fill"] == 20000
+
+
+@pytest.mark.parametrize("gold", [TWENTY], indirect=True)
+def test_weekly_cap(gold):
+    root, run = gold
+    package = run("G08")
+    rows = events(package)
+    assert rows[0]["order_cap"] == pytest.approx(.4)
+    assert rows[0]["actual_fill"] == 39900  # 400 lots would exceed 40% after costs
+    assert rows[4]["signal"] == rows[5]["action"] == -3
+    assert rows[5]["units"] == rows[4]["units"] > 0
+    assert rows[5]["stop"] == rows[4]["stop"]
+    assert rows[5]["first_fill"] == rows[4]["first_fill"]
+    item = rounds(root, package)["rounds"][0]
+    assert item["reductions"][0]["shares"] == rows[5]["actual_fill"]
+    assert sum(x["net"] for x in item["lots"]) == pytest.approx(item["net"])
+
+
+@pytest.mark.parametrize("gold", [{**TWENTY, 115: dict(low_limit=11.1)}], indirect=True)
+def test_weekly_blocked_upgrade(gold):
+    rows = events(gold[1]("G08"))
+    assert rows[5]["decision"] == 3 and rows[5]["action"] == -3
+    assert rows[5]["signal"] in (-1, -2)
+    assert rows[6]["action"] == rows[5]["signal"] and not rows[6]["units"]
+
+
+@pytest.mark.parametrize("gold", [WIDE], indirect=True)
+def test_weekly_lots(gold):
+    root, run = gold
+    package = run("G08", cut="2019-01-07")
+    item = rounds(root, package)["unclosed"]
+    assert len(item["lots"]) >= 2
+    sale, = item["reductions"]
+    total = sum(x["filled"] for x in item["lots"])
+    for lot in item["lots"]:
+        assert lot["sell_fee"] == pytest.approx(sale["fee"] * lot["filled"] / total)
+        assert lot["shares"] == pytest.approx(lot["filled"] * (1-sale["shares"]/total))
+
+
+@pytest.mark.parametrize("gold", [{**split_case(), **WIDE}], indirect=True)
+def test_weekly_delayed_split(gold):
+    root, run = gold
+    package = run("G08", next_session="2022-01-24", execution=dict(additional_delay_days=1))
+    rows = events(package)
+    assert rows[4]["split_ratio"] == 5
+    assert rows[6]["action"] == -3 and rows[6]["order_cap"] == pytest.approx(.08 / rows[4]["volatility"])
+    assert rounds(root, package)["rounds"][0]["reductions"]
