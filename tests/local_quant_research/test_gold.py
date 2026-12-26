@@ -124,7 +124,7 @@ def gold(repo_root, isolated_research_repo, request):
             new = create_snapshot(batch_ids=(changed.batch_id,), root=market, selection=selection)
             project.update(snapshot_id=new.snapshot_id)
         case = dict(scenario, gold_group=group, **changes)
-        if group in ("G04", "G05", "G06", "G07", "G08"):
+        if group in ("G04", "G05", "G06", "G07", "G08", "G09"):
             project.update(project_id="strategy-003", strategy=dict(
                 root="joinquant/strategies/strategy-003/research",
                 module="turtle_etf.strategy", symbol="MODULE"))
@@ -1018,7 +1018,7 @@ def test_three_plan_counts(repo_root, isolated_research_repo, asset, start):
                     ignore=shutil.ignore_patterns("__pycache__"))
     template = repo_root / SCRIPTS / "../references/gold-plan.json"
     total = 0
-    for i, expected in enumerate((4, 4, 4, 4, 12, 10, 6, 4, 4)):
+    for i, expected in enumerate((4, 4, 4, 4, 12, 10, 6, 4, 4, 4)):
         plan = json.loads(template.read_text())
         project = "strategy-001" if i < 4 else "strategy-003"
         plan.update(strategy_id=project)
@@ -1046,7 +1046,7 @@ def test_three_plan_counts(repo_root, isolated_research_repo, asset, start):
         result = cli(root, ANALYZE, "expand", "--repository", root, "--analysis-plan", "plan.json")
         assert result["all_challenges"] and len(result["scenarios"]) == expected
         total += len(result["scenarios"])
-    assert total == 44 + 8
+    assert total == 44 + 12
 
 
 TREND_DAYS = pd.bdate_range("2013-07-01", "2021-03-05").strftime("%Y-%m-%d").tolist()
@@ -1228,3 +1228,65 @@ def test_cap_release_then_add(gold):
     assert rows[39]["signal_cap"] > rows[34]["signal_cap"]
     assert rows[40]["actual_fill"] == 0
     assert rows[42]["action"] == 2 and rows[42]["units"] == 2
+
+
+@pytest.mark.parametrize("gold", [TWENTY], indirect=True)
+def test_guard(gold):
+    root, run = gold
+    package = run("G09")
+    rows = events(package)
+    assert rows[0]["actual_fill"] == 50000
+    assert rows[0]["order_cap"] == 1
+    assert rows[0]["projected_risk"] > .12 and rows[0]["triggered"]
+    assert rows[1]["action"] == -3 and rows[1]["actual_fill"] > 0
+    assert rows[1]["guarded"] and rows[1]["units"] == 1
+    assert not rows[6]["guarded"]
+    assert rounds(root, package)["rounds"][0]["reductions"]
+
+
+def guard_case(risk):
+    # 50,000 shares at 10, plus 250 slippage and 50.025 commission.
+    price = 10 / (1 + risk * (1000000 - 300.025) / 500000 * (40 / 252) ** .5)
+    width = (20 * .1998 - (10.02 - price)) / 19
+    case = {i: dict(open=price, close=price, high=price+width/2, low=price-width/2)
+            for i in range(109)}
+    case[109] = dict(open=price, high=10.01, low=price-.01)
+    return case
+
+
+@pytest.mark.parametrize("gold,trigger", [(guard_case(.12), False), (guard_case(.12001), True)],
+                         indirect=["gold"])
+def test_guard_boundary(gold, trigger):
+    row = events(gold[1]("G09"))[0]
+    assert row["raw_order"] == 50000
+    assert row["order_projected"] == pytest.approx(.12001 if trigger else .12)
+    assert bool(row["order_triggered"]) == trigger
+    assert (row["actual_fill"] < 50000) == trigger
+
+
+@pytest.mark.parametrize("gold", [TWENTY], indirect=True)
+def test_guard_frozen(gold):
+    root, run = gold
+    rows = events(run("G09", execution=dict(additional_delay_days=1)))
+    assert rows[0]["triggered"] and rows[1]["order_cap"] == 1
+    assert rows[2]["action"] == -3 and rows[2]["order_triggered"]
+    assert rows[2]["order_cap"] == pytest.approx(.08 / rows[0]["volatility"])
+
+
+@pytest.mark.parametrize("gold", [{**EXTENDED, 115: dict(open=10, high=10.41, close=10.4)}],
+                         indirect=True)
+def test_guard_release(gold):
+    rows = events(gold[1]("G09", next_session="2019-03-04"))
+    assert rows[0]["triggered"] and rows[1]["guarded"]
+    for index in (4, 9):
+        assert rows[index]["actual_risk"] > .08 and rows[index]["guarded"]
+    assert rows[14]["actual_risk"] <= .08 and rows[14]["released"] and not rows[14]["guarded"]
+    assert any(row["triggered"] for row in rows[15:])
+
+
+@pytest.mark.parametrize("gold", [{**EXTENDED, **{i: dict(open=10, low_limit=10, low=10,
+                          high=10, close=10) for i in range(111, 116)}}], indirect=True)
+def test_guard_pending(gold):
+    rows = events(gold[1]("G09", next_session="2019-03-04"))
+    assert rows[4]["guarded"] and not rows[4]["released"]
+    assert rows[4]["decision"] == 3 and rows[6]["action"] == -3

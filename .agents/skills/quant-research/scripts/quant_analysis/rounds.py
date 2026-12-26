@@ -123,7 +123,7 @@ def _ledger(scenario):
         return None
     details = {row.date: json.loads(row.details_json or "{}") for row in events.itertuples()}
     group = scenario.params["gold_group"]
-    managed = group in ("G07", "G08")
+    managed = group in ("G07", "G08", "G09")
     fields = {"decision", "open_price"}
     if managed or group in ("G04", "G05", "G06"):
         fields.add("action")
