@@ -19,6 +19,12 @@ def fund_prices(snapshot, symbols, days, start):
             raise StrategyEvidenceError(
                 "calendar", f"{symbol} missing or repeated market day"
             )
+        if symbol == "600900.XSHG":
+            invalid = ((frame.low_limit <= 0) | (frame.high_limit <= frame.low_limit)
+                       | (frame.open <= 0) | (frame.close <= 0)
+                       | frame[["open", "close", "high_limit", "low_limit", "paused"]].isna().any(axis=1))
+            if invalid.any():
+                raise StrategyEvidenceError("prices", f"{symbol} {frame.date[invalid].iloc[0]} invalid limits or price")
         events = [r for r in snapshot.corporate_actions if r["security"] == symbol]
         try:
             result = derive_continuous_prices(
@@ -40,6 +46,8 @@ def fund_prices(snapshot, symbols, days, start):
                 raise StrategyEvidenceError("invalid_action", label)
             seen.add(day)
             prior = frame.close.iloc[i - 1]
+            if symbol == "600900.XSHG" and event.event_type != "cash_dividend":
+                raise StrategyEvidenceError("unsupported stock action", label)
             if event.event_type == "split":
                 ratio = event.split_ratio
                 if ratio not in (2.0, 5.0):
@@ -55,7 +63,7 @@ def fund_prices(snapshot, symbols, days, start):
                 if (
                     not rec
                     or not pay
-                    or not rec < day < pay
+                    or not (rec < day <= pay and (day < pay or symbol == "600900.XSHG"))
                     or rec not in days
                     or event.announcement_date > rec
                     or (pay <= days[-1] and pay not in days)
@@ -87,7 +95,8 @@ def fund_prices(snapshot, symbols, days, start):
                 and prior == 1.639
             ):
                 expected = 0.801
-            if abs(expected - frame.pre_close.iloc[i]) > 0.00050001:
+            tick = 0.01 if symbol == "600900.XSHG" else 0.001
+            if abs(expected - frame.pre_close.iloc[i]) > tick / 2 + 1e-8:
                 raise StrategyEvidenceError("price_basis", label)
 
     def panel(field):
@@ -131,6 +140,15 @@ def settle(view, claims, rights, count, orders):
     outstanding = 0.0
     for k, claim in enumerate(claims):
         col = count + k
+        if claim[2] == claim[3]:
+            # A zero-valued settlement entry credits cash after market orders.
+            # Notional 1 offsets the posting itself. Only the dividend is cash.
+            if rights[k] and view.row == claim[3]:
+                enabled[col], side[col], size[col] = True, 1, 1.0
+                price[col], fees[col] = 1.0, -1.0 - rights[k]
+                lot[col], priority[col] = np.nan, 2
+                outstanding += rights[k]
+            continue
         outstanding += view.positions[col]
         if not rights[k] or view.row != claim[2] and view.row != claim[3]:
             continue

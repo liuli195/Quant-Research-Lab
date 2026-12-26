@@ -17,6 +17,7 @@ from scripts.research.market_data.storage import create_snapshot, import_batch
 from test_gold import cli, LOCAL, SCRIPTS, events
 
 pytestmark = pytest.mark.real
+STOCK = "600900.XSHG"
 G, N, A, R, B, L, D, S = (
     "518880.XSHG",
     "513100.XSHG",
@@ -62,6 +63,9 @@ def allocation(repo_root, isolated_research_repo, request):
             and not "10-01" <= d[5:] <= "10-07"
         ]
     pool = [G, N, A, R, B, L, D, S]
+    mixed = style == "stock"
+    if mixed:
+        pool.append(STOCK)
     prices = root / "prices.csv"
     actions = root / "actions.csv"
     with prices.open("w", newline="") as f, actions.open("w", newline="") as h:
@@ -76,12 +80,12 @@ def allocation(repo_root, isolated_research_repo, request):
             ex = 129 if crossing and symbol == L else (
                 133 if style == "validation" and not split else 103
             )
-            if split or symbol in (B, L, S):
+            if split or symbol in (B, L, S, STOCK):
                 ev.writerow(
                     dict(
                         source_event_id="FUND_DIVIDEND:76583"
                         if reference
-                        else f"FUND_DIVIDEND:{j + 1}",
+                        else ("STOCK_DIVIDEND:1" if symbol == STOCK else f"FUND_DIVIDEND:{j + 1}"),
                         security=symbol,
                         event_type="split" if split else "cash_dividend",
                         announcement_date=days[104 if split else 98],
@@ -93,13 +97,13 @@ def allocation(repo_root, isolated_research_repo, request):
                         else (
                             "2024-05-28"
                             if style == "trading" and symbol == B
-                            else days[ex + 3 + j % 3]
+                            else days[ex] if symbol == STOCK else days[ex + 3 + j % 3]
                         ),
                         status="active",
                         knowledge_cutoff_date=days[-1],
                         split_ratio=ratio if split else "",
                         cash_per_share="" if split else 0.833,
-                        source="joinquant.finance.FUND_DIVIDEND",
+                        source="issuer" if symbol == STOCK else "joinquant.finance.FUND_DIVIDEND",
                         source_record_sha256="37f8d996789ad7083e43f80415ee3f41c922fa7880ddbbe96f3d40ad6464e88d"
                         if reference
                         else str(j) * 64,
@@ -111,8 +115,8 @@ def allocation(repo_root, isolated_research_repo, request):
                     last /= ratio
                     if (style == "bad" and symbol == R) or reference:
                         last -= 0.0185
-                if i == ex and symbol in (B, L, S):
-                    last -= 0.833
+                if i == ex and symbol in (B, L, S, STOCK):
+                    last -= 0.83 if symbol == STOCK else 0.833
                 close = (
                     10 * np.exp((0.005 * 2 ** (j % 3)) * (i % 2)) if i < 99 else last
                 )
@@ -126,6 +130,8 @@ def allocation(repo_root, isolated_research_repo, request):
                     close = 16
                 if style == "validation" and i >= 130:
                     close = last * (0.99 if i % 2 == 0 else 1.011)
+                if symbol == STOCK and i == 108:
+                    close = 20
                 gap = style == "gap" and symbol == G and i == 106
                 out.writerow(
                     dict(
@@ -148,27 +154,30 @@ def allocation(repo_root, isolated_research_repo, request):
                 )
                 last = close
     details = dict(
-        source=dict(name="joinquant", environment="research"),
-        asset_type="etf",
+        source=dict(name="offline" if mixed else "joinquant", environment="research"),
+        asset_type="mixed" if mixed else "etf",
         frequency="1d",
         price_semantics=dict(fq=None, skip_paused=False),
     )
-    batch = import_batch(
-        csv_path=prices,
-        corporate_actions_csv_path=actions,
-        root=market,
-        manifest=dict(
-            **details,
-            schema_version=1,
-            fields=list(MARKET_DATA_FIELDS),
-            export_code_sha256="a" * 64,
-            corporate_actions=dict(
-                source=dict(name="joinquant", dataset="finance.FUND_DIVIDEND"),
-                knowledge_cutoff_date=days[-1],
-                status="complete",
-            ),
+    manifest = dict(
+        **details,
+        schema_version=3 if mixed else 1,
+        fields=list(MARKET_DATA_FIELDS),
+        export_code_sha256="a" * 64,
+        corporate_actions=dict(
+            source=dict(name="offline", dataset="mixed") if mixed else dict(name="joinquant", dataset="finance.FUND_DIVIDEND"),
+            knowledge_cutoff_date=days[-1],
+            status="complete",
         ),
     )
+    if mixed:
+        (root / "manifest.json").write_text(json.dumps(manifest))
+        result = cli(root, SCRIPTS + "research/market_data/cli.py", "receive-mixed",
+                     "--source", root, "--root", market)
+        batch_id = result["batch"]
+    else:
+        batch_id = import_batch(csv_path=prices, corporate_actions_csv_path=actions,
+                                root=market, manifest=manifest).batch_id
     project = json.loads((root / folder / "project-run.json").read_text())
     project["strategy"]["module"] = "allocation"
 
@@ -183,7 +192,7 @@ def allocation(repo_root, isolated_research_repo, request):
             fields=MARKET_DATA_FIELDS,
         )
         snap = create_snapshot(
-            batch_ids=(batch.batch_id,), selection=selection, root=market
+            batch_ids=(batch_id,), selection=selection, root=market
         )
         project.update(
             snapshot_id=snap.snapshot_id,
@@ -199,7 +208,7 @@ def allocation(repo_root, isolated_research_repo, request):
             start_date=days[100],
             end_date=calendar[-1],
             calendar=calendar,
-            universe=[dict(security=s, asset_group="etf") for s in assets],
+            universe=[dict(security=s, asset_group="stock" if s == STOCK else "etf") for s in assets],
             allocation_group=group,
             phase="experiment",
             commission=0.0001,
@@ -750,3 +759,48 @@ def test_carry_pair(allocation, monkeypatch, capsys):
     assert "events.details_json 2025-12-31" in captured.out + captured.err
     assert not destination.exists()
     assert compare_pools(root, *paths) == out
+
+
+@pytest.mark.parametrize("allocation", ["stock"], indirect=True)
+def test_stock_account(allocation):
+    root, run = allocation
+    package = run("04", (G, N, STOCK), matrix_pool="H")
+    cli(root, LOCAL, "verify", "--source", package)
+    cli(root, LOCAL, "read", "--source", package, "--table", "balances")
+    balances = pd.read_parquet(package / "data/balances.parquet")
+    orders = pd.read_parquet(package / "data/orders.parquet")
+    stock = orders[orders.security == STOCK]
+    assert not cli(root, SCRIPTS + "research/market_data/cli.py", "coverage", "--root",
+                   ".local/market-data", "--config", "run.json")["missing"]
+    evidence = [e for e in events(package) if "stock_costs" in e]
+    assert sum(x["stock_costs"]["stamp"] for x in evidence) > 0
+    assert sum(sum(x["stock_costs"].values()) for x in evidence) == pytest.approx(stock.commission.sum())
+    assert set(stock.action) == {"open", "close"}
+    for row in stock.itertuples():
+        gross = row.price * row.filled
+        assert row.commission == pytest.approx(
+            max(5, gross * .0001) + gross * (.00051 if row.action == "close" else .00001)
+        )
+    dividend = stock.iloc[0].filled * .833
+    assert balances.aval_cash.iloc[3] - balances.aval_cash.iloc[2] == pytest.approx(dividend)
+    assert np.allclose(balances.cash, balances.aval_cash)
+    assert balances.total_value.iloc[3] - balances.total_value.iloc[2] == pytest.approx(
+        stock.iloc[0].filled * .003
+    )
+
+
+@pytest.mark.parametrize("allocation", ["stock"], indirect=True)
+def test_mixed_recovery(allocation):
+    root, run = allocation
+    source = root / "actions.csv"
+    original = source.read_text()
+    cmd = (SCRIPTS + "research/market_data/cli.py", "receive-mixed",
+           "--source", root, "--root", ".local/market-data", "--security", STOCK,
+           "--security", N, "--security", G)
+    source.write_text(original.replace("issuer", "joinquant.finance.FUND_DIVIDEND"))
+    assert "source" in cli(root, *cmd, ok=False)
+    source.write_text(original)
+    imported = cli(root, *cmd)
+    assert imported["securities"] == sorted([STOCK, N, G])
+    assert "invalid_stock_600900" in run("04", (G, N, STOCK), matrix_pool="H", ok=False,
+                            universe=[dict(security=k, asset_group="etf") for k in (G, N, STOCK)])

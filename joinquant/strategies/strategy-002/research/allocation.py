@@ -119,8 +119,23 @@ def schedule(days, start, prices, paused, group, symbols):
 
 
 @njit
-def cost(qty, price, rate, minimum):
-    return qty * price + max(minimum, qty * price * rate) if qty else 0.0
+def stock_levies(value, sell):
+    # Shanghai A shares, 2024-01-02 through 2026-12-25, outside commission.
+    return value * 0.00001, value * 0.0005 if sell else 0.0
+
+
+@njit
+def charges(value, rate, minimum, stock, sell):
+    commission = max(minimum, value * rate)
+    if not stock:
+        return commission
+    transfer, stamp = stock_levies(value, sell)
+    return commission + transfer + stamp
+
+
+@njit
+def cost(qty, price, rate, minimum, stock):
+    return qty * price + charges(qty * price, rate, minimum, stock, False) if qty else 0.0
 
 
 @njit
@@ -134,7 +149,7 @@ def check_fill(event, inputs, params, state, trace, orders):
 @njit
 def trade(view, inputs, params, state, trace, orders):
     bars, units, targets, claims = inputs
-    rate, minimum, slip, delayed = params
+    rate, minimum, slip, stock_col, delayed = params
     i = view.row
     n = targets.shape[1]
     pending = settle(view, claims, state[0], n, orders)
@@ -174,9 +189,9 @@ def trade(view, inputs, params, state, trace, orders):
         size[j] = abs(change)
         priority[j] = 1 if buy else 0
         if buy:
-            needed += cost(change, px, rate, minimum)
+            needed += cost(change, px, rate, minimum, j == stock_col)
         else:
-            cash += -change * px - max(minimum, -change * px * rate)
+            cash += -change * px - charges(-change * px, rate, minimum, j == stock_col, True)
     # Leave one cent for zero-net corporate action postings in the engine.
     cash = max(0.0, cash - 0.01)
     scale = min(1.0, cash / needed) if needed > 0 else 1.0
@@ -187,9 +202,9 @@ def trade(view, inputs, params, state, trace, orders):
         if side[j] == 1:
             px = price[j] / units[i, j]
             qty = np.floor(requested[j] * scale / 100) * 100
-            while qty and cost(qty, px, rate, minimum) > cash:
+            while qty and cost(qty, px, rate, minimum, j == stock_col) > cash:
                 qty -= 100
-            cash -= cost(qty, px, rate, minimum)
+            cash -= cost(qty, px, rate, minimum, j == stock_col)
             size[j] = qty
     for j in range(n):
         if side[j] == 0:
@@ -197,14 +212,14 @@ def trade(view, inputs, params, state, trace, orders):
         px = price[j] / units[i, j]
         qty = size[j]
         if side[j] == 1:
-            extra = cost(qty + 100, px, rate, minimum) - cost(qty, px, rate, minimum)
+            extra = cost(qty + 100, px, rate, minimum, j == stock_col) - cost(qty, px, rate, minimum, j == stock_col)
             if qty < requested[j] and extra <= cash:
                 qty += 100
                 cash -= extra
         trace[0][i, j] = 4 if qty == requested[j] else 5
         enabled[j] = qty > 0
         size[j] = qty / units[i, j]
-        fees[j] = max(minimum, qty * px * rate)
+        fees[j] = charges(qty * px, rate, minimum, j == stock_col, side[j] == -1)
         lot[j] = 100 / units[i, j]
 
 
@@ -216,6 +231,13 @@ def settings(config):
     group = config["allocation_group"]
     days = config["calendar"]
     symbols = tuple(sorted(v["security"] for v in config["universe"]))
+    if "600900.XSHG" in symbols:
+        if (config.get("matrix_pool") != "H" or group != "04"
+                or set(symbols) != {"600900.XSHG", "513100.XSHG", "518880.XSHG"}
+                or config["start_date"] < "2024-01-02" or days[-1] > "2026-12-25"
+                or any(v["asset_group"] != ("stock" if v["security"] == "600900.XSHG" else "etf")
+                       for v in config["universe"])):
+            raise StrategyEvidenceError("invalid_stock_600900", "invalid 600900.XSHG pool or fees")
     fees = (config["commission"], config["minimum_fee"], config["one_way_slippage"])
     delay = config["execution"]["additional_delay_days"]
     if (
@@ -282,6 +304,9 @@ class Allocation:
         close = np.column_stack(
             (bars[:, :, 1] * units, np.ones((len(bars), len(claims))))
         )
+        for col, claim in enumerate(claims, len(symbols)):
+            if claim[2] == claim[3]:
+                close[:, col] = 0.0
         ledger = FundLedgerInput(
             pd.to_datetime(days[start:]).to_numpy(),
             columns,
@@ -304,7 +329,7 @@ class Allocation:
             check_fill,
             lock_rights,
             (bars, units, targets, claims),
-            (*fees, False),
+            (*fees, symbols.index("600900.XSHG") if "600900.XSHG" in symbols else -1, False),
             (np.zeros(len(claims)),),
             {
                 "decision": np.zeros_like(targets, dtype=int),
@@ -325,7 +350,7 @@ class Allocation:
         return replace(
             program,
             inputs=(bars, units, frozen, claims),
-            params=(*program.params[:3], True),
+            params=(*program.params[:-1], True),
             state=(np.zeros(len(claims)),),
             trace={key: np.zeros_like(value) for key, value in program.trace.items()},
         )
@@ -346,6 +371,14 @@ class Allocation:
         registered = {
             (x["time"][:10], x["security"]): x["amount"] for x in ledger.assets
         }
+        stock_costs = {}
+        for order in ledger.orders:
+            if order["security"] == "600900.XSHG":
+                value = order["filled"] * order["price"]
+                transfer, stamp = stock_levies(value, order["action"] == "close")
+                stock_costs[order["time"][:10]] = dict(
+                    commission=order["commission"] - transfer - stamp, transfer=transfer, stamp=stamp
+                )
         rights = {}
         for claim in claims:
             j, rec, ex, pay = map(int, claim[:4])
@@ -391,6 +424,8 @@ class Allocation:
                     share_units=units[i, j],
                     weight=targets[source, j] if signal else None,
                 )
+                if symbol == "600900.XSHG" and str(day)[:10] in stock_costs:
+                    details["stock_costs"] = stock_costs[str(day)[:10]]
                 if j == 0 and str(day)[:10] in history:
                     details["history"] = history[str(day)[:10]]
                 rows.append(

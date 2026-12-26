@@ -17,10 +17,12 @@ def register(commands):
     prepare_cmd.add_argument("--end", required=True)
     prepare_cmd.add_argument("--out", type=Path, required=True)
     prepare_cmd.set_defaults(handler=prepare)
-    for name, handler in (("receive", receive), ("benchmarks", benchmarks)):
+    for name, handler in (("receive", receive), ("receive-mixed", receive_mixed), ("benchmarks", benchmarks)):
         cmd = commands.add_parser(name)
         cmd.add_argument("--root", type=Path, required=True)
         cmd.add_argument("--source", type=Path, required=True)
+        if name == "receive-mixed":
+            cmd.add_argument("--security", action="append")
         cmd.set_defaults(handler=handler)
 
 
@@ -151,3 +153,38 @@ def benchmarks(args):
         else:
             publish_directory(checked.root, target)
     return dict(benchmark_set=checked.benchmark_set_id)
+
+
+def receive_mixed(args):
+    """Import an offline, explicitly sourced stock + ETF export without a cloud request."""
+    from .query import open_snapshot
+    from .economic_returns import snapshot_return_panel
+
+    manifest = json.loads((args.source / "manifest.json").read_text("utf8"))
+    if manifest["asset_type"] != "mixed" or manifest["fields"] != list(MARKET_DATA_FIELDS):
+        raise ValueError("expected full mixed raw market data")
+    inputs = dict(csv_path=args.source / "prices.csv", manifest=manifest,
+                  corporate_actions_csv_path=args.source / "actions.csv")
+    args.root.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=args.root) as temp:
+        stage = Path(temp)
+        batch = import_batch(root=stage, **inputs)
+        actual = batch.manifest["securities"]
+        available = {r["security"] for r in actual}
+        securities = sorted(args.security or available)
+        if "600900.XSHG" not in securities or not set(securities) <= available:
+            raise ValueError("expected a covered stock selection including 600900.XSHG")
+        _check_events(batch, available)
+        selection = SnapshotSelection(
+            source=manifest["source"], asset_type="mixed", frequency="1d",
+            fields=MARKET_DATA_FIELDS, price_semantics=manifest["price_semantics"],
+            securities=securities, start_date=min(r["start_date"] for r in actual),
+            end_date=max(r["end_date"] for r in actual),
+        )
+        record = create_snapshot(root=stage, batch_ids=[batch.batch_id], selection=selection)
+        snapshot_return_panel(open_snapshot(record.snapshot_id, root=stage))
+        stored = import_batch(root=args.root, **inputs)
+        if stored.batch_id != batch.batch_id:
+            raise ValueError("mixed batch identity changed")
+        result = create_snapshot(root=args.root, batch_ids=[stored.batch_id], selection=selection)
+        return dict(snapshot=result.snapshot_id, batch=stored.batch_id, securities=securities)
