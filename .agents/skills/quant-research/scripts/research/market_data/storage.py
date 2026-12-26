@@ -984,6 +984,20 @@ def _atomic_file_write(target: Path, content: bytes) -> None:
         temporary.unlink(missing_ok=True)
 
 
+def _check_stock_prices(row):
+    label = f"{row['security']} {row['date']}"
+    low_limit, high_limit = row["low_limit"], row["high_limit"]
+    prices = [row[k] for k in ("open", "close", "low", "high")]
+    if any(v is None for v in (low_limit, high_limit, *prices)):
+        raise MarketDataIntegrityError(f"{label} missing price or limit")
+    if not 0 < low_limit < high_limit:
+        raise MarketDataIntegrityError(f"{label} invalid price limits")
+    if not all(low_limit <= p <= high_limit for p in prices):
+        raise MarketDataIntegrityError(f"{label} price outside limits")
+    if row["low"] != min(prices) or row["high"] != max(prices):
+        raise MarketDataIntegrityError(f"{label} inconsistent intraday price range")
+
+
 def _import_batch_locked(
     *,
     csv_path: Path,
@@ -1003,14 +1017,7 @@ def _import_batch_locked(
     if mixed:
         for row in rows:
             if row["security"] == ALLOCATION_STOCK:
-                low, high = row["low_limit"], row["high_limit"]
-                if not (
-                    low and high and 0 < low < high
-                    and all(row[k] for k in ("low", "high", "open", "close"))
-                    and low <= row["low"] <= min(row["open"], row["close"])
-                    and max(row["open"], row["close"]) <= row["high"] <= high
-                ):
-                    raise MarketDataIntegrityError(f"{ALLOCATION_STOCK} {row['date']} price outside limits")
+                _check_stock_prices(row)
         contract = declared["corporate_actions"]
         if contract["source"] != {"name": "offline", "dataset": "mixed"}:
             raise MarketDataIntegrityError("expected offline mixed action source")
