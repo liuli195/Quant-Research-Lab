@@ -1581,6 +1581,9 @@ def test_edge_cancel(gold):
     assert rows[0]["decision"] == 3 and rows[0]["signal"] == 0
     assert rows[1]["actual_fill"] == 0
     assert rows[1]["original_target"] == rows[1]["requested"] == 0
+    delayed = events(gold[1]("G11", execution=dict(additional_delay_days=1)))
+    assert delayed[2]["original_target"] == delayed[2]["requested"] == 0
+    assert delayed[1]["actual_fill"] > 0 and delayed[2]["actual_fill"] < 0
 
 
 @pytest.mark.parametrize("gold", [{**TWENTY, 113: dict(close=9, low=9),
@@ -1608,4 +1611,13 @@ def test_edge_turtle_split(gold):
 def test_edge_paused(gold):
     rows = events(gold[1]("G11", execution=dict(additional_delay_days=1)))
     assert rows[1]["decision"] == 2
+    assert rows[2]["actual_fill"] > 0
+
+
+@pytest.mark.parametrize("gold", [{**SMOOTH, "days": pd.bdate_range(end="2019-01-10", periods=120).strftime("%Y-%m-%d").tolist(),
+                                   111: dict(open=10, high=10, close=10, low=10, paused=1,
+                                             money=0, volume=0)}], indirect=True)
+def test_edge_friday(gold):
+    rows = events(gold[1]("G11", execution=dict(additional_delay_days=1), next_session="2019-01-11"))
+    assert rows[0]["review"] and rows[1]["decision"] == 2
     assert rows[2]["actual_fill"] > 0

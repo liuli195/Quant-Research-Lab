@@ -281,13 +281,23 @@ def limit_order(view, inputs, params, state, trace, orders):
     i = view.row
     if i:
         raw[i], ceiling[i], requested[i], source[i] = raw[i-1], ceiling[i-1], requested[i-1], source[i-1]
-    if plans[i, 0] == CANCEL_BUY and pending[0] > 0 and pending[4] > 0:
-        pending[0] = -1.
+    if plans[i, 0] == CANCEL_BUY:
+        if pending[0] > 0 and pending[4] > 0:
+            pending[0] = -1.
         raw[i], ceiling[i], source[i] = plans[i, 1:4]
         requested[i] = min(raw[i], ceiling[i])
+        # Delayed execution may have bought before the withdrawal became due.
+        # Preserve that fill, then reconcile to a newly flat original position.
+        if not raw[i] and view.positions[0] > 0 and pending[0] != 0:
+            pending[0], pending[1], pending[2] = raw[i], ceiling[i], source[i]
+            pending[3], pending[4] = 0., 0.
     # A full exit blocked at the open remains first in line.
     if plans[i, 0] >= 0 and pending[0] != 0:
-        pending[:] = plans[i]
+        if plans[i, 3] and plans[i, 0] > 0 and pending[0] > 0 and pending[4] > 0:
+            # A weekly hold may tighten the ceiling but cannot discard a live order.
+            pending[1] = min(pending[1], plans[i, 1])
+        else:
+            pending[:] = plans[i]
     if pending[0] < 0:
         return
     raw[i], ceiling[i], source[i] = pending[:3]
@@ -346,6 +356,7 @@ def limited_program(prepared, targets, preserve_order=False):
     for i, (target, info) in enumerate(zip(targets, context)):
         due = i + costs[3]
         if "cancel_buy" in info and due < len(frame):
+            info.setdefault("plan_reason", "withdrawal")
             plans[due, :4] = CANCEL_BUY, info["cancel_buy"], info["cap"], i
         if target >= 0 and due < len(frame):
             info.setdefault("plan_reason", "review" if i else "entry")
