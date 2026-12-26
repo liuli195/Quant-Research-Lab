@@ -17,6 +17,9 @@ ORIGINAL = "e15b2805c765a46ba4db24e8ede3a1fc81ea01122344cb812fb41ab9b7ee3c68"
 VALIDATOR = "058500a94c4f75416d1d0091714098e15b9a7587b59c7ccc152de7c0f0d60697"
 
 
+MATRIX_VERSION = "59360d7beb00f9ad6a61d781ec9d5b95c49912d189956fc6e6e77a602a413165"
+
+
 def _version(package):
     _, strategy, files, inputs = provenance(package)
     sources = {f["path"]: f["sha256"] for f in files}
@@ -48,8 +51,10 @@ def prior_paths(manifest):
 def sources(package, manifest):
     params = package.params
     check_window(params)
-    if _version(package) != VALIDATOR:
+    version = _version(package)
+    if version not in (VALIDATOR, MATRIX_VERSION):
         raise ValueError("unexpected allocation validation version")
+    allowed_prior = (MATRIX_VERSION,) if version == MATRIX_VERSION else (ORIGINAL, VALIDATOR)
     history = params["calendar"][:params["calendar"].index(FIRST)]
     paths = prior_paths(manifest)
     result = []
@@ -61,7 +66,7 @@ def sources(package, manifest):
         if (old.content_sha256 != digest or old.strategy_id != "strategy-002"
                 or original.get("phase") != "experiment" or original["end_date"] != "2025-12-31"
                 or original["start_date"] != start or _settings(original) != _settings(params)
-                or _version(old) not in (ORIGINAL, VALIDATOR)):
+                or _version(old) not in allowed_prior):
             raise ValueError(f"allocation prior mismatch: {start}")
         expected = original["calendar"]
         if params["phase"] == "independent":
@@ -113,3 +118,38 @@ def validate(package, scenario, manifest, load):
     if list(scenario.returns.index.strftime("%Y-%m-%d")) != scenario.params["calendar"][-238:]:
         raise ValueError("unexpected allocation validation dates")
     return scenario
+
+
+def validate_matrix(package, scenario):
+    check_window(scenario.params)
+    if package.strategy_id != "strategy-002" or _version(package) != MATRIX_VERSION:
+        raise ValueError("unexpected allocation matrix version")
+    days = scenario.params["calendar"]
+    sessions = days[days.index(scenario.params["start_date"]):]
+    if list(scenario.returns.index.strftime("%Y-%m-%d")) != sessions:
+        raise ValueError("unexpected matrix return dates")
+
+
+def matrix_segments(full):
+    """Slice an already verified continuous ledger, without restarting it."""
+    cut = pd.Timestamp(FIRST)
+    before = full.returns.index < cut
+    opening = float(full.balances.loc[full.balances.date < cut, "total_value"].iloc[-1])
+    segments = {}
+    for name, mask, capital in (
+        ("through_2025", before, full.params["initial_cash"]),
+        ("from_2026", ~before, opening),
+    ):
+        returns = full.returns[mask]
+        tables = {}
+        for key in ("balances", "positions", "orders", "events"):
+            frame = getattr(full, key)
+            tables[key] = frame[frame.date.isin(returns.index)].reset_index(drop=True)
+        if abs(capital * (1 + returns.iloc[0]) - tables["balances"].total_value.iloc[0]) > .01:
+            raise ValueError("matrix opening value mismatch")
+        params = dict(full.params, initial_cash=capital, start_date=str(returns.index[0].date()),
+                      end_date=str(returns.index[-1].date()))
+        if name == "through_2025":
+            params["next_session"] = FIRST
+        segments[name] = replace(full, params=params, returns=returns, **tables)
+    return segments

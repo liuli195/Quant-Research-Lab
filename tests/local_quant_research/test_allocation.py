@@ -422,7 +422,7 @@ def test_carry_report(allocation, repo_root):
     check_report(allocation, repo_root, POOLS[6], "04", "carry")
 
 
-def check_report(allocation, repo_root, pool, group, phase):
+def check_report(allocation, repo_root, pool, group, phase, matrix=None):
     from scripts.research.market_data.benchmark_sets import (
         BENCHMARK_IDS,
         write_benchmark_set,
@@ -439,6 +439,8 @@ def check_report(allocation, repo_root, pool, group, phase):
         (repo_root / SCRIPTS / "../references/gold-plan.json").read_text()
     )["scenarios"][:4]
     options = {}
+    if matrix:
+        plan["analyses"]["position_shocks"][0]["asset_group_shocks"]["stock"] = -.10
     if phase != "experiment":
         refs = {}
         for row in plan["scenarios"]:
@@ -448,7 +450,7 @@ def check_report(allocation, repo_root, pool, group, phase):
                                       **row["overrides"]))
         options = dict(phase=phase, prior_runs=refs,
                        start_date="2024-01-02" if phase == "carry" else "2026-01-05")
-    base = run(group, assets=pool, **options)
+    base = run(group, assets=pool, **options, **({"matrix_pool": matrix} if matrix else {}))
     case = json.loads((root / "case.json").read_text())
     if options:
         (root / "dates.json").write_text(json.dumps(case["calendar"]))
@@ -507,7 +509,16 @@ def check_report(allocation, repo_root, pool, group, phase):
     result = json.loads(
         (workspace / "deterministic-analysis.json").read_text(encoding="utf8")
     )
-    if options:
+    if matrix:
+        text = (root / delivery["report"]).read_text(encoding="utf8")
+        assert "十池四组" in text and "税前" in text and "756" in text
+        assert "2026年延续" in text and "2025年底" in text and "完整区间" in text
+        assert STOCK in text and "过户费" in text and "印花税" in text
+        accounts = result["matrix"]["accounts"]
+        assert len(accounts) == 4
+        assert accounts["baseline"]["metrics"]["observations"] == 723
+        assert result["matrix"]["from_2026"]["delay"]["metrics"]["observations"] == 238
+    elif options:
         text = (root / delivery["report"]).read_text(encoding="utf8")
         assert result["validation"]["phase"] == phase
         assert result["benchmarks"]["alignment"]["common_samples"] == 237
@@ -945,6 +956,8 @@ def test_matrix_plan(allocation, repo_root):
     ]
     (root / "plan.json").write_text(json.dumps(plan))
     command = (ANALYZE, "expand", "--repository", root, "--analysis-plan", "plan.json")
+    plan["analyses"]["position_shocks"][0]["asset_group_shocks"]["stock"] = -.10
+    (root / "plan.json").write_text(json.dumps(plan))
     ids = set()
     for pool, symbols in MATRIX.items():
         scene.update(matrix_pool=pool, universe=[
@@ -975,3 +988,54 @@ def test_matrix_plan(allocation, repo_root):
 def test_cash_missing_day(allocation):
     _, run = allocation
     assert "calendar" in run("04", MATRIX["N"], matrix_pool="N", ok=False)
+
+
+@pytest.mark.parametrize("allocation", ["matrix"], indirect=True)
+def test_matrix_compare(allocation, monkeypatch, capsys):
+    root, run = allocation
+    g = run("04", MATRIX["G"], matrix_pool="G")
+    n = run("04", MATRIX["N"], matrix_pool="N")
+    result = compare_pools(root, n, g)
+    assert result["pools"] == "NG"
+    assert result["rolling"]["756"]["status"] == "evidence_insufficient"
+    assert result["active"]["pnl"][D] == 0
+    for package, side in [(n, "active"), (g, "reference")]:
+        values = pd.read_parquet(package / "data/balances.parquet").total_value
+        first = result["segments"]["through_2025"][side]
+        last = result["segments"]["from_2026"][side]
+        assert first["metrics"]["observations"] == 485
+        assert last["metrics"]["observations"] == 238
+        assert last["opening_value"] == pytest.approx(values.iloc[-239])
+        assert sum(last["pnl"].values()) == pytest.approx(values.iloc[-1] - values.iloc[-239])
+        assert last["metrics"]["cumulative_return"] == pytest.approx(values.iloc[-1] / values.iloc[-239] - 1)
+    off = run("03", MATRIX["N"], matrix_pool="N")
+    assert compare_pools(root, n, off)["groups"] == ["04", "03"]
+    assert "matrix" in compare_pools(root, off, g, ok=False)
+    from analyze_quant_robustness import main, unified_analysis
+
+    read_events = unified_analysis._package_attribution_events
+
+    def changed_history(package):
+        rows = read_events(package)
+        if package.root == n.resolve():
+            index = rows.index[rows.date == "2026-12-25"][0]
+            detail = json.loads(rows.at[index, "details_json"])
+            detail["history"][D] = "0" * 64
+            rows.at[index, "details_json"] = json.dumps(detail)
+        return rows
+
+    with monkeypatch.context() as patch:
+        patch.setattr(unified_analysis, "_package_attribution_events", changed_history)
+        assert main(["compare", "--package", str(n), "--other", str(g),
+                     "--table", "allocation"]) != 0
+    assert "history mismatch" in capsys.readouterr().out
+    file = root / "joinquant/strategies/strategy-002/research/allocation.py"
+    file.write_bytes(file.read_bytes() + b"\n# unknown version\n")
+    unknown = [run("04", MATRIX[k], matrix_pool=k) for k in ("N", "G")]
+    assert "matrix version" in compare_pools(root, *unknown, ok=False)
+    assert compare_pools(root, n, g)["pools"] == "NG"
+
+
+@pytest.mark.parametrize("allocation", ["stock"], indirect=True)
+def test_matrix_report(allocation, repo_root):
+    check_report(allocation, repo_root, MATRIX["M"], "04", "experiment", "M")

@@ -1686,6 +1686,17 @@ def run_standard_analysis(
         },
         "next_action": "generate_standard_strategy_analysis_report",
     }
+    if "matrix_pool" in baseline.params:
+        from .allocation import account, matrix_segments
+
+        summary["pre_vibe_recommendation"]["decision"] = "reference_only"
+        matrix = dict(pool=baseline.params["matrix_pool"], group=baseline.params["allocation_group"],
+                      accounts={}, through_2025={}, from_2026={})
+        for key, value in scenarios.items():
+            matrix["accounts"][key] = account(value)
+            for period, part in matrix_segments(value).items():
+                matrix[period][key] = account(part)
+        summary["matrix"] = matrix
     if "allocation_group" in baseline.params and baseline.params["phase"] != "experiment":
         from .allocation import account
 

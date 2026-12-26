@@ -185,6 +185,15 @@ def expand_analysis_plan(
             check_window(baseline)
         except (ValueError, KeyError, TypeError) as exc:
             raise AnalysisPlanError("invalid allocation baseline") from exc
+        if "matrix_pool" in baseline:
+            for shock in plan["analyses"]["position_shocks"]:
+                if any(group not in shock.get("asset_group_shocks", {})
+                       and symbol not in shock.get("security_shocks", {})
+                       for symbol, group in universe.items()):
+                    raise AnalysisPlanError("matrix position shock missing asset group")
+            for period in plan["analyses"]["fixed_periods"]:
+                if not baseline["start_date"] <= period["start"] <= period["end"] <= baseline["end_date"]:
+                    raise AnalysisPlanError("period outside matrix dates")
         if baseline["phase"] != "experiment":
             if set(baseline["prior_runs"]) != set(scenario_ids):
                 raise AnalysisPlanError("missing allocation prior scenario")
