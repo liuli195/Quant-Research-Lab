@@ -178,6 +178,18 @@ def expand_analysis_plan(
         raise AnalysisPlanError("baseline must be first and have empty overrides")
 
     extra = {}
+    if "allocation_group" in baseline:
+        if (baseline["project_id"] != "strategy-002" or baseline.get("phase") != "experiment"
+                or baseline["end_date"] > "2025-12-31" or baseline["initial_cash"] != 1000000
+                or any(baseline.get(k) != v for k,v in SINGLE_BASE.items())):
+            raise AnalysisPlanError("invalid allocation baseline")
+        pending = single_cost_changes()
+        for scenario in scenarios[1:]:
+            if scenario["dimension"] != "cost_execution" or scenario["overrides"] not in pending:
+                raise AnalysisPlanError("allocation requires one distinct execution change")
+            pending.remove(scenario["overrides"])
+        if pending:
+            raise AnalysisPlanError("missing allocation cost scenarios")
     if "gold_group" in baseline:
         challenges = single_asset_checks(baseline, scenarios)
         shocks = check_single_shocks(universe, plan["analyses"]["position_shocks"])

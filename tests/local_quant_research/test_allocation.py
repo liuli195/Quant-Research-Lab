@@ -101,6 +101,8 @@ def allocation(repo_root, isolated_research_repo, request):
                 close = (
                     10 * np.exp((0.005 * 2 ** (j % 3)) * (i % 2)) if i < 99 else last
                 )
+                if isinstance(style, float) and i < 100:
+                    close = 10 * np.exp(style * np.sqrt(39 / 40 / 252) * (i % 2))
                 if reference and i == 99:
                     close = 1.639
                 if style == "trading" and symbol == B and i == 104:
@@ -303,3 +305,129 @@ def test_split_reference(allocation):
     assert r.daily_gains.iloc[4] == pytest.approx(
         r.amount.iloc[3] * (2 * 0.801 - 1.639)
     )
+
+
+POOLS = [
+    (G, N, A),
+    (G, N, R),
+    (G, N, R, B),
+    (G, N, R, B, D),
+    (G, N, S),
+    (G, N, R, L),
+    (G, N, R, L, D),
+]
+ANALYZE = SCRIPTS + "analyze_quant_robustness.py"
+
+
+@pytest.mark.parametrize("pool", POOLS)
+def test_pool(allocation, pool):
+    root, run = allocation
+    p = run("04", assets=pool)
+    info = events(p)[0]
+    assert sum(info["weights"]) == pytest.approx(1.0)
+    assert info["scale"] == pytest.approx(min(1, 0.08 / info["portfolio_vol"]))
+    assert info["weight"] == pytest.approx(info["scale"] * info["weights"][0])
+    if pool == POOLS[0]:
+        assert info["portfolio_vol"] > 0.12
+        assert info["scale"] < 0.67
+    if pool == POOLS[1]:
+        other = run("04")
+        assert (
+            compare_pools(root, p, other)["rolling"]["756"]["status"]
+            == "evidence_insufficient"
+        )
+        bad = run("04", one_way_slippage=0.001)
+        assert "mismatch" in compare_pools(root, p, bad, ok=False)
+
+
+def compare_pools(root, p, other, ok=True):
+    return cli(
+        root,
+        ANALYZE,
+        "compare",
+        "--package",
+        p,
+        "--other",
+        other,
+        "--table",
+        "allocation",
+        ok=ok,
+    )
+
+
+def test_allocation_report(allocation, repo_root):
+    from scripts.research.market_data.benchmark_sets import (
+        BENCHMARK_IDS,
+        write_benchmark_set,
+    )
+    from tests.quant_analysis.test_unified_analysis import (
+        _benchmark_sources,
+        _standard_plan_document,
+    )
+
+    root, run = allocation
+    base = run("04")
+    plan = _standard_plan_document()
+    plan.update(strategy_id="strategy-002", baseline_config="baseline.json")
+    plan["scenarios"] = json.loads(
+        (repo_root / SCRIPTS / "../references/gold-plan.json").read_text()
+    )["scenarios"][:4]
+    case = json.loads((root / "case.json").read_text())
+    (root / "baseline.json").write_text(json.dumps(case))
+    plan["analyses"]["fixed_periods"] = [
+        dict(id="all", start=case["start_date"], end=case["end_date"])
+    ]
+    plan["analyses"]["rolling"]["window_years"] = 3
+    (root / "plan.json").write_text(json.dumps(plan))
+    flags = ["--repository", root, "--analysis-plan", "plan.json"]
+    expanded = cli(root, ANALYZE, "expand", *flags)
+    packages = [base]
+    for spec in expanded["scenarios"][1:]:
+        packages.append(run("04", **spec["params"]))
+    dates = pd.to_datetime(pd.read_parquet(base / "data/results.parquet").time)
+    data = write_benchmark_set(
+        market_data_root=root / ".local/market-data",
+        rows=[
+            dict(
+                time=d.date().isoformat(),
+                benchmark_id=name,
+                returns=0.0 if i == 0 else 0.001 * (-1) ** i,
+            )
+            for i, d in enumerate(dates)
+            for name in BENCHMARK_IDS
+        ],
+        sources=_benchmark_sources(),
+        start_date=dates.iloc[0].date(),
+        end_date=dates.iloc[-1].date(),
+    )
+    out = cli(
+        root,
+        ANALYZE,
+        "run",
+        *flags,
+        "--benchmark-manifest",
+        data.root / "manifest.json",
+        *(arg for p in packages for arg in ("--package", p)),
+    )
+    workspace = root / ".local/standard-strategy-analysis" / out["analysis_id"]
+    delivery = cli(
+        root, ANALYZE, "report", "--repository", root, "--workspace", workspace
+    )
+    assert (root / delivery["report"]).is_file()
+    result = json.loads(
+        (workspace / "deterministic-analysis.json").read_text(encoding="utf8")
+    )
+    assert result["baseline"]["metrics"]["observations"] == 20
+    assert len(result["robustness"]["cost_execution"]) == 3
+
+
+@pytest.mark.parametrize(
+    "allocation,expected",
+    [(0.16, 0.5), (0.06, 1.0), (0.0, 1.0)],
+    indirect=["allocation"],
+)
+def test_risk_target(allocation, expected):
+    _, run = allocation
+    first = events(run("04"))[:3]
+    assert sum(r["weight"] for r in first) == pytest.approx(expected)
+    assert all(r["weight"] == pytest.approx(expected / 3) for r in first)

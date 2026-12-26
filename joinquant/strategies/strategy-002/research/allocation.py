@@ -1,6 +1,7 @@
 """Weekly 002 research using only closed bars and actual tradable shares."""
 
 import json
+import hashlib
 
 import numpy as np
 import pandas as pd
@@ -29,7 +30,15 @@ def plan(history, group, symbols):
     vol = returns[-60:].std(axis=0, ddof=1) * np.sqrt(252)
     weights = 1 / (vol + 1e-10)
     weights /= weights.sum()
-    return weights, dict(vol=vol.tolist(), weights=weights.tolist())
+    risk = float(np.std(returns[-40:] @ weights, ddof=1) * np.sqrt(252))
+    scale = min(1.0, 0.08 / risk) if group == "04" and risk > 0 else 1.0
+    return weights * scale, dict(
+        vol=vol.tolist(),
+        weights=weights.tolist(),
+        portfolio_vol=risk,
+        scale=scale,
+        scaled_vol=risk * scale,
+    )
 
 
 def schedule(days, start, prices, paused, group, symbols):
@@ -149,7 +158,7 @@ def settings(config):
     fees = (config["commission"], config["minimum_fee"], config["one_way_slippage"])
     delay = config["execution"]["additional_delay_days"]
     if (
-        group not in ("03",)
+        group not in ("03", "04")
         or not 3 <= len(set(symbols)) == len(symbols) <= 5
         or days != sorted(set(days))
         or days[-1] != config["end_date"]
@@ -181,6 +190,24 @@ class Allocation:
         start = days.index(config["start_date"])
         bars, prices, units, claims = fund_prices(snapshot, symbols, days, start)
         targets, context = schedule(days, start, prices, bars[:, :, 2], group, symbols)
+        # Cross-pool comparison requires identical histories for common funds,
+        # including warm-up and corporate actions, not identical snapshot IDs.
+        context[0]["history"] = {
+            s: hashlib.sha256(
+                json.dumps(
+                    [
+                        sorted(
+                            [dict(r) for r in source if r["security"] == s],
+                            key=lambda r: str(r.get("date", r.get("source_event_id"))),
+                        )
+                        for source in (snapshot.rows, snapshot.corporate_actions)
+                    ],
+                    sort_keys=True,
+                    default=str,
+                ).encode()
+            ).hexdigest()
+            for s in symbols
+        }
         bars = bars[start:]
         columns = symbols + tuple(f"claim{k}" for k in range(len(claims)))
         n = len(columns)
@@ -287,6 +314,7 @@ class Allocation:
             for j, symbol in enumerate(symbols):
                 details = dict(
                     signal,
+                    symbols=list(symbols),
                     dividends=rights.get((i, j), []),
                     security_daily_pnl=pnl[i, j],
                     share_units=units[i, j],
