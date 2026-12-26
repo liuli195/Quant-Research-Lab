@@ -269,9 +269,6 @@ def weekly_limits(full, frame, config, context):
             last = float(value)
 
 
-CANCEL_BUY = -2.
-
-
 @njit
 def limit_order(view, inputs, params, state, trace, orders):
     bars, plans = inputs
@@ -281,16 +278,6 @@ def limit_order(view, inputs, params, state, trace, orders):
     i = view.row
     if i:
         raw[i], ceiling[i], requested[i], source[i] = raw[i-1], ceiling[i-1], requested[i-1], source[i-1]
-    if plans[i, 0] == CANCEL_BUY:
-        if pending[0] > 0 and pending[4] > 0:
-            pending[0] = -1.
-        raw[i], ceiling[i], source[i] = plans[i, 1:4]
-        requested[i] = min(raw[i], ceiling[i])
-        # Delayed execution may have bought before the withdrawal became due.
-        # Preserve that fill, then reconcile to a newly flat original position.
-        if not raw[i] and view.positions[0] > 0 and pending[0] != 0:
-            pending[0], pending[1], pending[2] = raw[i], ceiling[i], source[i]
-            pending[3], pending[4] = 0., 0.
     # A full exit blocked at the open remains first in line.
     if plans[i, 0] >= 0 and pending[0] != 0:
         if plans[i, 3] and plans[i, 0] > 0 and pending[0] > 0 and pending[4] > 0:
@@ -348,7 +335,7 @@ def limit_fill(event, inputs, params, state, trace, orders):
 
 
 def limited_program(prepared, targets, preserve_order=False):
-    """Keep pending orders on -1. CANCEL_BUY retracts an unfilled buy only."""
+    """Keep pending orders on -1. Withdrawals replace a buy with the remaining target."""
     program = prepared.primary_program
     frame, context = prepared.context
     costs = program.params[0]
@@ -356,8 +343,11 @@ def limited_program(prepared, targets, preserve_order=False):
     for i, (target, info) in enumerate(zip(targets, context)):
         due = i + costs[3]
         if "cancel_buy" in info and due < len(frame):
-            info.setdefault("plan_reason", "withdrawal")
-            plans[due, :4] = CANCEL_BUY, info["cancel_buy"], info["cap"], i
+            # Supersede a blocked add even at a week boundary. If the delayed
+            # account already bought, realign it to the remaining original units.
+            info["plan_reason"] = "withdrawal"
+            plans[due] = info["cancel_buy"], info["cap"], i, False, 0.
+            continue
         if target >= 0 and due < len(frame):
             info.setdefault("plan_reason", "review" if i else "entry")
             freeze = info.get("threshold_hold", info.get("action") == 0)

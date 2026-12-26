@@ -1621,3 +1621,15 @@ def test_edge_friday(gold):
     rows = events(gold[1]("G11", execution=dict(additional_delay_days=1), next_session="2019-01-11"))
     assert rows[0]["review"] and rows[1]["decision"] == 2
     assert rows[2]["actual_fill"] > 0
+
+
+@pytest.mark.parametrize("gold", [{**SMOOTH, 113: dict(open=10, close=10.2, high=10.21, low=9.99),
+                                   114: dict(open=10.2, high_limit=10.2, high=10.2, low=9.99, close=10)}],
+                         indirect=True)
+def test_edge_add_cancel(gold):
+    rows = events(gold[1]("G11"))
+    assert rows[4]["decision"] == 3 and rows[4]["signal"] == 0
+    assert rows[5]["original_target"] > 0 and rows[5]["actual_fill"] == 0
+    delayed = events(gold[1]("G11", execution=dict(additional_delay_days=1)))
+    assert delayed[5]["actual_fill"] > 0 and delayed[6]["actual_fill"] < 0
+    assert delayed[6]["requested"] > 0
