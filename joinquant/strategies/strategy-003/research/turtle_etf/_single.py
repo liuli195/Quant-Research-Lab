@@ -4,7 +4,7 @@ import pandas as pd
 from numba import njit
 
 from scripts.research.local_quant_research import single_asset
-from scripts.research.local_quant_research.single_asset import submit
+from scripts.research.local_quant_research.single_asset import submit, capped_delta, scale
 from ._kernel import breakout_levels, turtle_n
 
 MANAGED = ("G07", "G08", "G09")
@@ -37,33 +37,6 @@ def plan(bar, equity, units, first_fill, first_n, stop, step, fixed):
     if fixed:
         return ENTER, 0., n  # buy the affordable lot count at execution
     return ADD if units else ENTER, int(equity * .01 / n / lot) * lot, n
-
-
-@njit
-def scale(vol):
-    return 1. if vol == 0 else min(1., .08 / vol)
-
-
-@njit
-def capped_delta(price, lot, cash, shares, costs, cap, buying, maximum):
-    """Largest feasible post-trade holding, including slippage and commission."""
-    equity = cash + shares * price
-    if not buying and shares * price <= cap * equity:
-        return 0.
-    rate, floor, slip, _ = costs
-    low = 0
-    high = int((maximum if buying else shares) / lot)
-    while low < high:
-        mid = (low + high + 1) // 2
-        delta = mid * lot if buying else mid * lot - shares
-        fill = price * (1 + slip if buying else 1 - slip)
-        fee = max(floor, abs(delta) * fill * rate)
-        after = equity - abs(delta) * price * slip - fee
-        if (shares + delta) * price <= cap * after:
-            low = mid
-        else:
-            high = mid - 1
-    return low * lot if buying else low * lot - shares
 
 
 @njit

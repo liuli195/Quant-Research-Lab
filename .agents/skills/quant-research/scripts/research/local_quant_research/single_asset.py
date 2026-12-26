@@ -198,3 +198,105 @@ def events(prepared, execution, name, *, prices=(), quantities=(), exclude=()):
                          details_json=json.dumps(details, allow_nan=False)))
     return (ResultExtension(name, "single-asset/1", pa.Table.from_pylist(rows),
                             ("event_id",), {}),)
+
+
+@njit
+def scale(vol):
+    return 1. if vol == 0 else min(1., .08 / vol)
+
+
+@njit
+def capped_delta(price, lot, cash, shares, costs, cap, buying, maximum):
+    """Largest feasible post-trade holding, including slippage and commission."""
+    equity = cash + shares * price
+    if not buying and shares * price <= cap * equity:
+        return 0.
+    rate, floor, slip, _ = costs
+    low = 0
+    high = int((maximum if buying else shares) / lot)
+    while low < high:
+        mid = (low + high + 1) // 2
+        delta = mid * lot if buying else mid * lot - shares
+        fill = price * (1 + slip if buying else 1 - slip)
+        fee = max(floor, abs(delta) * fill * rate)
+        after = equity - abs(delta) * price * slip - fee
+        if (shares + delta) * price <= cap * after:
+            low = mid
+        else:
+            high = mid - 1
+    return low * lot if buying else low * lot - shares
+
+
+
+def weekly_limits(full, frame, config, context):
+    """Use only completed weeks, including the last available pre-start review."""
+    following = pd.Timestamp(config.get("next_session"))
+    if (config["phase"] != "experiment" or config["initial_cash"] != 1000000
+            or pd.isna(following) or following <= full.index[-1]
+            or (config["execution"]["additional_delay_days"] and
+                (config["commission"], config["one_way_slippage"]) != (.0001, .0005))):
+        raise StrategyEvidenceError("invalid_weekly_conditions", config["gold_group"])
+    weeks = full.index.append(pd.DatetimeIndex([following])).to_period("W-FRI")
+    vol = full.loc[~full.paused.astype(bool), "close"].pct_change().rolling(40).std()
+    values = (vol * np.sqrt(252.)).reindex(full.index)
+    last = None
+    start = len(full) - len(frame)
+    for i, value in enumerate(values):
+        review = weeks[i] != weeks[i+1] and pd.notna(value)
+        if i >= start:
+            context[i-start].update(weekly_vol=last, review=bool(review),
+                                    cap=0. if last is None else float(scale(last)))
+        if review:
+            last = float(value)
+
+
+@njit
+def limit_order(view, inputs, params, state, trace, orders):
+    bars, plans = inputs
+    costs, = params
+    pending, = state
+    decision, raw, ceiling, requested, source, actual = trace
+    i = view.row
+    if plans[i, 0] >= 0:
+        pending[:] = plans[i]
+    if pending[0] < 0:
+        return
+    raw[i], ceiling[i], source[i] = pending
+    target = min(raw[i], ceiling[i])
+    requested[i] = target
+    price = bars[i, 0]
+    shares = view.positions[0]
+    cash = view.cash
+    buying = shares * price < target * (cash + shares * price)
+    delta = capped_delta(price, 100. / bars[i, 4], cash, shares, costs, target,
+                         buying, cash / price)
+    if not delta:
+        decision[i] = 6
+        pending[0] = -1.
+        return
+    decision[i] = submit(view, bars, costs, orders, delta)
+
+
+@njit
+def limit_fill(event, inputs, params, state, trace, orders):
+    if event.status == 1:
+        trace[5][event.row] = event.size * event.side
+        state[0][0] = -1.
+    else:
+        trace[0][event.row] = 5
+
+
+def limited_program(prepared, targets):
+    """Negative target means no new instruction. Preserve the pending frozen plan."""
+    program = prepared.primary_program
+    frame, context = prepared.context
+    costs = program.params[0]
+    plans = np.full((len(frame), 3), -1.)
+    for i, (target, info) in enumerate(zip(targets, context)):
+        due = i + costs[3]
+        if target >= 0 and due < len(frame):
+            plans[due] = target, info["cap"], i
+    fields = ("decision", "original_target", "frozen_cap", "requested", "plan_row", "actual_fill")
+    return OrderProgram("single_asset", limit_order, limit_fill, None,
+                        (program.inputs[0], plans), (costs,), (np.full(3, -1.),),
+                        {key: np.zeros(len(frame)) for key in fields}, order_buffer())

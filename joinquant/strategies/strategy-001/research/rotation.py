@@ -575,7 +575,7 @@ def single_target(group, series, params, evidence):
 
 def prepare_single(snapshot, config):
     group = config["gold_group"]
-    if group not in ("G00", "G01", "G02", "G03"):
+    if group not in ("G00", "G01", "G02", "G03", "G10"):
         raise ValueError("invalid rotation group")
     symbol, category = single_asset.instrument(config)
     full, frame = single_asset.market(snapshot, config, symbol, category, "2025-12-31",
@@ -594,7 +594,11 @@ def prepare_single(snapshot, config):
     offset = len(full) - len(frame)
     targets = np.full(len(frame), np.nan)
     context = [dict(signal=None, due=None) for _ in frame.index]
-    if group == "G00":
+    if group == "G10":
+        single_asset.weekly_limits(full, frame, config, context)
+        weights = [1. if i == 0 or context[i-1]["review"] else -1. for i in range(len(frame))]
+        targets[0] = 1.
+    elif group == "G00":
         targets[0] = 1.
     else:
         days = full.index
@@ -622,9 +626,13 @@ def prepare_single(snapshot, config):
                 context[due]["basis"] = evidence
                 context[due]["due"] = str(days[i].date())
     threshold = params["RebalanceThreshold"] if group == "G01" else 0.
-    return single_asset.prepare(frame, config, place_target, target_filled, None,
+    prepared = single_asset.prepare(frame, config, place_target, target_filled, None,
                                 (targets,), (threshold, group != "G01"),
                                 (np.array([np.nan]),), ("decision", "requested"), context)
+    if group == "G10":
+        for row, target in zip(context, weights):
+            row["limit_target"] = target
+    return prepared
 
 
 class Rotation:
@@ -681,6 +689,8 @@ class Rotation:
 
     def followup_program(self, prepared, primary_run):
         program = prepared.primary_program
+        if program.program_id == "single_asset" and "limit_target" in prepared.context[1][0]:
+            return single_asset.limited_program(prepared, [x["limit_target"] for x in prepared.context[1]])
         if program.program_id == "single_asset" and program.params[0][3]:
             bars, frozen = program.inputs
             return single_asset.replay(program, (bars, np.r_[np.nan, frozen[:-1]]),

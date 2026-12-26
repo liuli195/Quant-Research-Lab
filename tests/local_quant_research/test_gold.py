@@ -1431,3 +1431,32 @@ def test_window_proportional(gold):
     assert result["profit_retention"] == pytest.approx(.6)
     assert result["loss_reduction"] == pytest.approx(.4)
     assert result["proportional"] is True
+
+@pytest.mark.parametrize("gold", [TWENTY], indirect=True)
+def test_edge_hold(gold):
+    root, run = gold
+    package = run("G10")
+    rows = events(package)
+    assert rows[0]["cap"] == pytest.approx(.4)
+    assert pd.read_parquet(package / "data/orders.parquet").iloc[0].filled == 39900
+    assert rows[5]["cap"] < .4
+    cli(root, LOCAL, "verify", "--source", package)
+    cli(root, LOCAL, "read", "--source", package, "--table", "orders")
+
+
+@pytest.mark.parametrize("gold", [EXTENDED], indirect=True)
+def test_edge_recover_hold(gold):
+    _, run = gold
+    rows = events(run("G10", next_session="2019-03-04", execution=dict(additional_delay_days=1)))
+    assert rows[0]["actual_fill"] == 0
+    assert rows[1]["actual_fill"] == 39900
+    assert rows[6]["actual_fill"] < 0
+    assert rows[41]["actual_fill"] > 0
+    assert rows[41]["plan_row"] == 40
+
+
+def test_edge_hold_history(gold):
+    _, run = gold
+    rows = events(run("G10", start_date="2018-08-06"))
+    assert rows[0]["weekly_vol"] is None and not rows[0]["actual_fill"]
+    assert "invalid_weekly_conditions" in run("G10", ok=False, next_session=None)
