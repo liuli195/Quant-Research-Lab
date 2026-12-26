@@ -63,8 +63,8 @@ def allocation(repo_root, isolated_research_repo, request):
             and not "10-01" <= d[5:] <= "10-07"
         ]
     pool = [G, N, A, R, B, L, D, S]
-    mixed = style in ("stock", "deferred")
-    if mixed or style in ("matrix", "missing_meal"):
+    mixed = style in ("stock", "deferred", "curve_stock")
+    if mixed or style in ("matrix", "missing_meal", "curve"):
         holidays = set("""
         240209 240212 240213 240214 240215 240216 240404 240405 240501 240502 240503
         240610 240916 240917 241001 241002 241003 241004 241007 250101 250128 250129
@@ -146,6 +146,20 @@ def allocation(repo_root, isolated_research_repo, request):
                     close = last * (0.99 if i % 2 == 0 else 1.011)
                 if symbol == STOCK and i == 108:
                     close = 20
+                if style in ("curve", "curve_stock"):
+                    if day == "2024-06-12" and symbol == D:
+                        close = last * 2.30
+                    if day == "2025-06-10" and symbol != D:
+                        close = last * 1.08
+                    if day in ("2025-12-30", "2026-01-06"):
+                        close = last * .93
+                    if day == "2026-02-04":
+                        close = last * 1.2
+                    if symbol == STOCK:
+                        if i == 108:
+                            close = 14
+                        if day == "2026-05-12":
+                            close = 24
                 gap = style == "gap" and symbol == G and i == 106
                 out.writerow(
                     dict(
@@ -535,11 +549,15 @@ def check_report(allocation, repo_root, pool, group, phase, matrix=None):
         wealth = np.r_[1_000_000, balances.total_value]
         drawdown = (wealth / np.maximum.accumulate(wealth) - 1).min()
         assert accounts["baseline"]["metrics"]["max_drawdown"] == pytest.approx(drawdown)
+        assert accounts["baseline"]["recovery"]["recovery"] == "2026-02-04"
+        assert drawdown < -.13
+        assert drawdown < result["matrix"]["from_2026"]["baseline"]["metrics"]["max_drawdown"]
         trades = pd.read_parquet(base / "data/orders.parquet")
         late = trades.time.str[:4] == "2026"
         for label, mask in (("through_2025", ~late), ("from_2026", late)):
             segment = result["matrix"][label]["baseline"]
             assert segment["fees"] == pytest.approx(trades.commission[mask].sum())
+            assert segment["stamp"] > 0, label
             assert segment["stamp"] == pytest.approx(
                 (trades.price * trades.filled)[mask & (trades.security == STOCK)
                                                & (trades.action == "close")].sum() * .0005
@@ -1016,11 +1034,11 @@ def test_cash_missing_day(allocation):
     assert "calendar" in run("04", MATRIX["N"], matrix_pool="N", ok=False)
 
 
-@pytest.mark.parametrize("allocation", ["matrix"], indirect=True)
+@pytest.mark.parametrize("allocation", ["curve"], indirect=True)
 def test_matrix_compare(allocation, monkeypatch, capsys):
     root, run = allocation
-    g = run("04", MATRIX["G"], matrix_pool="G")
-    n = run("04", MATRIX["N"], matrix_pool="N")
+    g = run("01", MATRIX["G"], matrix_pool="G")
+    n = run("01", MATRIX["N"], matrix_pool="N")
     result = compare_pools(root, n, g)
     assert result["pools"] == "NG"
     assert result["rolling"]["756"]["status"] == "evidence_insufficient"
@@ -1029,19 +1047,28 @@ def test_matrix_compare(allocation, monkeypatch, capsys):
     equity = balance.total_value
     daily = equity / equity.shift(fill_value=1_000_000) - 1
     dates = pd.to_datetime(balance.time)
+    active = pd.read_parquet(n / "data/balances.parquet").total_value
+    ratios = {"active": active / active.shift(fill_value=1_000_000), "reference": 1 + daily}
     for freq in ("Y", "Q", "M"):
         periods = dates.dt.to_period(freq)
         complete = (1 + daily).groupby(periods).prod().iloc[:-1]
         best = complete.idxmax()
         removed = result["synchronized"][freq]
         assert removed["removed"] == str(best)
-        assert removed["reference"]["cumulative_return"] == pytest.approx(
-            (1 + daily[periods != best]).prod() - 1
-        )
+        for side, ratio in ratios.items():
+            own_best = ratio.groupby(periods).prod().iloc[:-1].idxmax()
+            if side == "active":
+                assert own_best != best
+            own = result[side]["exclusions"][freq]
+            assert own["removed"] == str(own_best)
+            assert own["active"]["cumulative_return"] == pytest.approx(ratio[periods != own_best].prod() - 1)
+            assert removed[side]["cumulative_return"] == pytest.approx(ratio[periods != best].prod() - 1)
     monthly = (1 + daily).groupby(dates.dt.to_period("M")).prod()
     assert result["down"]["count"] == int((monthly < 1).sum())
-    if (monthly < 1).any():
-        assert result["down"]["reference"] == pytest.approx(monthly[monthly < 1].prod() - 1)
+    assert (monthly < 1).any()
+    for side, ratio in ratios.items():
+        falling = dates.dt.to_period("M").isin(monthly.index[monthly < 1])
+        assert result["down"][side] == pytest.approx(ratio[falling].prod() - 1)
     for package, side in [(n, "active"), (g, "reference")]:
         values = pd.read_parquet(package / "data/balances.parquet").total_value
         first = result["segments"]["through_2025"][side]
@@ -1052,7 +1079,7 @@ def test_matrix_compare(allocation, monkeypatch, capsys):
         assert sum(last["pnl"].values()) == pytest.approx(values.iloc[-1] - values.iloc[-239])
         assert last["metrics"]["cumulative_return"] == pytest.approx(values.iloc[-1] / values.iloc[-239] - 1)
     off = run("03", MATRIX["N"], matrix_pool="N")
-    assert compare_pools(root, n, off)["groups"] == ["04", "03"]
+    assert compare_pools(root, off, n)["groups"] == ["03", "01"]
     assert "matrix" in compare_pools(root, off, g, ok=False)
     from analyze_quant_robustness import main, unified_analysis
 
@@ -1079,9 +1106,9 @@ def test_matrix_compare(allocation, monkeypatch, capsys):
     assert compare_pools(root, n, g)["pools"] == "NG"
 
 
-@pytest.mark.parametrize("allocation", ["stock"], indirect=True)
+@pytest.mark.parametrize("allocation", ["curve_stock"], indirect=True)
 def test_matrix_report(allocation, repo_root):
-    check_report(allocation, repo_root, MATRIX["M"], "04", "experiment", "M")
+    check_report(allocation, repo_root, MATRIX["M"], "01", "experiment", "M")
 
 
 @pytest.mark.parametrize("allocation", ["stock"], indirect=True)
