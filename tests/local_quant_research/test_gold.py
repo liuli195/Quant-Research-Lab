@@ -1677,3 +1677,12 @@ def test_edge_matrix(gold):
         assert result["best_quarter_removed"]["days"] < 730
     assert "unsupported edge pair" in cli(root, ANALYZE, "metric", "--package", packages["G11"],
         "--metric", "rounds", "--edge-reference", packages["G11"], ok=False)
+
+
+def test_edge_alias(gold):
+    root, run = gold
+    options = dict(scenario_id="commission-extra", commission=.0002, minimum_fee=10)
+    reference = run("G00", **options)
+    paired = rounds(root, run("G10", **options), "--edge-reference", reference)
+    assert paired["win_rate_status"] == "not_applicable" and paired["win_rate"] is None
+    assert paired["edge"]["sources"][0]["scenario"] == "commission-extra"

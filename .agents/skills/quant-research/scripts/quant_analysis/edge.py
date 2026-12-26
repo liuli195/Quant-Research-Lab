@@ -1,6 +1,7 @@
 """Paired evidence for the eight single-asset accounts. No selection or trading."""
 import json
 
+from .analysis_plan import SINGLE_BASE, single_cost_changes
 from .rounds import study, compound
 from .cvar import rolling_compound_returns
 from .turtle_windows import _identity
@@ -24,10 +25,8 @@ def validate(left, right):
     if (a["phase"] != "experiment" or a["end_date"] > "2025-12-31" or a["initial_cash"] != 1000000
             or left.scenario_id != right.scenario_id):
         raise ValueError("edge scenario mismatch")
-    cases = {"baseline": (.0001, 5, .0005, 0), "delay": (.0001, 5, .0005, 1),
-             "commission": (.0002, 10, .0005, 0), "slippage": (.0001, 5, .001, 0)}
-    if cases.get(left.scenario_id) != (a["commission"], a["minimum_fee"], a["one_way_slippage"],
-                                       a["execution"]["additional_delay_days"]):
+    terms = {key: a[key] for key in SINGLE_BASE}
+    if not any(terms == {**SINGLE_BASE, **change} for change in [{}, *single_cost_changes()]):
         raise ValueError("edge condition mismatch")
     for package in (left, right):
         params = package.params

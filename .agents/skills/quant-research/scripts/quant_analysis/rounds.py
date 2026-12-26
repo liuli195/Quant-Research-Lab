@@ -199,15 +199,14 @@ def _ledger(scenario):
                 active = dict(start=day.date().isoformat(), opening=float(previous),
                               peak=0., buys=0, sells=0)
             buy = order.action == "open"
-            if managed:
-                direction = 1 if buy else -1
-                expected = info["open_price"] * (1 + direction * scenario.params["one_way_slippage"])
-                fee = max(scenario.params["minimum_fee"], order.price * order.filled * scenario.params["commission"])
-                if (buy != (info["action"] > 0) or not math.isclose(order.price, expected)
-                        or not math.isclose(fee, order.commission)):
-                    raise ValueError("inconsistent execution terms")
-                if not buy:
-                    _allocate_sale(active, order, day, info["action"] == -3, shares-order.filled)
+            direction = 1 if buy else -1
+            expected = info["open_price"] * (1 + direction * scenario.params["one_way_slippage"])
+            fee = max(scenario.params["minimum_fee"], order.price * order.filled * scenario.params["commission"])
+            if (("action" in fields and buy != (info["action"] > 0))
+                    or not math.isclose(order.price, expected) or not math.isclose(fee, order.commission)):
+                raise ValueError("inconsistent execution terms")
+            if managed and not buy:
+                _allocate_sale(active, order, day, info["action"] == -3, shares-order.filled)
             if controlled and buy and info["limit_reason"] == "restore":
                 restorations.append(dict(day=str(day.date()), shares=int(order.filled),
                                          fee=float(order.commission),
@@ -338,6 +337,8 @@ def study(scenario, metrics):
                   longest_loss_streak=worst, years=years, months=months,
                   exclusions=exclusions(series, years, months, completed, metrics,
                                         params["gold_group"] in ("G00", "G10")))
+    if params["gold_group"] in ("G00", "G10"):
+        result.update(win_rate=None, losing_entry_fraction=None, win_rate_status="not_applicable")
     return result
 
 
