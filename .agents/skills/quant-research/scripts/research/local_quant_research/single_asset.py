@@ -174,6 +174,7 @@ def events(prepared, execution, name, *, prices=(), quantities=(), exclude=()):
     frame, context = prepared.context
     trace = execution.final.trace
     rows = []
+    entered = False
     statuses = ("none", "filled", "paused", "limit", "lot_or_cash", "rejected", "threshold",
                 "incompatible_position")
     for i, day in enumerate(frame.index):
@@ -190,6 +191,12 @@ def events(prepared, execution, name, *, prices=(), quantities=(), exclude=()):
                 reason = "risk_cut"
             elif delta > 0 and reason == "review":
                 reason = "restore"
+            if delta > 0 and not entered:
+                reason = "entry"
+            if delta > 0:
+                entered = True
+            elif delta < 0 and not details["original_target"]:
+                entered = False
             details.update(limit_reason=reason, limited=details["requested"] < details["original_target"])
         units = float(frame.share_units.iloc[i])
         if units != 1:

@@ -1459,6 +1459,7 @@ def test_edge_hold_history(gold):
     _, run = gold
     rows = events(run("G10", start_date="2018-08-06"))
     assert rows[0]["weekly_vol"] is None and not rows[0]["actual_fill"]
+    assert next(x for x in rows if x["actual_fill"])["limit_reason"] == "entry"
     assert "invalid_weekly_conditions" in run("G10", ok=False, next_session=None)
 
 
