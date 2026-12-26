@@ -521,7 +521,7 @@ from scripts.research.local_quant_research.single_asset import submit
 def place_target(view, inputs, params, state, trace, orders):
     bars, targets = inputs
     costs, threshold, hold = params
-    decision, requested = trace[:2]
+    decision, requested = trace
     pending, = state
     i = view.row
     if not np.isnan(targets[i]):
@@ -535,8 +535,6 @@ def place_target(view, inputs, params, state, trace, orders):
     equity = view.cash + held * opening
     if ((hold and weight > 0 and held > 0) or (weight == 0 and held == 0)
             or abs(weight - held * opening / equity) < threshold):
-        if len(trace) > 2:
-            trace[2][i] = held * opening / equity
         decision[i] = 6
         pending[0] = np.nan
         return
@@ -635,7 +633,7 @@ def prepare_single(snapshot, config):
     threshold = params["RebalanceThreshold"] if rotation else 0.
     if group == "G13":
         context[0]["limit_rotation"] = True
-    fields = ("decision", "requested") + (("unchanged",) if group == "G13" else ())
+    fields = ("decision", "requested")
     prepared = single_asset.prepare(frame, config, place_target, target_filled, None,
                                 (targets,), (threshold, not rotation),
                                 (np.array([np.nan]),), fields, context)
@@ -709,8 +707,9 @@ class Rotation:
                     if trace["decision"][i] != 6 and raw != previous:
                         row["plan_reason"] = "rebalance" if raw else "exit"
                         previous = raw
-                    targets[i] = trace["unchanged"][i] if trace["decision"][i] == 6 else previous
-            return single_asset.limited_program(prepared, targets)
+                    row["threshold_hold"] = bool(trace["decision"][i] == 6)
+                    targets[i] = previous
+            return single_asset.limited_program(prepared, targets, rotation=True)
         if program.program_id == "single_asset" and "limit_target" in prepared.context[1][0]:
             return single_asset.limited_program(prepared, [x["limit_target"] for x in prepared.context[1]])
         if program.program_id == "single_asset" and program.params[0][3]:

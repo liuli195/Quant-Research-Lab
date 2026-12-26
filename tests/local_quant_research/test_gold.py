@@ -1498,3 +1498,21 @@ def test_edge_rotation_delay(gold, trend):
         assert rows[1]["basis"]["trend_days"] == trend
         assert rows[1]["basis"]["risk_scale"] == 1
         assert rows[1]["decision"] == 1
+
+
+QUIET = {"days": pd.bdate_range(end="2019-01-11", periods=520).strftime("%Y-%m-%d").tolist()}
+for j in range(520):
+    price = .72 + .28 * (j / 509) ** 4
+    QUIET[j] = dict(open=1., close=price, high=1.2, low=.6, low_limit=.5, money=10000+j*j)
+
+
+@pytest.mark.parametrize("gold", [QUIET], indirect=True)
+def test_edge_threshold(gold):
+    _, run = gold
+    opts = dict(start_date=QUIET["days"][510])
+    regular = run("G12", **opts)
+    limited = run("G13", **opts)
+    assert events(limited)[0]["cap"] == 1
+    assert 0 < events(regular)[0]["requested"] < 1
+    pd.testing.assert_frame_equal(pd.read_parquet(regular / "data/orders.parquet"),
+                                  pd.read_parquet(limited / "data/orders.parquet"))

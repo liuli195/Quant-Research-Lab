@@ -271,8 +271,8 @@ def weekly_limits(full, frame, config, context):
 @njit
 def limit_order(view, inputs, params, state, trace, orders):
     bars, plans = inputs
-    costs, = params
-    pending, = state
+    costs, rotation = params
+    pending = state[0]
     decision, raw, ceiling, requested, source, actual = trace
     i = view.row
     if i:
@@ -281,7 +281,7 @@ def limit_order(view, inputs, params, state, trace, orders):
         pending[:] = plans[i]
     if pending[0] < 0:
         return
-    raw[i], ceiling[i], source[i] = pending
+    raw[i], ceiling[i], source[i] = pending[:3]
     target = min(raw[i], ceiling[i])
     requested[i] = target
     price = bars[i, 0]
@@ -290,6 +290,21 @@ def limit_order(view, inputs, params, state, trace, orders):
     buying = shares * price < target * (cash + shares * price)
     delta = capped_delta(price, 100. / bars[i, 4], cash, shares, costs, target,
                          buying, cash / price)
+    if rotation:
+        # Keep the original integer target when feasible. Only the risk ceiling
+        # must include post-trade costs. A frozen hold cannot create a new trade.
+        equity = cash + shares * price
+        change = int(equity * raw[i] / price) - shares
+        if pending[3] and not state[1][0]:
+            change = 0.
+        if shares * price > ceiling[i] * equity:
+            change = min(change, capped_delta(price, 100. / bars[i, 4], cash, shares,
+                                               costs, ceiling[i], False, shares))
+        elif change > 0:
+            change = min(change, capped_delta(price, 100. / bars[i, 4], cash, shares,
+                                               costs, ceiling[i], True, cash / price))
+        delta = change
+        state[1][0] = float(raw[i] > ceiling[i])
     if not delta:
         decision[i] = 6
         pending[0] = -1.
@@ -306,18 +321,18 @@ def limit_fill(event, inputs, params, state, trace, orders):
         trace[0][event.row] = 5
 
 
-def limited_program(prepared, targets):
+def limited_program(prepared, targets, rotation=False):
     """Negative target means no new instruction. Preserve the pending frozen plan."""
     program = prepared.primary_program
     frame, context = prepared.context
     costs = program.params[0]
-    plans = np.full((len(frame), 3), -1.)
+    plans = np.full((len(frame), 4), -1.)
     for i, (target, info) in enumerate(zip(targets, context)):
         due = i + costs[3]
         if target >= 0 and due < len(frame):
             info.setdefault("plan_reason", "review" if i else "entry")
-            plans[due] = target, info["cap"], i
+            plans[due] = target, info["cap"], i, info.get("threshold_hold", False)
     fields = ("decision", "original_target", "frozen_cap", "requested", "plan_row", "actual_fill")
     return OrderProgram("single_asset", limit_order, limit_fill, None,
-                        (program.inputs[0], plans), (costs,), (np.full(3, -1.),),
+                        (program.inputs[0], plans), (costs, rotation), (np.full(4, -1.), np.zeros(1)),
                         {key: np.zeros(len(frame)) for key in fields}, order_buffer())
