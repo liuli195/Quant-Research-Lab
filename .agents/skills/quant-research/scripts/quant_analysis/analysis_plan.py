@@ -66,20 +66,32 @@ def _validate_plan(document: dict[str, Any]) -> None:
         raise AnalysisPlanError(f"analysis plan schema validation failed at {paths}")
 
 
-def single_asset_checks(base, scenarios):
-    """Validate one controlled change per comparison. Partial plans are diagnostic only."""
-    group = base["gold_group"]
-    if group not in ("G00", "G01", "G02", "G03", "G04", "G05", "G06", "G07", "G08", "G09"):
-        raise AnalysisPlanError("unknown group")
-    if (base["commission"], base["minimum_fee"], base["one_way_slippage"],
-            base["execution"]["additional_delay_days"]) != (.0001, 5, .0005, 0):
-        raise AnalysisPlanError("invalid single asset baseline costs")
-    costs = [
+SINGLE_BASE = dict(commission=.0001, minimum_fee=5, one_way_slippage=.0005,
+                   execution={"additional_delay_days": 0})
+
+
+def single_cost_changes():
+    base = SINGLE_BASE
+    return [
         {"commission": base["commission"] * 2, "minimum_fee": base["minimum_fee"] * 2},
         {"one_way_slippage": base["one_way_slippage"] * 2},
         {"execution": {"additional_delay_days": 1}},
     ]
-    if group in ("G07", "G08", "G09") and (
+
+
+def single_asset_checks(base, scenarios):
+    """Validate one controlled change per comparison. Partial plans are diagnostic only."""
+    group = base["gold_group"]
+    if group not in ("G00", "G01", "G02", "G03", "G04", "G05", "G06", "G07", "G08", "G09", "G10", "G11", "G12", "G13"):
+        raise AnalysisPlanError("unknown group")
+    if any(base[k] != v for k, v in SINGLE_BASE.items()):
+        raise AnalysisPlanError("invalid single asset baseline costs")
+    costs = single_cost_changes()
+    if group in ("G10", "G12", "G13") and (
+            base.get("phase") != "experiment" or base.get("initial_cash") != 1000000
+            or base["end_date"] > "2025-12-31" or base.get("project_id") != "strategy-001"):
+        raise AnalysisPlanError("invalid controlled rotation")
+    if group in ("G07", "G08", "G09", "G11") and (
             base.get("turtle") != dict(entry_days=55, exit_days=20, add_n=.5, stop_n=2)
             or base.get("phase") != "experiment" or base.get("initial_cash") != 1000000
             or base["end_date"] > "2025-12-31" or base.get("project_id") != "strategy-003"):

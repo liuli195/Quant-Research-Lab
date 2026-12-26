@@ -124,7 +124,7 @@ def gold(repo_root, isolated_research_repo, request):
             new = create_snapshot(batch_ids=(changed.batch_id,), root=market, selection=selection)
             project.update(snapshot_id=new.snapshot_id)
         case = dict(scenario, gold_group=group, **changes)
-        if group in ("G04", "G05", "G06", "G07", "G08", "G09"):
+        if group in ("G04", "G05", "G06", "G07", "G08", "G09", "G11"):
             project.update(project_id="strategy-003", strategy=dict(
                 root="joinquant/strategies/strategy-003/research",
                 module="turtle_etf.strategy", symbol="MODULE"))
@@ -506,7 +506,7 @@ def test_mixed_pressure_rejected(gold):
                                    "--analysis-plan", "plan.json", ok=False)
 
 
-@pytest.mark.parametrize("group", ["G00", "G01", "G02", "G03", "G04", "G05", "G06", "G07", "G08", "G09"])
+@pytest.mark.parametrize("group", ["G00", "G01", "G02", "G03", "G04", "G05", "G06", "G07", "G08", "G09", "G10", "G11", "G12", "G13"])
 @pytest.mark.parametrize("gold", [WIDE], indirect=True)
 def test_group_report(gold, repo_root, group):
     root, run = gold
@@ -1431,3 +1431,267 @@ def test_window_proportional(gold):
     assert result["profit_retention"] == pytest.approx(.6)
     assert result["loss_reduction"] == pytest.approx(.4)
     assert result["proportional"] is True
+
+@pytest.mark.parametrize("gold", [TWENTY], indirect=True)
+def test_edge_hold(gold):
+    root, run = gold
+    package = run("G10")
+    rows = events(package)
+    assert rows[0]["cap"] == pytest.approx(.4)
+    assert pd.read_parquet(package / "data/orders.parquet").iloc[0].filled == 39900
+    assert rows[5]["cap"] < .4
+    cli(root, LOCAL, "verify", "--source", package)
+    cli(root, LOCAL, "read", "--source", package, "--table", "orders")
+
+
+@pytest.mark.parametrize("gold", [EXTENDED], indirect=True)
+def test_edge_recover_hold(gold):
+    _, run = gold
+    rows = events(run("G10", next_session="2019-03-04", execution=dict(additional_delay_days=1)))
+    assert rows[0]["actual_fill"] == 0
+    assert rows[1]["actual_fill"] == 39900
+    assert rows[6]["actual_fill"] < 0
+    assert rows[41]["actual_fill"] > 0
+    assert rows[41]["plan_row"] == 40 and rows[41]["limit_reason"] == "restore"
+
+
+def test_edge_hold_history(gold):
+    _, run = gold
+    rows = events(run("G10", start_date="2018-08-06"))
+    assert rows[0]["weekly_vol"] is None and not rows[0]["actual_fill"]
+    assert next(x for x in rows if x["actual_fill"])["limit_reason"] == "entry"
+    assert "invalid_weekly_conditions" in run("G10", ok=False, next_session=None)
+
+
+@pytest.mark.parametrize("gold", [{**split_case(), **WIDE}], indirect=True)
+def test_edge_split(gold):
+    package = gold[1]("G10", next_session="2022-01-24")
+    rows = events(package)
+    orders = pd.read_parquet(package / "data/orders.parquet")
+    assert abs(rows[5]["actual_fill"]) == orders.iloc[1].filled > 0
+    assert rows[2]["original_target"] == 1
+    assert rows[5]["limit_reason"] == "risk_cut"
+    assert orders.iloc[1].commission == pytest.approx(max(5, orders.iloc[1].filled * orders.iloc[1].price * .0001))
+
+
+@pytest.mark.parametrize("group", ["G12", "G13"])
+@pytest.mark.parametrize("gold", [TWENTY], indirect=True)
+def test_edge_rotation(gold, group):
+    root, run = gold
+    package = run(group)
+    first = events(package)[0]
+    assert first["basis"]["risk_scale"] == 1
+    assert first["basis"]["trend_days"] == 100
+    assert first["requested"] == pytest.approx(.4 if group == "G13" else 1)
+    cli(root, LOCAL, "verify", "--source", package)
+    cli(root, LOCAL, "read", "--source", package, "--table", "orders")
+
+
+@pytest.mark.parametrize("gold,trend", [({"asset": AI}, 20), (split_case(), 40)], indirect=["gold"])
+def test_edge_rotation_delay(gold, trend):
+    root, run = gold
+    opts = dict(execution=dict(additional_delay_days=1),
+                next_session="2022-01-24" if trend == 40 else "2019-01-14")
+    for group in ("G12", "G13"):
+        rows = events(run(group, **opts))
+        assert rows[0]["decision"] == 0
+        assert rows[1]["basis"]["trend_days"] == trend
+        assert rows[1]["basis"]["risk_scale"] == 1
+        assert rows[1]["decision"] == 1
+
+
+QUIET = {"days": pd.bdate_range(end="2019-01-11", periods=520).strftime("%Y-%m-%d").tolist()}
+for j in range(520):
+    price = .72 + .28 * (j / 509) ** 4
+    QUIET[j] = dict(open=1., close=price, high=1.2, low=.6, low_limit=.5, money=10000+j*j)
+
+
+@pytest.mark.parametrize("gold", [QUIET], indirect=True)
+def test_edge_threshold(gold):
+    _, run = gold
+    opts = dict(start_date=QUIET["days"][510])
+    regular = run("G12", **opts)
+    limited = run("G13", **opts)
+    assert events(limited)[0]["cap"] == 1
+    assert 0 < events(regular)[0]["requested"] < 1
+    pd.testing.assert_frame_equal(pd.read_parquet(regular / "data/orders.parquet"),
+                                  pd.read_parquet(limited / "data/orders.parquet"))
+
+
+RECOVERY = {**EXTENDED, "days": pd.bdate_range(start="2018-07-30", periods=160).strftime("%Y-%m-%d").tolist()}
+for j in range(110, 160):
+    RECOVERY[j] = dict(open=10, low=9.99, high=10.1, close=10 + (j-110)*.001)
+RECOVERY[110].update(close=10.4, high=10.41)
+RECOVERY[155].update(high_limit=10, high=10, close=10)
+
+
+@pytest.mark.parametrize("gold", [RECOVERY], indirect=True)
+def test_edge_retry(gold):
+    rows = events(gold[1]("G13", next_session="2019-03-18"))
+    assert rows[45]["cap"] == 1 and rows[45]["decision"] == 3
+    assert rows[46]["actual_fill"] > 0 and rows[46]["limit_reason"] == "restore"
+
+
+@pytest.mark.parametrize("gold", [EXTENDED], indirect=True)
+def test_edge_turtle(gold):
+    root, run = gold
+    opts = dict(next_session="2019-03-04")
+    original = events(run("G04", **opts))
+    package = run("G11", **opts)
+    rows = events(package)
+    assert rows[0]["actual_fill"] == 39900
+    assert rows[5]["limit_reason"] == "risk_cut"
+    assert rows[40]["actual_fill"] > 0 and rows[40]["limit_reason"] == "restore"
+    assert rows[40]["units"] == rows[39]["units"] == original[40]["units"]
+    result = rounds(root, package)
+    assert any(r["shares"] == rows[40]["actual_fill"] and r["fee"] >= 5
+               for r in result["restorations"])
+    for field in ("units", "stop", "signal"):
+        assert [x[field] for x in rows] == [x[field] for x in original]
+    cli(root, LOCAL, "verify", "--source", package)
+    cli(root, LOCAL, "read", "--source", package, "--table", "orders")
+
+
+@pytest.mark.parametrize("gold", [TWENTY], indirect=True)
+def test_edge_turtle_exit(gold):
+    _, run = gold
+    delayed = events(run("G11", execution=dict(additional_delay_days=1)))
+    assert delayed[0]["actual_fill"] == 0 and delayed[1]["actual_fill"] > 0
+    assert delayed[7]["requested"] == 0 and delayed[7]["actual_fill"] < 0
+    assert delayed[7]["limit_reason"] == "stop"
+    assert "invalid_managed_scenario" in run("G11", ok=False,
+        turtle=dict(entry_days=50, exit_days=20, stop_n=2., add_n=.5))
+
+
+SMOOTH = {i: dict(open=10, high=10.1, low=9.9, close=10) for i in range(120)}
+SMOOTH[109].update(close=10.11, high=10.12)
+
+
+@pytest.mark.parametrize("gold", [SMOOTH], indirect=True)
+def test_edge_uncapped_turtle(gold):
+    _, run = gold
+    original = run("G04")
+    managed = run("G11")
+    assert events(managed)[0]["cap"] == 1
+    pd.testing.assert_frame_equal(pd.read_parquet(original / "data/orders.parquet"),
+                                  pd.read_parquet(managed / "data/orders.parquet"))
+
+
+@pytest.mark.parametrize("gold", [{**TWENTY, 110: dict(high_limit=10, high=10, low=9, close=9),
+                                   111: dict(open=9, low=9, close=9, high=9.01)}], indirect=True)
+def test_edge_cancel(gold):
+    rows = events(gold[1]("G11"))
+    assert rows[0]["decision"] == 3 and rows[0]["signal"] == 0
+    assert rows[1]["actual_fill"] == 0
+    assert rows[1]["original_target"] == rows[1]["requested"] == 0
+    delayed = events(gold[1]("G11", execution=dict(additional_delay_days=1)))
+    assert delayed[2]["original_target"] == delayed[2]["requested"] == 0
+    assert delayed[1]["actual_fill"] > 0 and delayed[2]["actual_fill"] < 0
+
+
+@pytest.mark.parametrize("gold", [{**TWENTY, 113: dict(close=9, low=9),
+                                   115: dict(low_limit=11.1, low=11.1, close=11.1)}], indirect=True)
+def test_edge_blocked_exit(gold):
+    rows = events(gold[1]("G11", execution=dict(additional_delay_days=1)))
+    assert rows[5]["decision"] == 3
+    assert rows[6]["limit_reason"] == "stop" and rows[6]["actual_fill"] < 0
+
+
+@pytest.mark.parametrize("gold", [{**split_case(), **WIDE}], indirect=True)
+def test_edge_turtle_split(gold):
+    _, run = gold
+    package = run("G11", next_session="2022-01-24", execution=dict(additional_delay_days=1))
+    rows = events(package)
+    orders = pd.read_parquet(package / "data/orders.parquet")
+    assert rows[4]["split_ratio"] == 5 and rows[3]["actual_fill"] == 0
+    assert [abs(x["actual_fill"]) for x in rows if x["actual_fill"]] == orders.filled.tolist()
+    short = events(run("G11", cut="2022-01-17", execution=dict(additional_delay_days=1)))
+    assert rows[:len(short)] == short
+
+
+@pytest.mark.parametrize("gold", [{**SMOOTH, 111: dict(open=10, high=10, close=10, low=10,
+                                                       money=0, volume=0, paused=1)}], indirect=True)
+def test_edge_paused(gold):
+    rows = events(gold[1]("G11", execution=dict(additional_delay_days=1)))
+    assert rows[1]["decision"] == 2
+    assert rows[2]["actual_fill"] > 0
+
+
+@pytest.mark.parametrize("gold", [{**SMOOTH, "days": pd.bdate_range(end="2019-01-10", periods=120).strftime("%Y-%m-%d").tolist(),
+                                   111: dict(open=10, high=10, close=10, low=10, paused=1,
+                                             money=0, volume=0)}], indirect=True)
+def test_edge_friday(gold):
+    rows = events(gold[1]("G11", execution=dict(additional_delay_days=1), next_session="2019-01-11"))
+    assert rows[0]["review"] and rows[1]["decision"] == 2
+    assert rows[2]["actual_fill"] > 0
+
+
+@pytest.mark.parametrize("gold", [{**SMOOTH, 113: dict(open=10, close=10.2, high=10.21, low=9.99),
+                                   114: dict(open=10.2, high_limit=10.2, high=10.2, low=9.99, close=10)}],
+                         indirect=True)
+def test_edge_add_cancel(gold):
+    rows = events(gold[1]("G11"))
+    assert rows[4]["decision"] == 3 and rows[4]["signal"] == 0
+    assert rows[5]["original_target"] > 0 and rows[5]["actual_fill"] == 0
+    delayed = events(gold[1]("G11", execution=dict(additional_delay_days=1)))
+    assert delayed[5]["actual_fill"] > 0 and delayed[6]["actual_fill"] < 0
+    assert delayed[6]["requested"] > 0 and delayed[6]["limit_reason"] == "withdrawal"
+    assert abs(sum(x["actual_fill"] for x in delayed[:7]) - rows[0]["actual_fill"]) <= 100
+
+
+def test_edge_pair(gold):
+    root, run = gold
+    hold = run("G00")
+    capped = run("G10")
+    pair = rounds(root, capped, "--edge-reference", hold)["edge"]
+    assert pair["groups"] == ["G10", "G00"]
+    assert pair["annual_points"] == pytest.approx(
+        100 * (pair["active"]["cagr"] - pair["reference"]["cagr"]))
+    assert pair["drawdown_saved_points"] > 0
+    assert pair["recovery"]["reference"]["status"] == "unrecovered"
+    assert pair["months"]["down"]["count"] == 1
+    assert pair["rolling"]["252"]["status"] == "evidence_insufficient"
+    assert pair["synchronized"]["Q"]["status"] == "evidence_insufficient"
+    wrong = run("G00", execution=dict(additional_delay_days=1))
+    assert "execution" in cli(root, ANALYZE, "metric", "--package", capped, "--metric", "rounds",
+                              "--edge-reference", wrong, ok=False)
+
+
+@pytest.mark.parametrize("gold", [CYCLE], indirect=True)
+def test_edge_matrix(gold):
+    root, run = gold
+    names = ["G00", "G10", "G12", "G13", "G01", "G04", "G11", "G08"]
+    packages = {name: run(name, start_date="2023-01-01", next_session="2026-01-01")
+                for name in names}
+    pairs = [(1, 0), (5, 0), (2, 0), (6, 1), (3, 1), (6, 3), (6, 5),
+             (3, 2), (4, 3), (7, 6)]
+    assert len(pairs) == len(set(pairs)) == 10
+    for i, j in pairs:
+        current, reference = names[i], names[j]
+        result = rounds(root, packages[current], "--edge-reference", packages[reference])
+        pair = result["edge"]
+        assert pair["groups"] == [current, reference]
+        for row in pair["synchronized"].values():
+            assert row["status"] == "complete"
+            assert row["active"]["observations"] == row["reference"]["observations"]
+        assert result["best_quarter_removed"]["days"] < 730
+    assert "unsupported edge pair" in cli(root, ANALYZE, "metric", "--package", packages["G11"],
+        "--metric", "rounds", "--edge-reference", packages["G11"], ok=False)
+
+
+def test_edge_alias(gold):
+    root, run = gold
+    options = dict(scenario_id="commission-extra", commission=.0002, minimum_fee=10)
+    reference = run("G00", **options)
+    paired = rounds(root, run("G10", **options), "--edge-reference", reference)
+    assert paired["win_rate_status"] == "not_applicable" and paired["win_rate"] is None
+    assert paired["edge"]["sources"][0]["scenario"] == "commission-extra"
+
+
+def test_edge_mislabeled(gold):
+    root, run = gold
+    costs = dict(commission=.0002, minimum_fee=10)
+    reference = run("G00", **costs)
+    active = run("G10", **costs)
+    assert "edge condition mismatch" in cli(root, ANALYZE, "metric", "--package", active,
+        "--metric", "rounds", "--edge-reference", reference, ok=False)
