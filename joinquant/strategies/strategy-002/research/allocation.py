@@ -323,7 +323,10 @@ class Allocation:
         ledger = execution.final.ledger
         symbols, context, delay, history = prepared.context
         bars, units, targets, claims = prepared.primary_program.inputs
-        pnl = ledger.fund_pnl(claims[:, 0].astype(int))
+        columns = ledger.column_pnl
+        pnl = columns[:, : len(symbols)].copy()
+        for j, owner in enumerate(claims[:, 0].astype(int), len(symbols)):
+            pnl[:, owner] += columns[:, j]
         changes = np.diff(
             ledger.value["total_value"], prepend=prepared.ledger_input.initial_cash
         )

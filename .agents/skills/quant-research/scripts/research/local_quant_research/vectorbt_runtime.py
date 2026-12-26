@@ -158,14 +158,10 @@ class ExecutionLedger:
             lambda: _record_array(self.__portfolio.positions),
         )
 
-    def fund_pnl(self, owners):
-        """Attribute each claim's change in value and settlement to its fund."""
+    def _column_pnl(self) -> np.ndarray:
         values = np.asarray(self.__portfolio.asset_value(group_by=False))
         flows = np.asarray(self.__portfolio.cash_flow(group_by=False))
-        pnl = np.diff(values, axis=0, prepend=0.) + flows
-        for j, owner in enumerate(owners, self._fund_count):
-            pnl[:, owner] += pnl[:, j]
-        return pnl[:, :self._fund_count]
+        return np.diff(values, axis=0, prepend=0.0) + flows
 
     @property
     def orders(self) -> np.ndarray:
@@ -377,6 +373,13 @@ class ExecutionLedger:
             return result
 
         return self._cached("returns", build)
+
+
+class _FundLedger(ExecutionLedger):
+    @property
+    def column_pnl(self) -> np.ndarray:
+        """Daily changes by fund and unsettled dividend claim."""
+        return self._cached("column_pnl", self._column_pnl)
 
 
 @njit
@@ -634,8 +637,9 @@ def run_vectorbt(
         name: _readonly(value)
         for name, value in program.trace.items()
     }
+    ledger_type = _FundLedger if isinstance(ledger_input, FundLedgerInput) else ExecutionLedger
     return ExecutionRun(
-        ledger=ExecutionLedger(
+        ledger=ledger_type(
             portfolio,
             ledger_input.dates,
             ledger_input.symbols,
