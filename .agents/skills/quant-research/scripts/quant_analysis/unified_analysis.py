@@ -52,6 +52,7 @@ class ScenarioInput:
     events: pd.DataFrame
     params: Mapping[str, object]
     attribution_status: str = "available"
+    full_period: "ScenarioInput | None" = None
 
 
 def _atomic_json(path: Path, value: object) -> None:
@@ -1587,7 +1588,11 @@ def run_standard_analysis(
         if reference:
             if reference_prior and open_package_source(reference_prior).content_sha256 != reference.params.get("prior_sha256"):
                 raise UnifiedAnalysisError("reference prior changed")
-        if prior_path is not None:
+        if prior_path is not None and "allocation_group" in baseline.params:
+            from .allocation_validation import sources
+            for package in final_packages:
+                sources(package, prior_path)
+        elif prior_path is not None:
             from .package_source import open_package_source
             if open_package_source(prior_path).content_sha256 != baseline.params["prior_sha256"]:
                 raise UnifiedAnalysisError("prior package changed")
@@ -1681,6 +1686,21 @@ def run_standard_analysis(
         },
         "next_action": "generate_standard_strategy_analysis_report",
     }
+    if "allocation_group" in baseline.params and baseline.params["phase"] != "experiment":
+        from .allocation import account
+
+        summary["pre_vibe_recommendation"]["decision"] = "validation_only"
+        summary["validation"] = dict(
+            phase=baseline.params["phase"],
+            start=baseline.params["start_date"],
+            end=baseline.params["end_date"],
+            prior_runs=baseline.params["prior_runs"],
+            accounts={key: account(value) for key, value in scenarios.items()},
+        )
+        if baseline.full_period is not None:
+            summary["validation"]["full_period"] = {
+                key: account(value.full_period) for key, value in scenarios.items()
+            }
     if "gold_group" in baseline.params:
         if baseline.params["phase"] in ("carry", "independent"):
             summary["pre_vibe_recommendation"]["decision"] = "validation_only"

@@ -49,6 +49,18 @@ def allocation(repo_root, isolated_research_repo, request):
         .strftime("%Y-%m-%d")
         .tolist()
     )
+    crossing = style == "crossing"
+    if crossing:
+        style = "validation"
+    if style == "validation":
+        days = pd.bdate_range(end="2021-02-26", periods=101).strftime("%Y-%m-%d").tolist()
+        days += ["2024-01-02"] + pd.bdate_range(end="2025-12-31", periods=28).strftime("%Y-%m-%d").tolist()
+        holidays = {"04-06", "06-19", "09-25", "05-01", "05-04", "05-05"}
+        days += [
+            d for d in pd.bdate_range("2026-01-05", "2026-12-25").strftime("%Y-%m-%d")
+            if d[5:] not in holidays and not "02-16" <= d[5:] <= "02-23"
+            and not "10-01" <= d[5:] <= "10-07"
+        ]
     pool = [G, N, A, R, B, L, D, S]
     prices = root / "prices.csv"
     actions = root / "actions.csv"
@@ -61,6 +73,9 @@ def allocation(repo_root, isolated_research_repo, request):
             split = symbol in (N, R)
             reference = style == "reference" and symbol == R
             ratio = 5 if symbol == N else 2
+            ex = 129 if crossing and symbol == L else (
+                133 if style == "validation" and not split else 103
+            )
             if split or symbol in (B, L, S):
                 ev.writerow(
                     dict(
@@ -70,15 +85,15 @@ def allocation(repo_root, isolated_research_repo, request):
                         security=symbol,
                         event_type="split" if split else "cash_dividend",
                         announcement_date=days[104 if split else 98],
-                        record_date=days[102],
-                        ex_date=days[103],
-                        effective_date=days[103],
+                        record_date=days[ex - 1],
+                        ex_date=days[ex],
+                        effective_date=days[ex],
                         pay_date=""
                         if split
                         else (
                             "2024-05-28"
                             if style == "trading" and symbol == B
-                            else days[106 + j % 3]
+                            else days[ex + 3 + j % 3]
                         ),
                         status="active",
                         knowledge_cutoff_date=days[-1],
@@ -96,7 +111,7 @@ def allocation(repo_root, isolated_research_repo, request):
                     last /= ratio
                     if (style == "bad" and symbol == R) or reference:
                         last -= 0.0185
-                if i == 103 and symbol in (B, L, S):
+                if i == ex and symbol in (B, L, S):
                     last -= 0.833
                 close = (
                     10 * np.exp((0.005 * 2 ** (j % 3)) * (i % 2)) if i < 99 else last
@@ -109,6 +124,8 @@ def allocation(repo_root, isolated_research_repo, request):
                     close = 1.639
                 if style == "trading" and symbol == B and i == 104:
                     close = 16
+                if style == "validation" and i >= 130:
+                    close = last * (0.99 if i % 2 == 0 else 1.011)
                 gap = style == "gap" and symbol == G and i == 106
                 out.writerow(
                     dict(
@@ -157,10 +174,11 @@ def allocation(repo_root, isolated_research_repo, request):
 
     def run(group="03", assets=(G, N, A), ok=True, **changes):
         calendar = days[: changes.pop("limit", len(days))]
+        calendar = calendar[changes.pop("offset", 0):]
         selection = SnapshotSelection(
             **details,
             securities=tuple(sorted(assets)),
-            start_date=days[0],
+            start_date=calendar[0],
             end_date=calendar[-1],
             fields=MARKET_DATA_FIELDS,
         )
@@ -356,6 +374,7 @@ def compare_pools(root, p, other, ok=True):
         other,
         "--table",
         "allocation",
+        *(["--prior-package", root / "sources.json"] if (root / "sources.json").exists() else []),
         ok=ok,
     )
 
@@ -365,6 +384,20 @@ def compare_pools(root, p, other, ok=True):
     [(POOLS[0], g) for g in ("01", "02", "03", "04", "05", "06")] + [(POOLS[6], "04")],
 )
 def test_allocation_report(allocation, repo_root, pool, group):
+    check_report(allocation, repo_root, pool, group, "experiment")
+
+
+@pytest.mark.parametrize("allocation", ["validation"], indirect=True)
+def test_independent_report(allocation, repo_root):
+    check_report(allocation, repo_root, POOLS[6], "04", "independent")
+
+
+@pytest.mark.parametrize("allocation", ["crossing"], indirect=True)
+def test_carry_report(allocation, repo_root):
+    check_report(allocation, repo_root, POOLS[6], "04", "carry")
+
+
+def check_report(allocation, repo_root, pool, group, phase):
     from scripts.research.market_data.benchmark_sets import (
         BENCHMARK_IDS,
         write_benchmark_set,
@@ -375,16 +408,32 @@ def test_allocation_report(allocation, repo_root, pool, group):
     )
 
     root, run = allocation
-    base = run(group, assets=pool)
     plan = _standard_plan_document()
     plan.update(strategy_id="strategy-002", baseline_config="baseline.json")
     plan["scenarios"] = json.loads(
         (repo_root / SCRIPTS / "../references/gold-plan.json").read_text()
     )["scenarios"][:4]
+    options = {}
+    if phase != "experiment":
+        refs = {}
+        for row in plan["scenarios"]:
+            key = row["scenario_id"]
+            refs[key] = prior_ref(root, run(group, assets=pool, limit=130, scenario_id=key,
+                                      start_date="2024-01-02",
+                                      **row["overrides"]))
+        options = dict(phase=phase, prior_runs=refs,
+                       start_date="2024-01-02" if phase == "carry" else "2026-01-05")
+    base = run(group, assets=pool, **options)
     case = json.loads((root / "case.json").read_text())
+    if options:
+        (root / "dates.json").write_text(json.dumps(case["calendar"]))
+        covered = cli(root, SCRIPTS + "research/market_data/cli.py", "coverage",
+                      "--root", ".local/market-data", "--config", "run.json",
+                      "--calendar", "dates.json")
+        assert not covered["missing"]
     (root / "baseline.json").write_text(json.dumps(case))
     plan["analyses"]["fixed_periods"] = [
-        dict(id="all", start=case["start_date"], end=case["end_date"])
+        dict(id="all", start="2026-01-05" if options else case["start_date"], end=case["end_date"])
     ]
     plan["analyses"]["rolling"]["window_years"] = 3
     (root / "plan.json").write_text(json.dumps(plan))
@@ -397,6 +446,8 @@ def test_allocation_report(allocation, repo_root, pool, group):
         assert cli(root, LOCAL, "verify", "--source", package)["status"] == "complete"
         cli(root, LOCAL, "read", "--source", package, "--table", "balances")
     dates = pd.to_datetime(pd.read_parquet(base / "data/results.parquet").time)
+    if options:
+        dates = dates.iloc[-238:]
     data = write_benchmark_set(
         market_data_root=root / ".local/market-data",
         rows=[
@@ -407,6 +458,7 @@ def test_allocation_report(allocation, repo_root, pool, group):
             )
             for i, d in enumerate(dates)
             for name in BENCHMARK_IDS
+            if not (options and i == 5 and name == BENCHMARK_IDS[1])
         ],
         sources=_benchmark_sources(),
         start_date=dates.iloc[0].date(),
@@ -419,6 +471,7 @@ def test_allocation_report(allocation, repo_root, pool, group):
         *flags,
         "--benchmark-manifest",
         data.root / "manifest.json",
+        *(["--prior-package", root / "sources.json"] if options else []),
         *(arg for p in packages for arg in ("--package", p)),
     )
     workspace = root / ".local/standard-strategy-analysis" / out["analysis_id"]
@@ -429,7 +482,27 @@ def test_allocation_report(allocation, repo_root, pool, group):
     result = json.loads(
         (workspace / "deterministic-analysis.json").read_text(encoding="utf8")
     )
-    assert result["baseline"]["metrics"]["observations"] == 20
+    if options:
+        text = (root / delivery["report"]).read_text(encoding="utf8")
+        assert result["validation"]["phase"] == phase
+        assert result["benchmarks"]["alignment"]["common_samples"] == 237
+        balance = pd.read_parquet(base / "data/balances.parquet").tail(238)
+        if phase == "carry":
+            assert "跨年延续" in text and "完整区间" in text
+            assert len(result["validation"]["full_period"]) == 4
+            assert balance.iloc[0].cash > balance.iloc[0].aval_cash
+            assert not events(packages[-1])[-238 * len(pool)].get("asof")
+            assert events(packages[-1])[-237 * len(pool)]["asof"] == "2025-12-31"
+        else:
+            assert balance.iloc[3].cash > balance.iloc[3].aval_cash
+        assert balance.iloc[9].cash == pytest.approx(balance.iloc[9].aval_cash)
+        assert "238" in text and "修复" in text and "平均仓位" in text
+        for security, pnl in result["validation"]["accounts"]["baseline"]["pnl"].items():
+            assert security in text and f"{pnl:.2f}" in text
+        assert result["baseline"]["metrics"]["observations"] == 238
+        assert result["pre_vibe_recommendation"]["decision"] == "validation_only"
+    else:
+        assert result["baseline"]["metrics"]["observations"] == 20
     assert len(result["robustness"]["cost_execution"]) == 3
 
 
@@ -527,3 +600,153 @@ def test_prefix_and_boundary(allocation):
     assert events(full)[: len(prefix)] == prefix
     assert "evidence_insufficient" in run("06", start_date="2024-04-26", ok=False)
     assert "mismatch" in compare_pools(root, full, run("04", limit=111), ok=False)
+
+def prior_ref(root, path):
+    manifest = root / "sources.json"
+    files = json.loads(manifest.read_text()) if manifest.exists() else {}
+    digest = json.loads((path / "manifest.json").read_text())["package_sha256"]
+    start = json.loads((path / "config/scenario.json").read_text())["start_date"]
+    moved = root / ("renamed-" + str(len(files)))
+    path.rename(moved)
+    files[digest] = moved.name
+    manifest.write_text(json.dumps(files))
+    return {start: digest}
+
+
+@pytest.mark.parametrize("allocation", ["validation"], indirect=True)
+def test_independent(allocation):
+    root, run = allocation
+    def independent(group):
+        old = run(group, limit=130)
+        return run(group, offset=15, phase="independent", start_date="2026-01-05",
+                   prior_runs={"baseline": prior_ref(root, old)})
+    first, second = independent("05"), independent("03")
+    compare = compare_pools(root, first, second)
+    assert compare["phase"] == "independent"
+    values = []
+    for p in (first, second):
+        v = pd.read_parquet(p / "data/balances.parquet")
+        assert len(v) == 238 and v.time.iloc[0].startswith("2026-01-05")
+        assert v.total_value.iloc[0] < 1_000_000
+        values.append(v.total_value.iloc[-1])
+    assert compare["return_points"] == pytest.approx((values[0]-values[1])/10000)
+    assert compare["rolling"]["252"]["status"] == "evidence_insufficient"
+
+
+@pytest.mark.parametrize("allocation", ["validation"], indirect=True)
+def test_independent_rejections(allocation):
+    root, run = allocation
+    past = run("03", limit=130)
+    assert "evidence_insufficient" in run("03", ok=False)
+    opts = dict(phase="independent", start_date="2026-01-05")
+    assert "evidence_insufficient" in run("03", ok=False, **opts)
+    opts["prior_runs"] = {"baseline": prior_ref(root, past)}
+    for changes in (dict(offset=31), dict(limit=367), dict(commission=0.0009)):
+        assert "evidence_insufficient" in run("03", ok=False, **opts, **changes)
+    assert "evidence_insufficient" in run("04", ok=False, **opts)
+    wrong = run("05", **opts)
+    correct = run("03", **opts)
+    assert "prior mismatch" in compare_pools(root, wrong, correct, ok=False)
+    moved = next(root.glob("renamed-*"))
+    assert "mismatch" in compare_pools(root, wrong, moved, ok=False)
+
+
+@pytest.mark.parametrize("allocation", ["validation"], indirect=True)
+@pytest.mark.parametrize("phase", ["independent", "carry"])
+def test_window_matrix(allocation, repo_root, phase):
+    """Expand synthetic plans only, accounting for all original start dates."""
+    from tests.quant_analysis.test_unified_analysis import _standard_plan_document
+
+    root, run = allocation
+    run("03", limit=130)
+    scene = json.loads((root / "case.json").read_text())
+    with (root / "prices.csv").open() as source:
+        days = [r["date"] for r in csv.DictReader(source) if r["security"] == G]
+    early = pd.bdate_range(end="2014-01-02", periods=101).strftime("%Y-%m-%d").tolist()
+    scene.update(calendar=early + days, end_date=days[-1], phase=phase)
+    totals = {}
+    plan = _standard_plan_document()
+    plan.update(strategy_id="strategy-002", baseline_config="baseline.json")
+    plan["scenarios"] = json.loads(
+        (repo_root / SCRIPTS / "../references/gold-plan.json").read_text()
+    )["scenarios"][:4]
+    plan["analyses"]["fixed_periods"] = [dict(id="all", start=days[130], end=days[-1])]
+    (root / "plan.json").write_text(json.dumps(plan))
+    count = original = 0
+    for pool, group in [(p, "04") for p in POOLS] + [(POOLS[0], g) for g in ("01", "02", "03", "05", "06")]:
+        starts = []
+        if pool == POOLS[4]:
+            starts.append("2014-01-02")
+        if pool in POOLS[:5]:
+            starts.append("2021-02-26")
+        if group == "04" and pool not in (POOLS[1], POOLS[4]):
+            starts.append("2024-01-02")
+        refs = {item["scenario_id"]: {start: f"{100*i+j:064x}" for j, start in enumerate(starts)}
+                for i, item in enumerate(plan["scenarios"])}
+        for start in (starts if phase == "carry" else ["2026-01-05"]):
+            mapping = {k: {start: v[start]} for k, v in refs.items()} if phase == "carry" else refs
+            scene.update(prior_runs=mapping, allocation_group=group, start_date=start,
+                         universe=[dict(security=s, asset_group="etf") for s in pool])
+            (root / "baseline.json").write_text(json.dumps(scene))
+            for row in cli(root, ANALYZE, "expand", "--repository", root,
+                           "--analysis-plan", "plan.json")["scenarios"]:
+                count += 1
+                totals[start] = totals.get(start, 0) + 1
+                original += len(row["params"]["prior_runs"][row["scenario_id"]])
+    assert (count, original) == (48 if phase == "independent" else 64, 64)
+    if phase == "carry":
+        assert totals == {"2014-01-02": 4, "2021-02-26": 40, "2024-01-02": 20}
+
+@pytest.mark.parametrize("allocation", ["validation"], indirect=True)
+def test_carry_pair(allocation, monkeypatch, capsys):
+    root, run = allocation
+    paths, opening, returns = [], [], []
+    for group in ("05", "03"):
+        past = run(group, limit=130)
+        opening.append(pd.read_parquet(past / "data/balances.parquet").total_value.iloc[-1])
+        full = run(group, phase="carry", prior_runs={"baseline": prior_ref(root, past)})
+        paths.append(full)
+        wealth = pd.read_parquet(full / "data/balances.parquet").total_value
+        assert wealth.iloc[-238] < opening[-1]
+        returns.append(wealth.iloc[-1] / opening[-1] - 1)
+    out = compare_pools(root, *paths)
+    assert out["return_points"] == pytest.approx(100 * (returns[0] - returns[1]))
+    for j, side in enumerate(("active", "reference")):
+        assert out[side]["metrics"]["observations"] == 238
+        assert out[side]["metrics"]["cumulative_return"] == pytest.approx(returns[j])
+        assert out["full_period"][side]["metrics"]["observations"] == 268
+        assert out["full_period"][side]["metrics"]["cumulative_return"] == pytest.approx(
+            opening[j] * (1 + returns[j]) / 1_000_000 - 1
+        )
+
+
+        values = pd.read_parquet(paths[j] / "data/balances.parquet").total_value.to_numpy()
+        for report, start, initial in ((out, -238, opening[j]), (out["full_period"], 0, 1_000_000)):
+            equity = np.r_[initial, values[start:]]
+            drawdown = (equity / np.maximum.accumulate(equity) - 1).min()
+            assert report[side]["metrics"]["max_drawdown"] == pytest.approx(drawdown)
+
+    # Inject a single changed signal at read time, leaving both packages intact.
+    from analyze_quant_robustness import main, unified_analysis
+
+    read_events = unified_analysis._package_attribution_events
+
+    def changed_signal(package):
+        rows = read_events(package)
+        if package.root == paths[0].resolve():
+            index = rows.index[rows.date == "2025-12-31"][-1]
+            detail = json.loads(rows.at[index, "details_json"])
+            detail["asof"] = "2025-12-23"
+            rows.at[index, "details_json"] = json.dumps(detail)
+        return rows
+
+    destination = root / "failed-pair.json"
+    with monkeypatch.context() as patch:
+        patch.setattr(unified_analysis, "_package_attribution_events", changed_signal)
+        assert main(["compare", "--package", str(paths[0]), "--other", str(paths[1]),
+                     "--table", "allocation", "--prior-package", str(root / "sources.json"),
+                     "--out", str(destination)]) != 0
+    captured = capsys.readouterr()
+    assert "events.details_json 2025-12-31" in captured.out + captured.err
+    assert not destination.exists()
+    assert compare_pools(root, *paths) == out

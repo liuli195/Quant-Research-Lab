@@ -112,6 +112,39 @@ def _round_details(item):
     return lines
 
 
+def _allocation_lines(period):
+    mode = "跨年延续" if "full_period" in period else "独立起步"
+    lines = [f"## 002号{mode}验证", "",
+             f"{period['start']} 至 {period['end']}，共238个交易日。"
+             "年化数值为折算，滚动一年和三年证据不足。", ""]
+    for key in ("accounts", "full_period"):
+        if key not in period:
+            continue
+        if key == "full_period":
+            first = next(iter(period[key].values()))
+            lines.extend([f"### 完整区间 {first['start']} 至 {first['end']}", ""])
+        for name, account in period[key].items():
+            metrics = account["metrics"]
+            lines.append(
+                f"- {name} 期初资产 {account['opening_value']:.2f} 元，累计收益 {metrics['cumulative_return']:.2%}，"
+                f"最大回撤 {metrics['max_drawdown']:.2%}，"
+                f"年化波动 {metrics['annualized_volatility']:.2%}，"
+                f"平均现金 {account['cash_ratio']:.2%}，"
+                f"佣金及成交偏差 {account['fees'] + account['slippage']:.2f} 元。"
+            )
+            recovery = account["recovery"]
+            days = recovery.get("days_from_bottom")
+            description = f"谷底后 {days} 个交易日" if days is not None else (
+                "未发生回撤" if recovery["status"] == "no_drawdown" else "尚未修复"
+            )
+            lines.append(f"  - 回撤修复情况为{description}。")
+            for symbol, pnl in account["pnl"].items():
+                weight = account["average_weights"].get(symbol, 0)
+                lines.append(f"  - {symbol} 平均仓位 {weight:.2%}，净盈亏 {pnl:.2f} 元。")
+        lines.append("")
+    return lines
+
+
 def render_standard_analysis_report(
     analysis: Mapping[str, Any], recommendation: Mapping[str, Any]
 ) -> str:
@@ -343,6 +376,8 @@ def render_standard_analysis_report(
             "",
         ]
     )
+    if "accounts" in analysis.get("validation", {}):
+        lines.extend(_allocation_lines(analysis["validation"]))
     if "single_asset" in analysis:
         single = analysis["single_asset"]
         lines.extend(["## 完整持仓与集中度", ""])

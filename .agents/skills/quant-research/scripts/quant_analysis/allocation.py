@@ -43,6 +43,9 @@ def account(scenario):
         / (1 + trades.action.map({"open": slip, "close": -slip}))
     ).sum()
     return dict(
+        start=str(series.index[0].date()),
+        end=str(series.index[-1].date()),
+        opening_value=scenario.params["initial_cash"],
         metrics=calculate_return_metrics(series),
         average_weights=weights.mean().to_dict(),
         available_cash_ratio=float((balance.aval_cash / balance.total_value).mean()),
@@ -85,7 +88,7 @@ def pool_id(symbols):
     return next((name for name, pool in zip("ABCDEFG", pools) if symbols == pool), "?")
 
 
-def compare_allocation(left, right):
+def compare_allocation(left, right, prior_path=None):
     for p in (left, right):
         if p.strategy_id != "strategy-002" or "allocation_group" not in p.params:
             raise ValueError("expected 002 allocation package")
@@ -109,10 +112,10 @@ def compare_allocation(left, right):
         raise ValueError("not an approved single change in pool")
     if provenance(left)[1:] != provenance(right)[1:]:
         raise ValueError("allocation code mismatch")
-    for field in (set(a) | set(b)) - {"universe", "allocation_group"}:
+    for field in (set(a) | set(b)) - {"universe", "allocation_group", "prior_runs"}:
         if a.get(field) != b.get(field):
             raise ValueError("allocation mismatch at " + field)
-    x, y = map(load_package_scenario, (left, right))
+    x, y = (load_package_scenario(p, prior_path) for p in (left, right))
     hx, hy = map(history, (x, y))
     if (
         not x.returns.index.equals(y.returns.index)
@@ -121,13 +124,18 @@ def compare_allocation(left, right):
         or any(hx[k] != hy[k] for k in common)
     ):
         raise ValueError("allocation history mismatch")
+    result = _comparison(x, y)
+    if x.full_period is not None:
+        result["full_period"] = _comparison(x.full_period, y.full_period)
+    return dict(table="allocation", phase=a["phase"], pools=pair, groups=groups,
+                inputs=[left.content_sha256, right.content_sha256], **result)
+
+
+def _comparison(x, y):
     active, reference = map(account, (x, y))
     m, n = active["metrics"], reference["metrics"]
     return dict(
-        table="allocation",
-        pools=pair,
-        groups=groups,
-        inputs=[left.content_sha256, right.content_sha256],
+        return_points=100 * (m["cumulative_return"] - n["cumulative_return"]),
         active=active,
         reference=reference,
         annual_points=100 * (m["cagr"] - n["cagr"]),

@@ -9,6 +9,7 @@ import pandas as pd
 import pyarrow as pa
 from numba import njit
 
+from scripts.research.market_data.allocation_window import check_window
 from scripts.research.local_quant_research.contracts import (
     FundLedgerInput,
     OrderBuffer,
@@ -208,6 +209,10 @@ def trade(view, inputs, params, state, trace, orders):
 
 
 def settings(config):
+    try:
+        check_window(config)
+    except ValueError as exc:
+        raise StrategyEvidenceError("allocation", str(exc)) from exc
     group = config["allocation_group"]
     days = config["calendar"]
     symbols = tuple(sorted(v["security"] for v in config["universe"]))
@@ -217,10 +222,6 @@ def settings(config):
         group not in ("01", "02", "03", "04", "05", "06")
         or (group not in ("03", "04") and symbols != ORIGINAL)
         or not 3 <= len(set(symbols)) == len(symbols) <= 5
-        or days != sorted(set(days))
-        or days[-1] != config["end_date"]
-        or days[-1] > "2025-12-31"
-        or config["phase"] != "experiment"
         or config["frequency"] != "day"
         or config["initial_cash"] != 1000000
         or type(delay) is not int
@@ -237,6 +238,30 @@ def settings(config):
     return group, days, symbols, fees, delay
 
 
+def history_through(snapshot, symbols, end):
+    # Cross-pool comparison requires identical histories for common funds,
+    # including warm-up and corporate actions, not identical snapshot IDs.
+    return {
+        s: hashlib.sha256(
+            json.dumps(
+                [
+                    sorted(
+                        [
+                            dict(r) for r in source
+                            if r["security"] == s and str(r.get("date", r.get("effective_date"))) <= end
+                        ],
+                        key=lambda r: str(r.get("date", r.get("source_event_id"))),
+                    )
+                    for source in (snapshot.rows, snapshot.corporate_actions)
+                ],
+                sort_keys=True,
+                default=str,
+            ).encode()
+        ).hexdigest()
+        for s in symbols
+    }
+
+
 class Allocation:
     descriptor = StrategyDescriptor(
         "strategy-002", "2", ("allocation",), {"frequency": "1d"}
@@ -247,24 +272,10 @@ class Allocation:
         start = days.index(config["start_date"])
         bars, prices, units, claims = fund_prices(snapshot, symbols, days, start)
         targets, context = schedule(days, start, prices, bars[:, :, 2], group, symbols)
-        # Cross-pool comparison requires identical histories for common funds,
-        # including warm-up and corporate actions, not identical snapshot IDs.
-        history = {
-            s: hashlib.sha256(
-                json.dumps(
-                    [
-                        sorted(
-                            [dict(r) for r in source if r["security"] == s],
-                            key=lambda r: str(r.get("date", r.get("source_event_id"))),
-                        )
-                        for source in (snapshot.rows, snapshot.corporate_actions)
-                    ],
-                    sort_keys=True,
-                    default=str,
-                ).encode()
-            ).hexdigest()
-            for s in symbols
-        }
+        history = {days[-1]: history_through(snapshot, symbols, days[-1])}
+        if config["phase"] == "carry":
+            # Reproduce the previous terminal evidence at the original boundary.
+            history["2025-12-31"] = history_through(snapshot, symbols, "2025-12-31")
         bars = bars[start:]
         columns = symbols + tuple(f"claim{k}" for k in range(len(claims)))
         n = len(columns)
@@ -380,8 +391,8 @@ class Allocation:
                     share_units=units[i, j],
                     weight=targets[source, j] if signal else None,
                 )
-                if i == len(context) - 1 and j == 0:
-                    details["history"] = history
+                if j == 0 and str(day)[:10] in history:
+                    details["history"] = history[str(day)[:10]]
                 rows.append(
                     dict(
                         event_id=f"{i}-{j}",
