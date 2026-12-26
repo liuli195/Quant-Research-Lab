@@ -23,6 +23,7 @@ from .contracts import (
     FillEvent,
     LedgerInput,
     SingleAssetLedgerInput,
+    FundLedgerInput,
     OrderProgram,
     SegmentView,
 )
@@ -120,6 +121,8 @@ class ExecutionLedger:
         share_units: np.ndarray | None = None,
     ) -> None:
         self._share_units = share_units
+        self._fund_count = (share_units.shape[1] if share_units is not None
+                            and share_units.ndim == 2 else len(symbols))
         self.__portfolio = portfolio
         self._dates = np.asarray(dates)
         self._symbols = symbols
@@ -155,10 +158,20 @@ class ExecutionLedger:
             lambda: _record_array(self.__portfolio.positions),
         )
 
+    def fund_pnl(self, owners):
+        """Attribute each claim's change in value and settlement to its fund."""
+        values = np.asarray(self.__portfolio.asset_value(group_by=False))
+        flows = np.asarray(self.__portfolio.cash_flow(group_by=False))
+        pnl = np.diff(values, axis=0, prepend=0.) + flows
+        for j, owner in enumerate(owners, self._fund_count):
+            pnl[:, owner] += pnl[:, j]
+        return pnl[:, :self._fund_count]
+
     @property
     def orders(self) -> np.ndarray:
         def build() -> np.ndarray:
             records = self._order_records()
+            records = records[records["col"] < self._fund_count]
             result = np.empty(len(records), dtype=_ORDER_DTYPE)
             times = _times(self._dates, "T09:30:00")
             realized: dict[tuple[int, int], float] = {}
@@ -175,8 +188,9 @@ class ExecutionLedger:
                 is_sell = int(record["side"]) == OrderSide.Sell
                 price = float(record["price"])
                 if self._share_units is not None:
-                    factor = self._share_units[row]
-                    quantity = int(quantity * factor)
+                    factor = (self._share_units[row] if self._share_units.ndim == 1
+                              else self._share_units[row, column])
+                    quantity = int(round(record["size"] * factor))
                     price /= factor
                 fees = float(record["fees"])
                 gains = realized.get((row, column), 0.0) if is_sell else 0.0
@@ -213,7 +227,7 @@ class ExecutionLedger:
                 self._raw("assets", self.__portfolio.assets),
                 shape,
             )
-            active_rows, active_columns = np.nonzero(np.abs(values) > 1e-12)
+            active_rows, active_columns = np.nonzero(np.abs(values[:, :self._fund_count]) > 1e-12)
             result = np.empty(len(active_rows), dtype=_ASSET_DTYPE)
             times = _times(self._dates, "T16:00:00")
             asset_flow = _matrix(
@@ -279,7 +293,8 @@ class ExecutionLedger:
                 0.0,
             ).astype(np.int64)
             if self._share_units is not None:
-                factors = self._share_units[active_rows]
+                factors = (self._share_units[active_rows] if self._share_units.ndim == 1
+                           else self._share_units[active_rows, active_columns])
                 amount = amount * factors
                 today_bought = today_bought * factors
                 price = price / factors
@@ -310,9 +325,16 @@ class ExecutionLedger:
     def cash(self) -> np.ndarray:
         def build() -> np.ndarray:
             values = self._raw("cash", self.__portfolio.cash).reshape(-1)
-            result = np.empty(len(values), dtype=_CASH_DTYPE)
+            if self._fund_count < len(self._symbols):
+                # Balance cash includes unsettled claims, available cash does not.
+                claims = np.asarray(self.__portfolio.asset_value(group_by=False))[:, self._fund_count:]
+                result = np.empty(len(values), dtype=_CASH_DTYPE.descr + [("aval_cash", "f8")])
+                result["aval_cash"] = values
+                result["cash"] = values + claims.sum(axis=1)
+            else:
+                result = np.empty(len(values), dtype=_CASH_DTYPE)
+                result["cash"] = values
             result["time"] = _times(self._dates, "T16:00:00")
-            result["cash"] = values
             return result
 
         return self._cached("cash", build)
@@ -618,7 +640,7 @@ def run_vectorbt(
             ledger_input.dates,
             ledger_input.symbols,
             close_values,
-            ledger_input.share_units if isinstance(ledger_input, SingleAssetLedgerInput) else None,
+            ledger_input.share_units if isinstance(ledger_input, (SingleAssetLedgerInput, FundLedgerInput)) else None,
         ),
         trace=MappingProxyType(trace),
     )

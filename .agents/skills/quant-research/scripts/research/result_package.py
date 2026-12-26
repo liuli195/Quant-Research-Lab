@@ -423,9 +423,10 @@ def _materialize_core(execution: ExecutionBundle) -> _CoreFacts:
         field="assets",
         exact=True,
     )
+    available = getattr(getattr(cash_value, "dtype", None), "names", ()) == ("time", "cash", "aval_cash")
     cash = _structured_array(
         cash_value,
-        required=("time", "cash"),
+        required=("time", "cash", "aval_cash") if available else ("time", "cash"),
         field="cash",
         exact=True,
     )
@@ -460,7 +461,7 @@ def _materialize_core(execution: ExecutionBundle) -> _CoreFacts:
                 "total_value": total_value,
                 "net_value": total_value,
                 "cash": cash_amount,
-                "aval_cash": cash_amount,
+                "aval_cash": float(cash_record["aval_cash"]) if available else cash_amount,
                 "time": value_time,
             }
         )

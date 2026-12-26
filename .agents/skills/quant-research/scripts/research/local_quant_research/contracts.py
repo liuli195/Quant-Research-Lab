@@ -93,6 +93,20 @@ class SingleAssetLedgerInput(LedgerInput):
 
 
 @dataclass(frozen=True, slots=True)
+class FundLedgerInput(LedgerInput):
+    """Tradable funds followed by internal, non-spendable dividend claims."""
+    share_units: np.ndarray
+
+    def __post_init__(self):
+        units = self.share_units
+        if (units.ndim != 2 or units.shape[0] != len(self.dates)
+                or not 0 < units.shape[1] <= len(self.symbols)
+                or not np.isfinite(units).all() or (units < 1).any()
+                or (units != np.floor(units)).any()):
+            raise ValueError("invalid fund share units")
+
+
+@dataclass(frozen=True, slots=True)
 class OrderBuffer:
     enabled: np.ndarray
     side: np.ndarray
