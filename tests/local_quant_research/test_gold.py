@@ -124,7 +124,7 @@ def gold(repo_root, isolated_research_repo, request):
             new = create_snapshot(batch_ids=(changed.batch_id,), root=market, selection=selection)
             project.update(snapshot_id=new.snapshot_id)
         case = dict(scenario, gold_group=group, **changes)
-        if group in ("G04", "G05", "G06", "G07", "G08", "G09"):
+        if group in ("G04", "G05", "G06", "G07", "G08", "G09", "G11"):
             project.update(project_id="strategy-003", strategy=dict(
                 root="joinquant/strategies/strategy-003/research",
                 module="turtle_etf.strategy", symbol="MODULE"))
@@ -1522,7 +1522,7 @@ RECOVERY = {**EXTENDED, "days": pd.bdate_range(start="2018-07-30", periods=160).
 for j in range(110, 160):
     RECOVERY[j] = dict(open=10, low=9.99, high=10.1, close=10 + (j-110)*.001)
 RECOVERY[110].update(close=10.4, high=10.41)
-RECOVERY[155]["high_limit"] = 10
+RECOVERY[155].update(high_limit=10, high=10, close=10)
 
 
 @pytest.mark.parametrize("gold", [RECOVERY], indirect=True)
@@ -1530,3 +1530,45 @@ def test_edge_retry(gold):
     rows = events(gold[1]("G13", next_session="2019-03-18"))
     assert rows[45]["cap"] == 1 and rows[45]["decision"] == 3
     assert rows[46]["actual_fill"] > 0 and rows[46]["limit_reason"] == "restore"
+
+
+@pytest.mark.parametrize("gold", [EXTENDED], indirect=True)
+def test_edge_turtle(gold):
+    root, run = gold
+    opts = dict(next_session="2019-03-04")
+    original = events(run("G04", **opts))
+    package = run("G11", **opts)
+    rows = events(package)
+    assert rows[0]["actual_fill"] == 39900
+    assert rows[5]["limit_reason"] == "risk_cut"
+    assert rows[40]["actual_fill"] > 0 and rows[40]["limit_reason"] == "restore"
+    assert rows[40]["units"] == rows[39]["units"] == original[40]["units"]
+    for field in ("units", "stop", "signal"):
+        assert [x[field] for x in rows] == [x[field] for x in original]
+    cli(root, LOCAL, "verify", "--source", package)
+    cli(root, LOCAL, "read", "--source", package, "--table", "orders")
+
+
+@pytest.mark.parametrize("gold", [TWENTY], indirect=True)
+def test_edge_turtle_exit(gold):
+    _, run = gold
+    delayed = events(run("G11", execution=dict(additional_delay_days=1)))
+    assert delayed[0]["actual_fill"] == 0 and delayed[1]["actual_fill"] > 0
+    assert delayed[7]["requested"] == 0 and delayed[7]["actual_fill"] < 0
+    assert delayed[7]["limit_reason"] == "stop"
+    assert "invalid_managed_scenario" in run("G11", ok=False,
+        turtle=dict(entry_days=50, exit_days=20, stop_n=2., add_n=.5))
+
+
+SMOOTH = {i: dict(open=10, high=10.1, low=9.9, close=10) for i in range(120)}
+SMOOTH[109].update(close=10.11, high=10.12)
+
+
+@pytest.mark.parametrize("gold", [SMOOTH], indirect=True)
+def test_edge_uncapped_turtle(gold):
+    _, run = gold
+    original = run("G04")
+    managed = run("G11")
+    assert events(managed)[0]["cap"] == 1
+    pd.testing.assert_frame_equal(pd.read_parquet(original / "data/orders.parquet"),
+                                  pd.read_parquet(managed / "data/orders.parquet"))

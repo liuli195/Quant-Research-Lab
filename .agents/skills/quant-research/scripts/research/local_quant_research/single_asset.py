@@ -198,6 +198,7 @@ def events(prepared, execution, name, *, prices=(), quantities=(), exclude=()):
             elif delta < 0 and not details["original_target"]:
                 entered = False
             details.update(limit_reason=reason, limited=details["requested"] < details["original_target"])
+        details.update(context[i])
         units = float(frame.share_units.iloc[i])
         if units != 1:
             for key in prices:
@@ -206,7 +207,7 @@ def events(prepared, execution, name, *, prices=(), quantities=(), exclude=()):
             for key in quantities:
                 if key in details:
                     details[key] *= units
-        details.update(context[i], open_price=float(frame.open.iloc[i]) / units,
+        details.update(open_price=float(frame.open.iloc[i]) / units,
                        split_ratio=float(frame.split_ratio.iloc[i]),
                        history_before=frame.history_before.iloc[i],
                        history_through=frame.history_through.iloc[i])
@@ -271,7 +272,7 @@ def weekly_limits(full, frame, config, context):
 @njit
 def limit_order(view, inputs, params, state, trace, orders):
     bars, plans = inputs
-    costs, rotation = params
+    costs, preserve_order = params
     pending = state[0]
     decision, raw, ceiling, requested, source, actual = trace
     i = view.row
@@ -287,7 +288,7 @@ def limit_order(view, inputs, params, state, trace, orders):
     price = bars[i, 0]
     shares = view.positions[0]
     cash = view.cash
-    if not rotation:
+    if not preserve_order:
         buying = shares * price < target * (cash + shares * price)
         delta = capped_delta(price, 100. / bars[i, 4], cash, shares, costs, target,
                              buying, cash / price)
@@ -296,6 +297,11 @@ def limit_order(view, inputs, params, state, trace, orders):
         # must include post-trade costs. A frozen hold cannot create a new trade.
         equity = cash + shares * price
         change = int(equity * raw[i] / price) - shares
+        if pending[4] >= 0:
+            lot = 100. / bars[i, 4]
+            change = int(equity * raw[i] / price / lot + 1e-9) * lot - shares
+            if not state[1][0] and pending[4] > 0:
+                change = pending[4]
         if pending[3] and not state[1][0]:
             change = 0.
         if shares * price > ceiling[i] * equity:
@@ -323,18 +329,19 @@ def limit_fill(event, inputs, params, state, trace, orders):
         trace[0][event.row] = 5
 
 
-def limited_program(prepared, targets, rotation=False):
+def limited_program(prepared, targets, preserve_order=False):
     """Negative target means no new instruction. Preserve the pending frozen plan."""
     program = prepared.primary_program
     frame, context = prepared.context
     costs = program.params[0]
-    plans = np.full((len(frame), 4), -1.)
+    plans = np.full((len(frame), 5), -1.)
     for i, (target, info) in enumerate(zip(targets, context)):
         due = i + costs[3]
         if target >= 0 and due < len(frame):
             info.setdefault("plan_reason", "review" if i else "entry")
-            plans[due] = target, info["cap"], i, info.get("threshold_hold", False)
+            freeze = info.get("threshold_hold", info.get("action") == 0)
+            plans[due] = target, info["cap"], i, freeze, info.get("quantity", -1.)
     fields = ("decision", "original_target", "frozen_cap", "requested", "plan_row", "actual_fill")
     return OrderProgram("single_asset", limit_order, limit_fill, None,
-                        (program.inputs[0], plans), (costs, rotation), (np.full(4, -1.), np.zeros(1)),
+                        (program.inputs[0], plans), (costs, preserve_order), (np.full(5, -1.), np.zeros(1)),
                         {key: np.zeros(len(frame)) for key in fields}, order_buffer())

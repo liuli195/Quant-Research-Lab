@@ -709,7 +709,7 @@ class Rotation:
                         previous = raw
                     row["threshold_hold"] = bool(trace["decision"][i] == 6)
                     targets[i] = previous
-            return single_asset.limited_program(prepared, targets, rotation=True)
+            return single_asset.limited_program(prepared, targets, preserve_order=True)
         if program.program_id == "single_asset" and "limit_target" in prepared.context[1][0]:
             return single_asset.limited_program(prepared, [x["limit_target"] for x in prepared.context[1]])
         if program.program_id == "single_asset" and program.params[0][3]:

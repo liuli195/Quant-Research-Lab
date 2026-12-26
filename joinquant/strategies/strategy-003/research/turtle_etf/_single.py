@@ -124,6 +124,13 @@ def send(view, inputs, params, state, trace, orders):
             trace[1][i], trace[2][i], trace[3][i] = pending[:3]
             pending[:] = 0.
     action, quantity, n = pending[:3]
+    if len(trace) > 30:
+        # The original program alone advances units and protection. Size the
+        # already frozen instruction at the open, before fills or close data.
+        price = bars[i, 0]
+        held = view.positions[0]
+        equity = view.cash + held * price
+        trace[30][i] = 0. if action < 0 else min(1., (held + quantity) * price / equity)
     if not action:
         return
     if fixed and action == ENTER:
@@ -231,7 +238,7 @@ def risk_calendar(full, config, mode, volatility):
 
 def prepare(snapshot, config):
     group = config["gold_group"]
-    if group not in ("G04", "G05", "G06", *MANAGED):
+    if group not in ("G04", "G05", "G06", "G11", *MANAGED):
         raise ValueError("invalid turtle group")
     full, frame = single_asset.market(snapshot, config, *single_asset.instrument(config), "2025-12-31",
         ((.0001, 5, .0005), (.0002, 10, .0005), (.0001, 5, .001)))
@@ -240,7 +247,7 @@ def prepare(snapshot, config):
     traded = full.loc[~full.paused.astype(bool)]
     entry, low, multiple, step = entry_and_risk(group, config, traded)
     mode = int(group[-1]) if group in MANAGED else 0
-    if mode and (config["phase"] != "experiment" or config["initial_cash"] != 1000000
+    if (mode or group == "G11") and (config["phase"] != "experiment" or config["initial_cash"] != 1000000
                  or config["turtle"] != dict(entry_days=55, exit_days=20, stop_n=2., add_n=.5)
                  or (config["execution"]["additional_delay_days"] and
                      (config["commission"], config["one_way_slippage"]) != (.0001, .0005))):
@@ -254,6 +261,9 @@ def prepare(snapshot, config):
     context = [{} for _ in frame.index]
     # Compiled callbacks require identical tuple widths, even in inactive branches.
     fields = FIELDS + RISK_FIELDS + GUARD_FIELDS
+    if group == "G11":
+        fields += ("opening_target",)
+        single_asset.weekly_limits(full, frame, config, context)
     if mode:
         series = traded.close.pct_change().rolling(40).std() * np.sqrt(252.)
         vols = series.reindex(full.index).fillna(-1.).to_numpy(float)
@@ -292,7 +302,23 @@ def turtle_levels(group, config, traded):
     return entry, levels.exit_low, multiple, step
 
 
+def controlled(prepared, primary):
+    trace = primary.trace
+    _, context = prepared.context
+    targets = np.full(len(context), -1.)
+    for i, row in enumerate(context):
+        action = trace["action"][i]
+        row.update({key: float(trace[key][i]) for key in FIELDS[1:]})
+        if action or (i and context[i-1]["review"]):
+            targets[i] = trace["opening_target"][i]
+            row["plan_reason"] = {ENTER: "entry", ADD: "add", EXIT: "exit",
+                                  STOP: "stop", 0: "review"}[action]
+    return single_asset.limited_program(prepared, targets, preserve_order=True)
+
+
 def delayed(prepared, primary):
+    if "opening_target" in primary.trace:
+        return controlled(prepared, primary)
     program = prepared.primary_program
     if not program.params[0][3]:
         return None

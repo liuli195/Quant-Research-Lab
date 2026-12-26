@@ -52,7 +52,7 @@ class TurtleStrategyModule:
         if prepared.primary_program.program_id == "single_asset":
             mode = prepared.primary_program.params[4]
             exclude = () if mode == 9 else _single.GUARD_FIELDS
-            if not mode:
+            if not mode and "opening_target" not in execution.primary.trace:
                 exclude += _single.RISK_FIELDS
             return single_asset.events(
                 prepared, execution, "turtle_etf",
