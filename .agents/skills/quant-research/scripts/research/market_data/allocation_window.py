@@ -25,6 +25,7 @@ MATRIX = {
 }
 
 
+BALANCE_CALENDAR = "489ac32357848387a71d91e4469a30707b6e1b4993d132d9c7d483b3b87a49f0"
 BALANCE_GROUPS = ("07", "08", "09", "10", "11", "12")
 
 
@@ -40,6 +41,9 @@ def check_matrix(config):
         if item.get("asset_group") != kind:
             raise ValueError("invalid allocation security type")
     days = config["calendar"]
+    if (config["allocation_group"] in BALANCE_GROUPS
+            and hashlib.sha256(",".join(days).encode()).hexdigest() != BALANCE_CALENDAR):
+        raise ValueError("invalid allocation balance calendar")
     start = days.index("2024-01-02")
     if (config["phase"] != "experiment" or "prior_runs" in config
             or config["start_date"] != days[start] or start < 100

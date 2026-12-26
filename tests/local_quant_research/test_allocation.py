@@ -64,6 +64,7 @@ def allocation(repo_root, isolated_research_repo, request):
         ]
     pool = [G, N, A, R, B, L, D, S]
     mixed = style in ("stock", "deferred", "curve_stock")
+    prefix = []
     if mixed or style in ("matrix", "missing_meal", "curve", "balance"):
         holidays = set("""
         240209 240212 240213 240214 240215 240216 240404 240405 240501 240502 240503
@@ -73,7 +74,11 @@ def allocation(repo_root, isolated_research_repo, request):
         260223 260406 260501 260504 260505 260619 260925 261001 261002 261005 261006
         261007
         """.split())
-        days = pd.bdate_range(end="2023-12-29", periods=100).strftime("%Y-%m-%d").tolist()
+        # Keep fixture events indexed relative to the last 100 pre-trade closes.
+        warmup = [d for d in pd.bdate_range("2023-06-13", "2023-12-29").strftime("%Y-%m-%d")
+                  if d not in ("2023-06-22", "2023-06-23", "2023-09-29")
+                  and not "2023-10-02" <= d <= "2023-10-06"]
+        prefix, days = warmup[:-100], warmup[-100:]
         days.extend(day.strftime("%Y-%m-%d") for day in pd.bdate_range("2024-01-02", "2026-12-25")
                     if day.strftime("%y%m%d") not in holidays)
     if mixed:
@@ -122,7 +127,7 @@ def allocation(repo_root, isolated_research_repo, request):
                     )
                 )
             last = 10.0
-            for i, day in enumerate(days):
+            for i, day in enumerate(prefix + days, start=-len(prefix)):
                 if style == "missing_meal" and symbol == D and i == 116:
                     continue
                 if i == 104 and split:
@@ -212,7 +217,7 @@ def allocation(repo_root, isolated_research_repo, request):
     project["strategy"]["module"] = "allocation"
 
     def run(group="03", assets=(G, N, A), ok=True, **changes):
-        calendar = days[: changes.pop("limit", len(days))]
+        calendar = prefix + days[: changes.pop("limit", len(days))]
         calendar = calendar[changes.pop("offset", 0):]
         selection = SnapshotSelection(
             **details,
@@ -542,7 +547,7 @@ def check_report(allocation, repo_root, pool, group, phase, matrix=None):
     )
     if matrix:
         text = (root / delivery["report"]).read_text(encoding="utf8")
-        heading = "十池四组" if group == "01" else "单只目标上限30% · 8%控仓"
+        heading = {"01": "十池四组", "12": "单只目标上限30% · 8%控仓"}[group]
         assert heading in text and "税前" in text and "756" in text
         assert "2026年延续" in text and "2025年底" in text and "完整区间" in text
         assert STOCK in text and "过户费" in text and "印花税" in text
@@ -1159,6 +1164,8 @@ def test_matrix_mechanism_pairs(allocation):
 ])
 def test_balance_targets(allocation, odd, even, expected):
     _, run = allocation
+    if odd == "07":
+        assert "allocation" in run("07", MATRIX["G"], matrix_pool="G", offset=1, ok=False)
     for group in (odd, even):
         signals = events(run(group, MATRIX["G"], matrix_pool="G"))
         first = signals[0]
