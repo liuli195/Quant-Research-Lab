@@ -1516,3 +1516,17 @@ def test_edge_threshold(gold):
     assert 0 < events(regular)[0]["requested"] < 1
     pd.testing.assert_frame_equal(pd.read_parquet(regular / "data/orders.parquet"),
                                   pd.read_parquet(limited / "data/orders.parquet"))
+
+
+RECOVERY = {**EXTENDED, "days": pd.bdate_range(start="2018-07-30", periods=160).strftime("%Y-%m-%d").tolist()}
+for j in range(110, 160):
+    RECOVERY[j] = dict(open=10, low=9.99, high=10.1, close=10 + (j-110)*.001)
+RECOVERY[110].update(close=10.4, high=10.41)
+RECOVERY[155]["high_limit"] = 10
+
+
+@pytest.mark.parametrize("gold", [RECOVERY], indirect=True)
+def test_edge_retry(gold):
+    rows = events(gold[1]("G13", next_session="2019-03-18"))
+    assert rows[45]["cap"] == 1 and rows[45]["decision"] == 3
+    assert rows[46]["actual_fill"] > 0 and rows[46]["limit_reason"] == "restore"

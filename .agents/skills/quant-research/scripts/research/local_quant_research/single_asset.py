@@ -287,10 +287,11 @@ def limit_order(view, inputs, params, state, trace, orders):
     price = bars[i, 0]
     shares = view.positions[0]
     cash = view.cash
-    buying = shares * price < target * (cash + shares * price)
-    delta = capped_delta(price, 100. / bars[i, 4], cash, shares, costs, target,
-                         buying, cash / price)
-    if rotation:
+    if not rotation:
+        buying = shares * price < target * (cash + shares * price)
+        delta = capped_delta(price, 100. / bars[i, 4], cash, shares, costs, target,
+                             buying, cash / price)
+    else:
         # Keep the original integer target when feasible. Only the risk ceiling
         # must include post-trade costs. A frozen hold cannot create a new trade.
         equity = cash + shares * price
@@ -304,8 +305,8 @@ def limit_order(view, inputs, params, state, trace, orders):
             change = min(change, capped_delta(price, 100. / bars[i, 4], cash, shares,
                                                costs, ceiling[i], True, cash / price))
         delta = change
-        state[1][0] = float(raw[i] > ceiling[i])
     if not delta:
+        state[1][0] = float(raw[i] > ceiling[i])
         decision[i] = 6
         pending[0] = -1.
         return
@@ -315,6 +316,7 @@ def limit_order(view, inputs, params, state, trace, orders):
 @njit
 def limit_fill(event, inputs, params, state, trace, orders):
     if event.status == 1:
+        state[1][0] = float(state[0][0] > state[0][1])
         trace[5][event.row] = event.size * event.side
         state[0][0] = -1.
     else:
