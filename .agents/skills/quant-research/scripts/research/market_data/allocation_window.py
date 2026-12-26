@@ -3,6 +3,46 @@
 import hashlib
 import re
 
+from .contracts import ALLOCATION_STOCK
+
+MEAL = "159985.XSHE"
+MATRIX_CALENDAR = "fdf42987e9a4e8cb58875d5c65aa9793e113066e990b2bf70cdf851f658468b4"
+_CORE = {"513100.XSHG", "518880.XSHG"}
+_RED = _CORE | {"512890.XSHG"}
+_STOCK = _CORE | {ALLOCATION_STOCK}
+_BOND = "511090.XSHG"
+MATRIX = {
+    "B": _RED,
+    "F": _RED | {_BOND},
+    "G": _RED | {_BOND, MEAL},
+    "H": _STOCK,
+    "I": _RED | _STOCK,
+    "J": _STOCK | {_BOND},
+    "K": _RED | _STOCK | {_BOND},
+    "L": _STOCK | {_BOND, MEAL},
+    "M": _RED | _STOCK | {_BOND, MEAL},
+    "N": _RED | {_BOND, MEAL},
+}
+
+
+def check_matrix(config):
+    pool = MATRIX.get(config["matrix_pool"])
+    universe = config["universe"]
+    if (not pool or config["allocation_group"] not in ("01", "02", "03", "04")
+            or len(universe) != len(pool) or {v["security"] for v in universe} != pool):
+        raise ValueError("invalid allocation matrix membership")
+    for item in universe:
+        kind = "stock" if item["security"] == ALLOCATION_STOCK else "etf"
+        if item.get("asset_group") != kind:
+            raise ValueError("invalid allocation security type")
+    days = config["calendar"]
+    start = days.index("2024-01-02")
+    if (config["phase"] != "experiment" or "prior_runs" in config
+            or config["start_date"] != days[start] or start < 100
+            or hashlib.sha256(",".join(days[start:]).encode()).hexdigest() != MATRIX_CALENDAR):
+        raise ValueError("invalid allocation matrix period")
+
+
 FIRST = "2026-01-05"
 LAST = "2026-12-25"
 # SHA256 of the 238 comma-separated ISO sessions, excluding exchange holidays.
@@ -36,6 +76,10 @@ def check_window(config):
     end = config["end_date"]
     if not days or days != sorted(set(days)) or days[-1] != end:
         raise ValueError("invalid allocation calendar")
+    if "matrix_pool" in config:
+        return check_matrix(config)
+    if any(row["security"] == ALLOCATION_STOCK for row in config["universe"]):
+        raise ValueError("stock requires matrix_pool")
     if phase == "experiment":
         if end > "2025-12-31" or "prior_runs" in config:
             raise ValueError("invalid allocation experiment")

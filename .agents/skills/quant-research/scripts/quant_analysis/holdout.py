@@ -18,6 +18,12 @@ def provenance(package):
 def validation(package, scenario, prior_path, load):
     current = scenario.params
     mode = current.get("phase")
+    if "matrix_pool" in current:
+        from .allocation_validation import validate_matrix
+        if prior_path is not None:
+            raise ValueError("matrix does not use prior packages")
+        validate_matrix(package, scenario)
+        return scenario
     if "allocation_group" in current and mode != "experiment":
         from .allocation_validation import validate
         return validate(package, scenario, prior_path, load)

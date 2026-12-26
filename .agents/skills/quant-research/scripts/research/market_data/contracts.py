@@ -10,6 +10,8 @@ from types import MappingProxyType
 from typing import Any, Iterable, Mapping, Sequence
 
 
+ALLOCATION_STOCK = "600900.XSHG"
+
 MARKET_DATA_FIELDS = (
     "date",
     "security",

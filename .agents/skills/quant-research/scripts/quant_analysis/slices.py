@@ -198,7 +198,10 @@ def metric(args):
     if (getattr(args, "edge_reference", None) or getattr(args, "reference", None) or getattr(args, "turtle_reference", None)) and args.metric != "rounds":
         raise ValueError("reference requires rounds")
     validated = None
-    if (package.params.get("gold_group") or package.params.get("allocation_group")) and package.params.get("phase") in ("carry", "independent"):
+    if "matrix_pool" in package.params or (
+        (package.params.get("gold_group") or package.params.get("allocation_group"))
+        and package.params.get("phase") in ("carry", "independent")
+    ):
         validated = core.load_package_scenario(package, args.prior_package)
         require_coverage({"start": validated.params["start_date"], "end": validated.params["end_date"]},
                          start=args.start, end=args.end)

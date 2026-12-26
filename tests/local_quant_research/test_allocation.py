@@ -13,10 +13,11 @@ from scripts.research.market_data.contracts import (
     SnapshotSelection,
 )
 from scripts.research.market_data.query import MARKET_DATA_FIELDS
-from scripts.research.market_data.storage import create_snapshot, import_batch
+from scripts.research.market_data.storage import create_snapshot, import_batch, validate_snapshot
 from test_gold import cli, LOCAL, SCRIPTS, events
 
 pytestmark = pytest.mark.real
+STOCK = "600900.XSHG"
 G, N, A, R, B, L, D, S = (
     "518880.XSHG",
     "513100.XSHG",
@@ -62,6 +63,21 @@ def allocation(repo_root, isolated_research_repo, request):
             and not "10-01" <= d[5:] <= "10-07"
         ]
     pool = [G, N, A, R, B, L, D, S]
+    mixed = style in ("stock", "deferred", "curve_stock")
+    if mixed or style in ("matrix", "missing_meal", "curve"):
+        holidays = set("""
+        240209 240212 240213 240214 240215 240216 240404 240405 240501 240502 240503
+        240610 240916 240917 241001 241002 241003 241004 241007 250101 250128 250129
+        250130 250131 250203 250204 250404 250501 250502 250505 250602 251001 251002
+        251003 251006 251007 251008 260101 260102 260216 260217 260218 260219 260220
+        260223 260406 260501 260504 260505 260619 260925 261001 261002 261005 261006
+        261007
+        """.split())
+        days = pd.bdate_range(end="2023-12-29", periods=100).strftime("%Y-%m-%d").tolist()
+        days.extend(day.strftime("%Y-%m-%d") for day in pd.bdate_range("2024-01-02", "2026-12-25")
+                    if day.strftime("%y%m%d") not in holidays)
+    if mixed:
+        pool.append(STOCK)
     prices = root / "prices.csv"
     actions = root / "actions.csv"
     with prices.open("w", newline="") as f, actions.open("w", newline="") as h:
@@ -76,12 +92,12 @@ def allocation(repo_root, isolated_research_repo, request):
             ex = 129 if crossing and symbol == L else (
                 133 if style == "validation" and not split else 103
             )
-            if split or symbol in (B, L, S):
+            if split or symbol in (B, L, S, STOCK):
                 ev.writerow(
                     dict(
                         source_event_id="FUND_DIVIDEND:76583"
                         if reference
-                        else f"FUND_DIVIDEND:{j + 1}",
+                        else ("STOCK_DIVIDEND:1" if symbol == STOCK else f"FUND_DIVIDEND:{j + 1}"),
                         security=symbol,
                         event_type="split" if split else "cash_dividend",
                         announcement_date=days[104 if split else 98],
@@ -93,13 +109,13 @@ def allocation(repo_root, isolated_research_repo, request):
                         else (
                             "2024-05-28"
                             if style == "trading" and symbol == B
-                            else days[ex + 3 + j % 3]
+                            else days[ex] if symbol == STOCK and style == "stock" else days[ex + 3 + j % 3]
                         ),
                         status="active",
                         knowledge_cutoff_date=days[-1],
                         split_ratio=ratio if split else "",
                         cash_per_share="" if split else 0.833,
-                        source="joinquant.finance.FUND_DIVIDEND",
+                        source="issuer" if symbol == STOCK else "joinquant.finance.FUND_DIVIDEND",
                         source_record_sha256="37f8d996789ad7083e43f80415ee3f41c922fa7880ddbbe96f3d40ad6464e88d"
                         if reference
                         else str(j) * 64,
@@ -107,12 +123,14 @@ def allocation(repo_root, isolated_research_repo, request):
                 )
             last = 10.0
             for i, day in enumerate(days):
+                if style == "missing_meal" and symbol == D and i == 116:
+                    continue
                 if i == 104 and split:
                     last /= ratio
                     if (style == "bad" and symbol == R) or reference:
                         last -= 0.0185
-                if i == ex and symbol in (B, L, S):
-                    last -= 0.833
+                if i == ex and symbol in (B, L, S, STOCK):
+                    last -= 0.83 if symbol == STOCK else 0.833
                 close = (
                     10 * np.exp((0.005 * 2 ** (j % 3)) * (i % 2)) if i < 99 else last
                 )
@@ -126,6 +144,22 @@ def allocation(repo_root, isolated_research_repo, request):
                     close = 16
                 if style == "validation" and i >= 130:
                     close = last * (0.99 if i % 2 == 0 else 1.011)
+                if symbol == STOCK and i == 108:
+                    close = 20
+                if style in ("curve", "curve_stock"):
+                    if day == "2024-06-12" and symbol == D:
+                        close = last * 2.30
+                    if day == "2025-06-10" and symbol != D:
+                        close = last * 1.08
+                    if day in ("2025-12-30", "2026-01-06"):
+                        close = last * .93
+                    if day == "2026-02-04":
+                        close = last * 1.2
+                    if symbol == STOCK:
+                        if i == 108:
+                            close = 14
+                        if day == "2026-05-12":
+                            close = 24
                 gap = style == "gap" and symbol == G and i == 106
                 out.writerow(
                     dict(
@@ -148,27 +182,28 @@ def allocation(repo_root, isolated_research_repo, request):
                 )
                 last = close
     details = dict(
-        source=dict(name="joinquant", environment="research"),
-        asset_type="etf",
+        source=dict(name="offline" if mixed else "joinquant", environment="research"),
+        asset_type="mixed" if mixed else "etf",
         frequency="1d",
         price_semantics=dict(fq=None, skip_paused=False),
     )
-    batch = import_batch(
-        csv_path=prices,
-        corporate_actions_csv_path=actions,
-        root=market,
-        manifest=dict(
-            **details,
-            schema_version=1,
-            fields=list(MARKET_DATA_FIELDS),
-            export_code_sha256="a" * 64,
-            corporate_actions=dict(
-                source=dict(name="joinquant", dataset="finance.FUND_DIVIDEND"),
-                knowledge_cutoff_date=days[-1],
-                status="complete",
-            ),
+    manifest = dict(
+        **details,
+        schema_version=3 if mixed else 1,
+        fields=list(MARKET_DATA_FIELDS),
+        export_code_sha256="a" * 64,
+        corporate_actions=dict(
+            source=dict(name="offline", dataset="mixed") if mixed else dict(name="joinquant", dataset="finance.FUND_DIVIDEND"),
+            knowledge_cutoff_date=days[-1],
+            status="complete",
         ),
     )
+    if mixed:
+        details["source"].update(stock_origin="fixture:stock", fund_origin="fixture:fund")
+        (root / "manifest.json").write_text(json.dumps(manifest))
+    else:
+        batch_id = import_batch(csv_path=prices, corporate_actions_csv_path=actions,
+                                root=market, manifest=manifest).batch_id
     project = json.loads((root / folder / "project-run.json").read_text())
     project["strategy"]["module"] = "allocation"
 
@@ -182,9 +217,20 @@ def allocation(repo_root, isolated_research_repo, request):
             end_date=calendar[-1],
             fields=MARKET_DATA_FIELDS,
         )
-        snap = create_snapshot(
-            batch_ids=(batch.batch_id,), selection=selection, root=market
-        )
+        if mixed and STOCK in assets:
+            received = cli(root, SCRIPTS + "research/market_data/cli.py", "receive-mixed",
+                           "--source", root, "--root", market,
+                           *(arg for k in assets for arg in ("--security", k)))
+            snap = validate_snapshot(received["snapshot"], root=market)
+        else:
+            if mixed:
+                # Use the same verified batch for ETF-only subsets of a mixed comparison.
+                received = cli(root, SCRIPTS + "research/market_data/cli.py", "receive-mixed",
+                               "--source", root, "--root", market)
+                source_id = received["batch"]
+            else:
+                source_id = batch_id
+            snap = create_snapshot(batch_ids=(source_id,), selection=selection, root=market)
         project.update(
             snapshot_id=snap.snapshot_id,
             declared_inputs=[],
@@ -199,7 +245,7 @@ def allocation(repo_root, isolated_research_repo, request):
             start_date=days[100],
             end_date=calendar[-1],
             calendar=calendar,
-            universe=[dict(security=s, asset_group="etf") for s in assets],
+            universe=[dict(security=s, asset_group="stock" if s == STOCK else "etf") for s in assets],
             allocation_group=group,
             phase="experiment",
             commission=0.0001,
@@ -397,7 +443,7 @@ def test_carry_report(allocation, repo_root):
     check_report(allocation, repo_root, POOLS[6], "04", "carry")
 
 
-def check_report(allocation, repo_root, pool, group, phase):
+def check_report(allocation, repo_root, pool, group, phase, matrix=None):
     from scripts.research.market_data.benchmark_sets import (
         BENCHMARK_IDS,
         write_benchmark_set,
@@ -414,6 +460,8 @@ def check_report(allocation, repo_root, pool, group, phase):
         (repo_root / SCRIPTS / "../references/gold-plan.json").read_text()
     )["scenarios"][:4]
     options = {}
+    if matrix:
+        plan["analyses"]["position_shocks"][0]["asset_group_shocks"]["stock"] = -.10
     if phase != "experiment":
         refs = {}
         for row in plan["scenarios"]:
@@ -423,7 +471,7 @@ def check_report(allocation, repo_root, pool, group, phase):
                                       **row["overrides"]))
         options = dict(phase=phase, prior_runs=refs,
                        start_date="2024-01-02" if phase == "carry" else "2026-01-05")
-    base = run(group, assets=pool, **options)
+    base = run(group, assets=pool, **options, **({"matrix_pool": matrix} if matrix else {}))
     case = json.loads((root / "case.json").read_text())
     if options:
         (root / "dates.json").write_text(json.dumps(case["calendar"]))
@@ -464,6 +512,12 @@ def check_report(allocation, repo_root, pool, group, phase):
         start_date=dates.iloc[0].date(),
         end_date=dates.iloc[-1].date(),
     )
+    if matrix:
+        args = (ANALYZE, "run", *flags, "--benchmark-manifest", data.root / "manifest.json")
+        # Correct the input list only. No reruns, even when a package is missing or repeated.
+        for bad, message in ((packages[:-1], "missing"), (packages + packages[:1], "unique")):
+            error = cli(root, *args, *(arg for p in bad for arg in ("--package", p)), ok=False)
+            assert message in error
     out = cli(
         root,
         ANALYZE,
@@ -482,7 +536,33 @@ def check_report(allocation, repo_root, pool, group, phase):
     result = json.loads(
         (workspace / "deterministic-analysis.json").read_text(encoding="utf8")
     )
-    if options:
+    if matrix:
+        text = (root / delivery["report"]).read_text(encoding="utf8")
+        assert "十池四组" in text and "税前" in text and "756" in text
+        assert "2026年延续" in text and "2025年底" in text and "完整区间" in text
+        assert STOCK in text and "过户费" in text and "印花税" in text
+        accounts = result["matrix"]["accounts"]
+        assert len(accounts) == 4
+        assert accounts["baseline"]["metrics"]["observations"] == 723
+        assert result["matrix"]["from_2026"]["delay"]["metrics"]["observations"] == 238
+        balances = pd.read_parquet(base / "data/balances.parquet")
+        wealth = np.r_[1_000_000, balances.total_value]
+        drawdown = (wealth / np.maximum.accumulate(wealth) - 1).min()
+        assert accounts["baseline"]["metrics"]["max_drawdown"] == pytest.approx(drawdown)
+        assert accounts["baseline"]["recovery"]["recovery"] == "2026-02-04"
+        assert drawdown < -.13
+        assert drawdown < result["matrix"]["from_2026"]["baseline"]["metrics"]["max_drawdown"]
+        trades = pd.read_parquet(base / "data/orders.parquet")
+        late = trades.time.str[:4] == "2026"
+        for label, mask in (("through_2025", ~late), ("from_2026", late)):
+            segment = result["matrix"][label]["baseline"]
+            assert segment["fees"] == pytest.approx(trades.commission[mask].sum())
+            assert segment["stamp"] > 0, label
+            assert segment["stamp"] == pytest.approx(
+                (trades.price * trades.filled)[mask & (trades.security == STOCK)
+                                               & (trades.action == "close")].sum() * .0005
+            )
+    elif options:
         text = (root / delivery["report"]).read_text(encoding="utf8")
         assert result["validation"]["phase"] == phase
         assert result["benchmarks"]["alignment"]["common_samples"] == 237
@@ -750,3 +830,307 @@ def test_carry_pair(allocation, monkeypatch, capsys):
     assert "events.details_json 2025-12-31" in captured.out + captured.err
     assert not destination.exists()
     assert compare_pools(root, *paths) == out
+
+
+@pytest.mark.parametrize("allocation", ["stock"], indirect=True)
+def test_stock_account(allocation):
+    root, run = allocation
+    package = run("04", (G, N, STOCK), matrix_pool="H")
+    cli(root, LOCAL, "verify", "--source", package)
+    cli(root, LOCAL, "read", "--source", package, "--table", "balances")
+    balances = pd.read_parquet(package / "data/balances.parquet")
+    orders = pd.read_parquet(package / "data/orders.parquet")
+    stock = orders[orders.security == STOCK]
+    assert not cli(root, SCRIPTS + "research/market_data/cli.py", "coverage", "--root",
+                   ".local/market-data", "--config", "run.json")["missing"]
+    evidence = [e for e in events(package) if "stock_costs" in e]
+    assert sum(x["stock_costs"]["stamp"] for x in evidence) > 0
+    assert sum(sum(x["stock_costs"].values()) for x in evidence) == pytest.approx(stock.commission.sum())
+    assert set(stock.action) == {"open", "close"}
+    for row in stock.itertuples():
+        gross = row.price * row.filled
+        assert row.commission == pytest.approx(
+            max(5, gross * .0001) + gross * (.00051 if row.action == "close" else .00001)
+        )
+    dividend = stock.iloc[0].filled * .833
+    assert balances.aval_cash.iloc[3] - balances.aval_cash.iloc[2] == pytest.approx(dividend)
+    assert np.allclose(balances.cash, balances.aval_cash)
+    assert balances.total_value.iloc[3] - balances.total_value.iloc[2] == pytest.approx(
+        stock.iloc[0].filled * .003
+    )
+
+
+@pytest.mark.parametrize("allocation", ["stock"], indirect=True)
+def test_mixed_recovery(allocation):
+    root, run = allocation
+    source = root / "actions.csv"
+    original = source.read_text()
+    cmd = (SCRIPTS + "research/market_data/cli.py", "receive-mixed",
+           "--source", root, "--root", ".local/market-data", "--security", STOCK,
+           "--security", N, "--security", G)
+    manifest = root / "manifest.json"
+    document = json.loads(manifest.read_text())
+    manifest.write_text(json.dumps(dict(document, source={"name": "offline"})))
+    assert "origin" in cli(root, *cmd, ok=False)
+    manifest.write_text(json.dumps(document))
+    prices = root / "prices.csv"
+    valid = prices.read_text()
+    prices.write_text(valid.replace(STOCK + ",10.0,", STOCK + ",30.0,", 1))
+    notice = cli(root, *cmd, ok=False)
+    assert STOCK in notice and "price" in notice
+    for field, value, reason in (
+        ("high", "25.01", "outside limits"), ("low", "0.49", "outside limits"),
+        ("high", "9.99", "inconsistent"), ("low", "", "missing"), ("high_limit", "0.1", "invalid price limits"),
+        ("high", "25", None), ("low", "0.5", None),
+    ):
+        rows = list(csv.DictReader(valid.splitlines()))
+        changed = next(row for row in rows if row["security"] == STOCK)
+        changed[field] = value
+        with prices.open("w", newline="") as file:
+            writer = csv.DictWriter(file, fieldnames=MARKET_DATA_FIELDS)
+            writer.writeheader()
+            writer.writerows(rows)
+        if reason:
+            message = cli(root, *cmd, ok=False)
+            assert all(part in message for part in (STOCK, changed["date"], reason))
+        else:
+            assert cli(root, *cmd[:5], root / field, *cmd[6:])["snapshot"]
+    prices.write_text(valid)
+    source.write_text(original.replace("issuer", "joinquant.finance.FUND_DIVIDEND"))
+    assert "source" in cli(root, *cmd, ok=False)
+    source.write_text(original)
+    imported = cli(root, *cmd)
+    assert imported["securities"] == sorted([STOCK, N, G])
+    assert "allocation" in run("04", (G, N, STOCK), matrix_pool="H", ok=False,
+                            universe=[dict(security=k, asset_group="etf") for k in (G, N, STOCK)])
+
+
+@pytest.mark.parametrize("allocation", ["deferred"], indirect=True)
+def test_stock_deferred(allocation):
+    _, run = allocation
+    path = run("04", (G, N, STOCK), matrix_pool="H", execution={"additional_delay_days": 1})
+    b = pd.read_parquet(path / "data/balances.parquet")
+    trades = pd.read_parquet(path / "data/orders.parquet")
+    first = trades[trades.security == STOCK].iloc[0]
+    assert first.time[:10] == b.time.iloc[1][:10]
+    assert b.cash.iloc[3] - b.aval_cash.iloc[3] == pytest.approx(first.filled * .833)
+    assert b.aval_cash.iloc[3] == b.aval_cash.iloc[2]
+    assert b.aval_cash.iloc[8] == pytest.approx(b.cash.iloc[8])
+    assert b.aval_cash.iloc[8] - b.aval_cash.iloc[7] == pytest.approx(first.filled * .833)
+
+
+MATRIX = {
+    "B": (G, N, R), "F": (G, N, R, L), "G": (G, N, R, L, D),
+    "H": (G, N, STOCK), "I": (G, N, R, STOCK), "J": (G, N, STOCK, L),
+    "K": (G, N, R, STOCK, L), "L": (G, N, STOCK, L, D),
+    "M": (G, N, R, STOCK, L, D), "N": (G, N, R, L, D),
+}
+
+
+@pytest.mark.parametrize("allocation", ["stock"], indirect=True)
+def test_six_assets(allocation):
+    root, run = allocation
+    path = run("01", MATRIX["M"], matrix_pool="M")
+    assert cli(root, LOCAL, "verify", "--source", path)["status"] == "complete"
+    assert len(pd.read_parquet(path / "data/balances.parquet")) == 723
+    assert [v["weight"] for v in events(path)[:6]] == pytest.approx([1 / 6] * 6)
+    orders = pd.read_parquet(path / "data/orders.parquet")
+    assert set(orders.security) == set(MATRIX["M"])
+    assert (orders.filled % 100 == 0).all()
+    b = pd.read_parquet(path / "data/balances.parquet").set_index("time")
+    positions = pd.read_parquet(path / "data/positions.parquet").pivot(
+        index="time", columns="security", values="amount"
+    )
+    for year in ("2025", "2026"):
+        day = next(v for v in b.index if v.startswith(year))
+        i = b.index.get_loc(day)
+        trades = orders[orders.time.str.startswith(day[:10])]
+        net = trades.filled.where(trades.action == "open", -trades.filled)
+        change = net.groupby(trades.security).sum().reindex(positions.columns, fill_value=0)
+        assert (positions.iloc[i] == positions.iloc[i - 1] + change).all()
+        assert b.cash.iloc[i] == pytest.approx(
+            b.cash.iloc[i - 1] - (net * trades.price + trades.commission).sum()
+        )
+    assert "allocation" in run("05", MATRIX["M"], matrix_pool="M", ok=False)
+
+
+@pytest.mark.parametrize("allocation", ["matrix"], indirect=True)
+@pytest.mark.parametrize("group", ["01", "02", "03", "04"])
+def test_cash_control(allocation, group):
+    _, run = allocation
+    reference = run(group, MATRIX["G"], matrix_pool="G")
+    cash = run(group, MATRIX["N"], matrix_pool="N")
+    for table in ("orders", "positions"):
+        actual = pd.read_parquet(cash / f"data/{table}.parquet")
+        assert set(actual.security) == set(MATRIX["F"])
+    detail = pd.read_parquet(cash / "extensions/allocation/data.parquet")
+    meal = detail.security.eq(D).tolist()
+    signals = events(cash)
+    assert signals[0]["weight"] == 0
+    assert signals[0]["cash_target"] > 0
+    for pos, (g, n) in enumerate(zip(events(reference), signals, strict=True)):
+        if meal[pos]:
+            assert n["security_daily_pnl"] == 0
+        assert n.get("asof") == g.get("asof")
+        if g.get("asof"):
+            assert n["scale"] == g["scale"]
+            if meal[pos]:
+                assert n["meal_target"] == g["weight"]
+            assert n["weight"] == (0 if meal[pos] else g["weight"])
+            assert n["cash_target"] == pytest.approx(1 - g["scale"] + n["meal_target"])
+    if group == "01":
+        assert signals[0]["cash_target"] == pytest.approx(.2)
+        assert "allocation" in run(group, MATRIX["F"], matrix_pool="N", ok=False)
+
+
+@pytest.mark.parametrize("allocation", ["matrix"], indirect=True)
+def test_matrix_plan(allocation, repo_root):
+    from tests.quant_analysis.test_unified_analysis import _standard_plan_document
+
+    root, run = allocation
+    run("01", MATRIX["B"], matrix_pool="B")
+    scene = json.loads((root / "case.json").read_text())
+    plan = _standard_plan_document()
+    plan.update(strategy_id="strategy-002", baseline_config="baseline.json")
+    plan["scenarios"] = json.loads(
+        (repo_root / SCRIPTS / "../references/gold-plan.json").read_text()
+    )["scenarios"][:4]
+    plan["analyses"]["fixed_periods"] = [
+        dict(id="total", start="2024-01-02", end="2026-12-25")
+    ]
+    (root / "plan.json").write_text(json.dumps(plan))
+    command = (ANALYZE, "expand", "--repository", root, "--analysis-plan", "plan.json")
+    plan["analyses"]["position_shocks"][0]["asset_group_shocks"]["stock"] = -.10
+    (root / "plan.json").write_text(json.dumps(plan))
+    ids = set()
+    for pool, symbols in MATRIX.items():
+        scene.update(matrix_pool=pool, universe=[
+            dict(security=k, asset_group="stock" if k == STOCK else "etf") for k in symbols
+        ])
+        for group in ("01", "02", "03", "04"):
+            scene["allocation_group"] = group
+            (root / "baseline.json").write_text(json.dumps(scene))
+            expanded = cli(root, *command)["scenarios"]
+            assert len(expanded) == 4
+            assert {row["scenario_id"]: (
+                row["params"]["commission"], row["params"]["minimum_fee"],
+                row["params"]["one_way_slippage"], row["params"]["execution"]["additional_delay_days"]
+            ) for row in expanded} == {
+                "baseline": (.0001, 5, .0005, 0), "commission": (.0002, 10, .0005, 0),
+                "slippage": (.0001, 5, .001, 0), "delay": (.0001, 5, .0005, 1),
+            }
+            for row in expanded:
+                params = row["params"]
+                ids.add((params["matrix_pool"], params["allocation_group"], params["scenario_id"]))
+    assert len(ids) == 160
+    scene["calendar"].pop(-2)
+    (root / "baseline.json").write_text(json.dumps(scene))
+    assert "invalid allocation" in cli(root, *command, ok=False)
+
+
+@pytest.mark.parametrize("allocation", ["missing_meal"], indirect=True)
+def test_cash_missing_day(allocation):
+    _, run = allocation
+    assert "calendar" in run("04", MATRIX["N"], matrix_pool="N", ok=False)
+
+
+@pytest.mark.parametrize("allocation", ["curve"], indirect=True)
+def test_matrix_compare(allocation, monkeypatch, capsys):
+    root, run = allocation
+    g = run("01", MATRIX["G"], matrix_pool="G")
+    n = run("01", MATRIX["N"], matrix_pool="N")
+    result = compare_pools(root, n, g)
+    assert result["pools"] == "NG"
+    assert result["rolling"]["756"]["status"] == "evidence_insufficient"
+    assert result["active"]["pnl"][D] == 0
+    balance = pd.read_parquet(g / "data/balances.parquet")
+    equity = balance.total_value
+    daily = equity / equity.shift(fill_value=1_000_000) - 1
+    dates = pd.to_datetime(balance.time)
+    active = pd.read_parquet(n / "data/balances.parquet").total_value
+    ratios = {"active": active / active.shift(fill_value=1_000_000), "reference": 1 + daily}
+    for freq in ("Y", "Q", "M"):
+        periods = dates.dt.to_period(freq)
+        complete = (1 + daily).groupby(periods).prod().iloc[:-1]
+        best = complete.idxmax()
+        removed = result["synchronized"][freq]
+        assert removed["removed"] == str(best)
+        for side, ratio in ratios.items():
+            own_best = ratio.groupby(periods).prod().iloc[:-1].idxmax()
+            if side == "active":
+                assert own_best != best
+            own = result[side]["exclusions"][freq]
+            assert own["removed"] == str(own_best)
+            assert own["active"]["cumulative_return"] == pytest.approx(ratio[periods != own_best].prod() - 1)
+            assert removed[side]["cumulative_return"] == pytest.approx(ratio[periods != best].prod() - 1)
+    monthly = (1 + daily).groupby(dates.dt.to_period("M")).prod()
+    assert result["down"]["count"] == int((monthly < 1).sum())
+    assert (monthly < 1).any()
+    for side, ratio in ratios.items():
+        falling = dates.dt.to_period("M").isin(monthly.index[monthly < 1])
+        assert result["down"][side] == pytest.approx(ratio[falling].prod() - 1)
+    for package, side in [(n, "active"), (g, "reference")]:
+        values = pd.read_parquet(package / "data/balances.parquet").total_value
+        first = result["segments"]["through_2025"][side]
+        last = result["segments"]["from_2026"][side]
+        assert first["metrics"]["observations"] == 485
+        assert last["metrics"]["observations"] == 238
+        assert last["opening_value"] == pytest.approx(values.iloc[-239])
+        assert sum(last["pnl"].values()) == pytest.approx(values.iloc[-1] - values.iloc[-239])
+        assert last["metrics"]["cumulative_return"] == pytest.approx(values.iloc[-1] / values.iloc[-239] - 1)
+    off = run("03", MATRIX["N"], matrix_pool="N")
+    assert compare_pools(root, off, n)["groups"] == ["03", "01"]
+    assert "matrix" in compare_pools(root, off, g, ok=False)
+    from analyze_quant_robustness import main, unified_analysis
+
+    read_events = unified_analysis._package_attribution_events
+
+    def changed_history(package):
+        rows = read_events(package)
+        if package.root == n.resolve():
+            index = rows.index[rows.date == "2026-12-25"][0]
+            detail = json.loads(rows.at[index, "details_json"])
+            detail["history"][D] = "0" * 64
+            rows.at[index, "details_json"] = json.dumps(detail)
+        return rows
+
+    with monkeypatch.context() as patch:
+        patch.setattr(unified_analysis, "_package_attribution_events", changed_history)
+        assert main(["compare", "--package", str(n), "--other", str(g),
+                     "--table", "allocation"]) != 0
+    assert "history mismatch" in capsys.readouterr().out
+    file = root / "joinquant/strategies/strategy-002/research/allocation.py"
+    file.write_bytes(file.read_bytes() + b"\n# unknown version\n")
+    unknown = [run("04", MATRIX[k], matrix_pool=k) for k in ("N", "G")]
+    assert "matrix version" in compare_pools(root, *unknown, ok=False)
+    assert compare_pools(root, n, g)["pools"] == "NG"
+
+
+@pytest.mark.parametrize("allocation", ["curve_stock"], indirect=True)
+def test_matrix_report(allocation, repo_root):
+    check_report(allocation, repo_root, MATRIX["M"], "01", "experiment", "M")
+
+
+@pytest.mark.parametrize("allocation", ["stock"], indirect=True)
+@pytest.mark.parametrize("pairs", [
+    "HB IB IH FB", "JF JH KF KJ KI", "GF LG LJ MG", "ML MK NG NF",
+])
+def test_matrix_pool_pairs(allocation, pairs):
+    root, run = allocation
+    accounts = {key: run("04", MATRIX[key], matrix_pool=key)
+                for key in sorted(set(pairs.replace(" ", "")))}
+    for pair in pairs.split():
+        result = compare_pools(root, accounts[pair[0]], accounts[pair[1]])
+        assert result["pools"] == pair
+        assert result["groups"] == ["04", "04"]
+
+
+@pytest.mark.parametrize("allocation", ["matrix"], indirect=True)
+def test_matrix_mechanism_pairs(allocation):
+    root, run = allocation
+    paths = {key: run(key, MATRIX["B"], matrix_pool="B") for key in ("01", "02", "03", "04")}
+    for group, ref in (("03", "01"), ("04", "02"), ("02", "01"), ("04", "03")):
+        assert compare_pools(root, paths[group], paths[ref])["groups"] == [group, ref]
+    assert "mechanism" in compare_pools(root, paths["04"], paths["01"], ok=False)
+    wrong = run("01", MATRIX["B"], matrix_pool="B", one_way_slippage=.001)
+    assert "mismatch" in compare_pools(root, paths["03"], wrong, ok=False)

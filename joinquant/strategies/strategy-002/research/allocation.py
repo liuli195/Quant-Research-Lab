@@ -9,7 +9,8 @@ import pandas as pd
 import pyarrow as pa
 from numba import njit
 
-from scripts.research.market_data.allocation_window import check_window
+from scripts.research.market_data.contracts import ALLOCATION_STOCK
+from scripts.research.market_data.allocation_window import MEAL, check_window
 from scripts.research.local_quant_research.contracts import (
     FundLedgerInput,
     OrderBuffer,
@@ -119,8 +120,23 @@ def schedule(days, start, prices, paused, group, symbols):
 
 
 @njit
-def cost(qty, price, rate, minimum):
-    return qty * price + max(minimum, qty * price * rate) if qty else 0.0
+def stock_levies(value, sell):
+    # Shanghai A shares, 2024-01-02 through 2026-12-25, outside commission.
+    return value * 0.00001, value * 0.0005 if sell else 0.0
+
+
+@njit
+def charges(value, rate, minimum, stock, sell):
+    commission = max(minimum, value * rate)
+    if not stock:
+        return commission
+    transfer, stamp = stock_levies(value, sell)
+    return commission + transfer + stamp
+
+
+@njit
+def cost(qty, price, rate, minimum, stock):
+    return qty * price + charges(qty * price, rate, minimum, stock, False) if qty else 0.0
 
 
 @njit
@@ -134,7 +150,7 @@ def check_fill(event, inputs, params, state, trace, orders):
 @njit
 def trade(view, inputs, params, state, trace, orders):
     bars, units, targets, claims = inputs
-    rate, minimum, slip, delayed = params
+    rate, minimum, slip, stock_col, delayed = params
     i = view.row
     n = targets.shape[1]
     pending = settle(view, claims, state[0], n, orders)
@@ -174,9 +190,9 @@ def trade(view, inputs, params, state, trace, orders):
         size[j] = abs(change)
         priority[j] = 1 if buy else 0
         if buy:
-            needed += cost(change, px, rate, minimum)
+            needed += cost(change, px, rate, minimum, j == stock_col)
         else:
-            cash += -change * px - max(minimum, -change * px * rate)
+            cash += -change * px - charges(-change * px, rate, minimum, j == stock_col, True)
     # Leave one cent for zero-net corporate action postings in the engine.
     cash = max(0.0, cash - 0.01)
     scale = min(1.0, cash / needed) if needed > 0 else 1.0
@@ -187,9 +203,9 @@ def trade(view, inputs, params, state, trace, orders):
         if side[j] == 1:
             px = price[j] / units[i, j]
             qty = np.floor(requested[j] * scale / 100) * 100
-            while qty and cost(qty, px, rate, minimum) > cash:
+            while qty and cost(qty, px, rate, minimum, j == stock_col) > cash:
                 qty -= 100
-            cash -= cost(qty, px, rate, minimum)
+            cash -= cost(qty, px, rate, minimum, j == stock_col)
             size[j] = qty
     for j in range(n):
         if side[j] == 0:
@@ -197,14 +213,14 @@ def trade(view, inputs, params, state, trace, orders):
         px = price[j] / units[i, j]
         qty = size[j]
         if side[j] == 1:
-            extra = cost(qty + 100, px, rate, minimum) - cost(qty, px, rate, minimum)
+            extra = cost(qty + 100, px, rate, minimum, j == stock_col) - cost(qty, px, rate, minimum, j == stock_col)
             if qty < requested[j] and extra <= cash:
                 qty += 100
                 cash -= extra
         trace[0][i, j] = 4 if qty == requested[j] else 5
         enabled[j] = qty > 0
         size[j] = qty / units[i, j]
-        fees[j] = max(minimum, qty * px * rate)
+        fees[j] = charges(qty * px, rate, minimum, j == stock_col, side[j] == -1)
         lot[j] = 100 / units[i, j]
 
 
@@ -216,12 +232,13 @@ def settings(config):
     group = config["allocation_group"]
     days = config["calendar"]
     symbols = tuple(sorted(v["security"] for v in config["universe"]))
+    matrix = "matrix_pool" in config
     fees = (config["commission"], config["minimum_fee"], config["one_way_slippage"])
     delay = config["execution"]["additional_delay_days"]
     if (
         group not in ("01", "02", "03", "04", "05", "06")
-        or (group not in ("03", "04") and symbols != ORIGINAL)
-        or not 3 <= len(set(symbols)) == len(symbols) <= 5
+        or (not matrix and group not in ("03", "04") and symbols != ORIGINAL)
+        or not 3 <= len(set(symbols)) == len(symbols) <= (6 if matrix else 5)
         or config["frequency"] != "day"
         or config["initial_cash"] != 1000000
         or type(delay) is not int
@@ -272,6 +289,13 @@ class Allocation:
         start = days.index(config["start_date"])
         bars, prices, units, claims = fund_prices(snapshot, symbols, days, start)
         targets, context = schedule(days, start, prices, bars[:, :, 2], group, symbols)
+        if config.get("matrix_pool") == "N":
+            meal = symbols.index(MEAL)
+            for row, signal in enumerate(context):
+                if signal:
+                    signal["meal_target"] = float(targets[row, meal])
+                    targets[row, meal] = 0.0
+                    signal["cash_target"] = float(1 - targets[row].sum())
         history = {days[-1]: history_through(snapshot, symbols, days[-1])}
         if config["phase"] == "carry":
             # Reproduce the previous terminal evidence at the original boundary.
@@ -282,6 +306,9 @@ class Allocation:
         close = np.column_stack(
             (bars[:, :, 1] * units, np.ones((len(bars), len(claims))))
         )
+        for col, claim in enumerate(claims, len(symbols)):
+            if claim[2] == claim[3]:
+                close[:, col] = 0.0
         ledger = FundLedgerInput(
             pd.to_datetime(days[start:]).to_numpy(),
             columns,
@@ -304,7 +331,7 @@ class Allocation:
             check_fill,
             lock_rights,
             (bars, units, targets, claims),
-            (*fees, False),
+            (*fees, symbols.index(ALLOCATION_STOCK) if ALLOCATION_STOCK in symbols else -1, False),
             (np.zeros(len(claims)),),
             {
                 "decision": np.zeros_like(targets, dtype=int),
@@ -325,7 +352,7 @@ class Allocation:
         return replace(
             program,
             inputs=(bars, units, frozen, claims),
-            params=(*program.params[:3], True),
+            params=(*program.params[:-1], True),
             state=(np.zeros(len(claims)),),
             trace={key: np.zeros_like(value) for key, value in program.trace.items()},
         )
@@ -346,6 +373,14 @@ class Allocation:
         registered = {
             (x["time"][:10], x["security"]): x["amount"] for x in ledger.assets
         }
+        stock_costs = {}
+        for order in ledger.orders:
+            if order["security"] == ALLOCATION_STOCK:
+                value = order["filled"] * order["price"]
+                transfer, stamp = stock_levies(value, order["action"] == "close")
+                stock_costs[order["time"][:10]] = dict(
+                    commission=order["commission"] - transfer - stamp, transfer=transfer, stamp=stamp
+                )
         rights = {}
         for claim in claims:
             j, rec, ex, pay = map(int, claim[:4])
@@ -391,6 +426,8 @@ class Allocation:
                     share_units=units[i, j],
                     weight=targets[source, j] if signal else None,
                 )
+                if symbol == ALLOCATION_STOCK and str(day)[:10] in stock_costs:
+                    details["stock_costs"] = stock_costs[str(day)[:10]]
                 if j == 0 and str(day)[:10] in history:
                     details["history"] = history[str(day)[:10]]
                 rows.append(

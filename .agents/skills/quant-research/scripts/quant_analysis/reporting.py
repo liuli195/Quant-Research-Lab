@@ -113,16 +113,23 @@ def _round_details(item):
 
 
 def _allocation_lines(period):
-    mode = "跨年延续" if "full_period" in period else "独立起步"
-    lines = [f"## 002号{mode}验证", "",
-             f"{period['start']} 至 {period['end']}，共238个交易日。"
-             "年化数值为折算，滚动一年和三年证据不足。", ""]
-    for key in ("accounts", "full_period"):
+    if "pool" in period:
+        lines = [f"## 002号十池四组 · {period['pool']}池 {period['group']}组", "",
+                 "股票分红按税前计。2026年已观察，延续原账户。全期723日不足756日，"
+                 "滚动三年证据不足。2026年段238日不足252日，按累计收益评价。", ""]
+        headings = {"accounts": "完整区间", "through_2025": "截至2025年底", "from_2026": "2026年延续"}
+    else:
+        mode = "跨年延续" if "full_period" in period else "独立起步"
+        lines = [f"## 002号{mode}验证", "",
+                 f"{period['start']} 至 {period['end']}，共238个交易日。"
+                 "年化数值为折算，滚动一年和三年证据不足。", ""]
+        headings = {"accounts": "", "full_period": "完整区间"}
+    for key, heading in headings.items():
         if key not in period:
             continue
-        if key == "full_period":
+        if heading:
             first = next(iter(period[key].values()))
-            lines.extend([f"### 完整区间 {first['start']} 至 {first['end']}", ""])
+            lines.extend([f"### {heading} {first['start']} 至 {first['end']}", ""])
         for name, account in period[key].items():
             metrics = account["metrics"]
             lines.append(
@@ -130,8 +137,11 @@ def _allocation_lines(period):
                 f"最大回撤 {metrics['max_drawdown']:.2%}，"
                 f"年化波动 {metrics['annualized_volatility']:.2%}，"
                 f"平均现金 {account['cash_ratio']:.2%}，"
-                f"佣金及成交偏差 {account['fees'] + account['slippage']:.2f} 元。"
+                f"费用及成交偏差 {account['fees'] + account['slippage']:.2f} 元。"
             )
+            if "stamp" in account:
+                lines.append(f"  - 上述费用含股票过户费 {account['transfer']:.2f} 元、"
+                             f"卖出印花税 {account['stamp']:.2f} 元。")
             recovery = account["recovery"]
             days = recovery.get("days_from_bottom")
             description = f"谷底后 {days} 个交易日" if days is not None else (
@@ -376,6 +386,8 @@ def render_standard_analysis_report(
             "",
         ]
     )
+    if "matrix" in analysis:
+        lines.extend(_allocation_lines(analysis["matrix"]))
     if "accounts" in analysis.get("validation", {}):
         lines.extend(_allocation_lines(analysis["validation"]))
     if "single_asset" in analysis:

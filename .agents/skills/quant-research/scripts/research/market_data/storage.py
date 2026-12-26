@@ -17,6 +17,7 @@ from typing import Any, Iterable, Mapping, Sequence
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from .contracts import ALLOCATION_STOCK
 from .contracts import (
     CORPORATE_ACTION_FIELDS,
     MARKET_DATA_FIELDS,
@@ -209,9 +210,15 @@ def _validate_manifest_input(
         raise MarketDataIntegrityError("manifest schema_version must be 1, 2 or 3")
 
     source = _require_mapping(manifest["source"], "source")
-    if source.get("name") != "joinquant":
+    if manifest["asset_type"] == "mixed":
+        for key in ("stock_origin", "fund_origin"):
+            if not isinstance(source.get(key), str) or not source[key].strip():
+                raise MarketDataIntegrityError(f"missing mixed {key}")
+        if source.get("name") != "offline" or manifest["price_semantics"] != {"fq": None, "skip_paused": False}:
+            raise UnsupportedMarketData("mixed requires offline raw unfiltered prices")
+    elif source.get("name") != "joinquant":
         raise UnsupportedMarketData("only source=joinquant is supported")
-    if manifest["asset_type"] != "etf":
+    elif manifest["asset_type"] != "etf":
         raise UnsupportedMarketData("only asset_type=etf is supported")
     if manifest["frequency"] != "1d":
         raise UnsupportedMarketData("only frequency=1d is supported")
@@ -278,7 +285,7 @@ def _validate_manifest_input(
     declared = {
         "schema_version": 3 if require_corporate_actions else int(manifest["schema_version"]),
         "source": source,
-        "asset_type": "etf",
+        "asset_type": manifest["asset_type"],
         "frequency": "1d",
         "fields": field_list,
         "price_semantics": price_semantics,
@@ -407,7 +414,10 @@ def _normalize_corporate_action_rows(
             raise MarketDataIntegrityError(
                 "corporate-action status must be active or cancelled"
             )
-        if source != source_name:
+        expected_source = source_name
+        if declared["asset_type"] == "mixed":
+            expected_source = "issuer" if security == ALLOCATION_STOCK else "joinquant.finance.FUND_DIVIDEND"
+        if source != expected_source:
             raise MarketDataIntegrityError(
                 "corporate-action source does not match the manifest"
             )
@@ -974,6 +984,20 @@ def _atomic_file_write(target: Path, content: bytes) -> None:
         temporary.unlink(missing_ok=True)
 
 
+def _check_stock_prices(row):
+    label = f"{row['security']} {row['date']}"
+    low_limit, high_limit = row["low_limit"], row["high_limit"]
+    prices = [row[k] for k in ("open", "close", "low", "high")]
+    if any(v is None for v in (low_limit, high_limit, *prices)):
+        raise MarketDataIntegrityError(f"{label} missing price or limit")
+    if not 0 < low_limit < high_limit:
+        raise MarketDataIntegrityError(f"{label} invalid price limits")
+    if not all(low_limit <= p <= high_limit for p in prices):
+        raise MarketDataIntegrityError(f"{label} price outside limits")
+    if row["low"] != min(prices) or row["high"] != max(prices):
+        raise MarketDataIntegrityError(f"{label} inconsistent intraday price range")
+
+
 def _import_batch_locked(
     *,
     csv_path: Path,
@@ -989,6 +1013,18 @@ def _import_batch_locked(
     raw_rows, _ = _read_csv(csv_path, declared["fields"])
     rows = _normalize_rows(raw_rows)
     securities = _security_coverage(rows)
+    mixed = declared["asset_type"] == "mixed"
+    if mixed:
+        for row in rows:
+            if row["security"] == ALLOCATION_STOCK:
+                _check_stock_prices(row)
+        contract = declared["corporate_actions"]
+        if contract["source"] != {"name": "offline", "dataset": "mixed"}:
+            raise MarketDataIntegrityError("expected offline mixed action source")
+        if contract["knowledge_cutoff_date"] < max(str(row["date"]) for row in rows):
+            raise MarketDataIntegrityError("mixed action coverage ends before prices")
+    if mixed != any(row["security"] == ALLOCATION_STOCK for row in rows):
+        raise MarketDataIntegrityError("600900.XSHG requires mixed stock data")
     content_sha256 = normalized_digest(rows)
     parquet_bytes = _parquet_bytes(rows)
     roundtrip_rows = _duckdb_roundtrip(parquet_bytes, root=Path(root))
