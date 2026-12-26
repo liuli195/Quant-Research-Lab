@@ -1355,6 +1355,7 @@ def test_window_empty(gold):
     result = rounds(root, managed, "--turtle-reference", run("G04"))["turtle_reference"]
     assert result["status"] == "evidence_insufficient" and not result["windows"]
     assert result["profit_retention"] is result["loss_reduction"] is None
+    assert result["proportional"] is None
 
 
 def test_window_mismatch(gold):
@@ -1414,3 +1415,19 @@ def test_open_limited_add(gold):
     assert result["unclosed"] and not result["windows"]
     assert result["interventions"]["restricted_adds"] == 1
     assert result["interventions"]["events"][0]["reason"] == "open_cap"
+
+
+# Round one earns 0.6671114% on 500 lots. Round two trades 503 vs 301 lots,
+# so the ratios are identical only if each account uses its own starting value.
+EXACT = two_windows()
+EXACT[111].update(open=10.145509579993531, high=10.16)
+
+
+@pytest.mark.parametrize("gold", [EXACT], indirect=True)
+def test_window_proportional(gold):
+    root, run = gold
+    original, managed = [run(group, next_session="2019-02-01") for group in ("G04", "G07")]
+    result = rounds(root, managed, "--turtle-reference", original)["turtle_reference"]
+    assert result["profit_retention"] == pytest.approx(.6)
+    assert result["loss_reduction"] == pytest.approx(.4)
+    assert result["proportional"] is True
