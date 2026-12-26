@@ -1572,3 +1572,31 @@ def test_edge_uncapped_turtle(gold):
     assert events(managed)[0]["cap"] == 1
     pd.testing.assert_frame_equal(pd.read_parquet(original / "data/orders.parquet"),
                                   pd.read_parquet(managed / "data/orders.parquet"))
+
+
+@pytest.mark.parametrize("gold", [{**TWENTY, 110: dict(high_limit=10, high=10, low=9, close=9),
+                                   111: dict(open=9, low=9, close=9, high=9.01)}], indirect=True)
+def test_edge_cancel(gold):
+    rows = events(gold[1]("G11"))
+    assert rows[0]["decision"] == 3 and rows[0]["signal"] == 0
+    assert rows[1]["actual_fill"] == 0
+
+
+@pytest.mark.parametrize("gold", [{**TWENTY, 113: dict(close=9, low=9),
+                                   115: dict(low_limit=11.1, low=11.1, close=11.1)}], indirect=True)
+def test_edge_blocked_exit(gold):
+    rows = events(gold[1]("G11", execution=dict(additional_delay_days=1)))
+    assert rows[5]["decision"] == 3
+    assert rows[6]["limit_reason"] == "stop" and rows[6]["actual_fill"] < 0
+
+
+@pytest.mark.parametrize("gold", [{**split_case(), **WIDE}], indirect=True)
+def test_edge_turtle_split(gold):
+    _, run = gold
+    package = run("G11", next_session="2022-01-24", execution=dict(additional_delay_days=1))
+    rows = events(package)
+    orders = pd.read_parquet(package / "data/orders.parquet")
+    assert rows[4]["split_ratio"] == 5 and rows[3]["actual_fill"] == 0
+    assert [abs(x["actual_fill"]) for x in rows if x["actual_fill"]] == orders.filled.tolist()
+    short = events(run("G11", cut="2022-01-17", execution=dict(additional_delay_days=1)))
+    assert rows[:len(short)] == short

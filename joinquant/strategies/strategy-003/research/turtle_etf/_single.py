@@ -7,6 +7,7 @@ from scripts.research.local_quant_research import single_asset
 from scripts.research.local_quant_research.single_asset import submit, capped_delta, scale
 from ._kernel import breakout_levels, turtle_n
 
+OPENING_TARGET = 30
 MANAGED = ("G07", "G08", "G09")
 GUARD_FIELDS = ("guarded", "triggered", "released", "risk_checked", "projected_risk",
                 "actual_risk", "order_guarded", "order_triggered", "order_projected")
@@ -124,13 +125,13 @@ def send(view, inputs, params, state, trace, orders):
             trace[1][i], trace[2][i], trace[3][i] = pending[:3]
             pending[:] = 0.
     action, quantity, n = pending[:3]
-    if len(trace) > 30:
+    if len(trace) > OPENING_TARGET:
         # The original program alone advances units and protection. Size the
         # already frozen instruction at the open, before fills or close data.
         price = bars[i, 0]
         held = view.positions[0]
         equity = view.cash + held * price
-        trace[30][i] = 0. if action < 0 else min(1., (held + quantity) * price / equity)
+        trace[OPENING_TARGET][i] = 0. if action < 0 else min(1., (held + quantity) * price / equity)
     if not action:
         return
     if fixed and action == ENTER:
@@ -309,7 +310,9 @@ def controlled(prepared, primary):
     for i, row in enumerate(context):
         action = trace["action"][i]
         row.update({key: float(trace[key][i]) for key in FIELDS[1:]})
-        if action or (i and context[i-1]["review"]):
+        if i and not action and trace["action"][i-1] > 0:
+            row["cancel_buy"] = True
+        if action or (i and context[i-1]["review"] and trace["opening_target"][i] > 0):
             targets[i] = trace["opening_target"][i]
             row["plan_reason"] = {ENTER: "entry", ADD: "add", EXIT: "exit",
                                   STOP: "stop", 0: "review"}[action]

@@ -278,7 +278,10 @@ def limit_order(view, inputs, params, state, trace, orders):
     i = view.row
     if i:
         raw[i], ceiling[i], requested[i], source[i] = raw[i-1], ceiling[i-1], requested[i-1], source[i-1]
-    if plans[i, 0] >= 0:
+    if plans[i, 0] == -2 and pending[0] > 0 and pending[4] > 0:
+        pending[0] = -1.
+    # A full exit blocked at the open remains first in line.
+    if plans[i, 0] >= 0 and pending[0] != 0:
         pending[:] = plans[i]
     if pending[0] < 0:
         return
@@ -337,6 +340,8 @@ def limited_program(prepared, targets, preserve_order=False):
     plans = np.full((len(frame), 5), -1.)
     for i, (target, info) in enumerate(zip(targets, context)):
         due = i + costs[3]
+        if info.get("cancel_buy") and due < len(frame):
+            plans[due, 0] = -2.
         if target >= 0 and due < len(frame):
             info.setdefault("plan_reason", "review" if i else "entry")
             freeze = info.get("threshold_hold", info.get("action") == 0)
