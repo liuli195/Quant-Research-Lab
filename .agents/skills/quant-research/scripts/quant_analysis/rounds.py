@@ -93,7 +93,7 @@ def _ledger(scenario):
     details = {row.date: json.loads(row.details_json or "{}") for row in events.itertuples()}
     group = scenario.params["gold_group"]
     fields = {"decision", "open_price"}
-    if group in ("G04", "G05", "G06"):
+    if group in ("G04", "G05", "G06", "G07"):
         fields.add("action")
     if any(not isinstance(info, dict) or any(info.get(k) is None for k in fields)
            for info in details.values()):
@@ -153,7 +153,7 @@ def _ledger(scenario):
             buy = order.action == "open"
             if buy and not shares:
                 active["entry_weight"] = float(order.price * order.filled / previous)
-            if buy and group in ("G04", "G05") and not active.get("carried"):
+            if buy and group in ("G04", "G05", "G07") and not active.get("carried"):
                 active.setdefault("lots", []).append(dict(
                     date=day.date().isoformat(), filled=int(order.filled), shares=int(order.filled),
                     cost=float(order.price * order.filled + order.commission)))

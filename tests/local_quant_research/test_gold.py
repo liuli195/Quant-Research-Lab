@@ -124,7 +124,7 @@ def gold(repo_root, isolated_research_repo, request):
             new = create_snapshot(batch_ids=(changed.batch_id,), root=market, selection=selection)
             project.update(snapshot_id=new.snapshot_id)
         case = dict(scenario, gold_group=group, **changes)
-        if group in ("G04", "G05", "G06"):
+        if group in ("G04", "G05", "G06", "G07"):
             project.update(project_id="strategy-003", strategy=dict(
                 root="joinquant/strategies/strategy-003/research",
                 module="turtle_etf.strategy", symbol="MODULE"))
@@ -812,7 +812,7 @@ def test_three_weekly(gold, trend):
 
 
 @pytest.mark.parametrize("gold", [{**split_case(), **WIDE}], indirect=True)
-@pytest.mark.parametrize("group,delay", [("G04", 0), ("G05", 1)])
+@pytest.mark.parametrize("group,delay", [("G04", 0), ("G05", 1), ("G07", 1)])
 def test_three_turtle(gold, group, delay):
     root, run = gold
     package = run(group, next_session="2022-01-24", execution=dict(additional_delay_days=delay))
@@ -1018,7 +1018,7 @@ def test_three_plan_counts(repo_root, isolated_research_repo, asset, start):
                     ignore=shutil.ignore_patterns("__pycache__"))
     template = repo_root / SCRIPTS / "../references/gold-plan.json"
     total = 0
-    for i, expected in enumerate((4, 4, 4, 4, 12, 10, 6)):
+    for i, expected in enumerate((4, 4, 4, 4, 12, 10, 6, 4)):
         plan = json.loads(template.read_text())
         project = "strategy-001" if i < 4 else "strategy-003"
         plan.update(strategy_id=project)
@@ -1035,6 +1035,8 @@ def test_three_plan_counts(repo_root, isolated_research_repo, asset, start):
                 plan["scenarios"] = [s for s in plan["scenarios"] if "entry-days" not in s["scenario_id"]]
         else:
             plan["scenarios"] = plan["scenarios"][:4]
+            if i >= 7:
+                base["turtle"] = dict(entry_days=55, exit_days=20, stop_n=2., add_n=.5)
             if i == 6:
                 base["stop_n"] = 2.
                 plan["scenarios"].extend(dict(scenario_id=key, dimension="parameter", overrides=dict(stop_n=value))
@@ -1044,7 +1046,7 @@ def test_three_plan_counts(repo_root, isolated_research_repo, asset, start):
         result = cli(root, ANALYZE, "expand", "--repository", root, "--analysis-plan", "plan.json")
         assert result["all_challenges"] and len(result["scenarios"]) == expected
         total += len(result["scenarios"])
-    assert total == 44
+    assert total == 44 + 4
 
 
 TREND_DAYS = pd.bdate_range("2013-07-01", "2021-03-05").strftime("%Y-%m-%d").tolist()
@@ -1092,3 +1094,30 @@ def test_three_reference_receipt(gold):
     content = (report / "standard-strategy-analysis-report.md").read_text(encoding="utf8")
     assert f"持有对照结果包内容摘要 `{signature(held)}`" in content
     assert "缺少同基金" not in content
+
+
+@pytest.mark.parametrize("gold", [WIDE, {**WIDE, "asset": AI}], indirect=True)
+def test_scaled_order(gold):
+    root, run = gold
+    package = run("G07")
+    first = events(package)[0]
+    cli(root, LOCAL, "verify", "--source", package)
+    cli(root, LOCAL, "read", "--source", package, "--table", "orders")
+    assert first["action"] == 1
+    assert first["raw_order"] > first["quantity"] > 0
+    assert first["quantity"] == int(first["raw_order"] * .08 / first["order_vol"] / 100) * 100
+    assert rounds(root, package)["rounds"][0]["lots"][0]["filled"] == first["quantity"]
+
+
+def test_scaled_reject_mixed(gold):
+    reason = gold[1]("G07", commission=.0002, minimum_fee=10,
+                     execution=dict(additional_delay_days=1), ok=False)
+    assert "invalid_managed_scenario" in reason
+
+
+@pytest.mark.parametrize("gold", [{"cycle": []}], indirect=True)
+def test_scaled_history(gold):
+    package = gold[1]("G07", start_date="2018-08-01")
+    rows = events(package)
+    assert rows[0]["volatility"] is None and rows[0]["actual_fill"] == 0
+    assert rows[-1]["volatility"] == 0 and rows[-1]["actual_fill"] == 0

@@ -6,6 +6,9 @@ from scripts.research.local_quant_research import single_asset
 from scripts.research.local_quant_research.single_asset import submit
 from ._kernel import breakout_levels, turtle_n
 
+MANAGED = ("G07",)
+RISK_FIELDS = ("raw_order", "order_vol", "order_cap", "raw_signal", "signal_vol", "signal_cap",
+               "actual_fill", "signal_limited", "order_limited")
 ENTER, ADD, STOP, EXIT = 1, 2, -1, -2
 FIELDS = ("decision", "action", "quantity", "frozen_n", "units", "stop",
           "signal", "planned", "signal_n", "first_fill", "first_n", "protecting")
@@ -32,18 +35,43 @@ def plan(bar, equity, units, first_fill, first_n, stop, step, fixed):
     return ADD if units else ENTER, int(equity * .01 / n / lot) * lot, n
 
 
+@njit
+def scale(vol):
+    return 1. if vol == 0 else min(1., .08 / vol)
+
+
+@njit
+def decide(bar, equity, position, params, pending, vol):
+    units, first, initial, stop = position
+    action, quantity, n = plan(bar, equity, units, first, initial, stop, params[2], params[3])
+    pending[0], pending[1], pending[2] = action, quantity, n
+    if not params[4]:
+        return
+    pending[3], pending[4], pending[5], pending[6] = quantity, vol, 1., 0.
+    if action > 0:
+        if vol < 0:
+            pending[0], pending[1], pending[6] = 0., 0., 2.
+            return
+        factor = scale(vol)
+        pending[1] = int(quantity * factor / bar[5]) * bar[5]
+        pending[6] = 1. if pending[1] < quantity else 0.
+
+
 def send(view, inputs, params, state, trace, orders):
-    bars, indicators, frozen = inputs
-    costs, multiple, step, fixed = params
+    bars, indicators, frozen, vols = inputs
+    costs, multiple, step, fixed, mode = params
     position, pending = state
     i = view.row
+    if mode:
+        trace[12][i], trace[13][i], trace[14][i] = pending[3], pending[4], pending[5]
+        trace[20][i] = pending[6]
     if frozen.size:
         if (pending[0] == ENTER and position[0]) or (pending[0] == ADD and
                 (not position[0] or position[0] >= 4)):
             trace[0][i] = 7
-            trace[1][i], trace[2][i], trace[3][i] = pending
+            trace[1][i], trace[2][i], trace[3][i] = pending[:3]
             pending[:] = 0.
-    action, quantity, n = pending
+    action, quantity, n = pending[:3]
     if not action:
         return
     if fixed and action == ENTER:
@@ -64,6 +92,8 @@ def filled(event, inputs, params, state, trace, orders):
     if event.status != 1:
         trace[0][event.row] = 5
         return
+    if params[4]:
+        trace[18][event.row] = event.size
     if event.side < 0:
         position[:] = 0.
     else:
@@ -76,7 +106,7 @@ def filled(event, inputs, params, state, trace, orders):
 
 
 def finish(view, inputs, params, state, trace, orders):
-    bars, indicators, frozen = inputs
+    bars, indicators, frozen, vols = inputs
     position, pending = state
     i = view.row
     units, first_fill, first_n, stop = position
@@ -85,13 +115,15 @@ def finish(view, inputs, params, state, trace, orders):
     if not frozen.size and pending[0] >= 0 and not bars[i, 1]:
         bar = indicators[i]
         equity = view.cash + view.positions[0] * bar[0]
-        action, quantity, n = plan(bar, equity, units, first_fill, first_n, stop, params[2], params[3])
-        pending[0], pending[1], pending[2] = action, quantity, n
+        decide(bar, equity, position, params, pending, vols[i])
     if frozen.size and pending[0] >= 0:
         # Record the very order the next open will consume, including paused buys.
         keep_paused_buy = bars[i, 1] and pending[0] > 0 and not frozen[i+1, 0]
         if not keep_paused_buy:
             pending[:] = frozen[i + 1]
+    if params[4]:
+        trace[15][i], trace[16][i], trace[17][i] = pending[3], pending[4], pending[5]
+        trace[19][i] = pending[6]
     trace[6][i], trace[7][i], trace[8][i] = pending[0], pending[1], pending[2]
 
 
@@ -109,7 +141,7 @@ def entry_and_risk(group, config, traded):
 
 def prepare(snapshot, config):
     group = config["gold_group"]
-    if group not in ("G04", "G05", "G06"):
+    if group not in ("G04", "G05", "G06", *MANAGED):
         raise ValueError("invalid turtle group")
     full, frame = single_asset.market(snapshot, config, *single_asset.instrument(config), "2025-12-31",
         ((.0001, 5, .0005), (.0002, 10, .0005), (.0001, 5, .001)))
@@ -117,17 +149,34 @@ def prepare(snapshot, config):
         raise single_asset.StrategyEvidenceError("conflicting_turtle_config", group)
     traded = full.loc[~full.paused.astype(bool)]
     entry, low, multiple, step = entry_and_risk(group, config, traded)
+    mode = int(group[-1]) if group in MANAGED else 0
+    if mode and (config["phase"] != "experiment" or config["initial_cash"] != 1000000
+                 or config["turtle"] != dict(entry_days=55, exit_days=20, stop_n=2., add_n=.5)
+                 or (config["execution"]["additional_delay_days"] and
+                     (config["commission"], config["one_way_slippage"]) != (.0001, .0005))):
+        raise single_asset.StrategyEvidenceError("invalid_managed_scenario", group)
     fixed = group == "G06"
     indicators = full.assign(n=turtle_n(traded), entry=entry, low_line=low,
                              lot=100. / full.share_units)
     values = indicators[["close", "n", "entry", "low_line", "paused", "lot"]].to_numpy(float)
     start = len(full) - len(frame)
-    pending = np.zeros(3)
+    vols = np.zeros(len(full))
+    context = [{} for _ in frame.index]
+    fields = FIELDS
+    if mode:
+        series = traded.close.pct_change().rolling(40).std() * np.sqrt(252.)
+        vols = series.reindex(full.index).fillna(-1.).to_numpy(float)
+        fields += RISK_FIELDS
+        context = [dict(volatility=None if v < 0 else v, paused=bool(p))
+                   for v, p in zip(vols[start:], frame.paused)]
+    pending = np.zeros(7)
+    position = np.zeros(4)
+    params = (multiple, step, fixed, mode)
     if start and config["phase"] != "independent":
-        pending[:] = plan(values[start-1], config["initial_cash"], 0., 0., 0., 0., step, fixed)
+        decide(values[start-1], config["initial_cash"], position, ((), *params), pending, vols[start-1])
     return single_asset.prepare(frame, config, send, filled, finish,
-                                (values[start:], np.empty((0, 3))), (multiple, step, fixed),
-                                (np.zeros(4), pending), FIELDS, [{} for _ in frame.index])
+                                (values[start:], np.empty((0, 7)), vols[start:]), params,
+                                (position, pending), fields, context)
 
 
 def turtle_levels(group, config, traded):
@@ -140,7 +189,7 @@ def turtle_levels(group, config, traded):
             or rules["entry_days"] not in ((55,) if group == "G05" else (50, 55, 60))):
         raise single_asset.StrategyEvidenceError("unsupported_turtle_rules", group)
     levels = breakout_levels(traded, rules["entry_days"], rules["exit_days"])
-    entry = levels.entry_high if group == "G04" else traded.close.rolling(100).mean()
+    entry = levels.entry_high if group != "G05" else traded.close.rolling(100).mean()
     return entry, levels.exit_low, multiple, step
 
 
@@ -148,10 +197,12 @@ def delayed(prepared, primary):
     program = prepared.primary_program
     if not program.params[0][3]:
         return None
-    bars, indicators, _ = program.inputs
+    bars, indicators, _, vols = program.inputs
     trace = primary.trace
     frozen = np.column_stack([trace[k] for k in ("action", "quantity", "frozen_n")])
+    extra = ("raw_order", "order_vol", "order_cap", "order_limited")
+    frozen = np.column_stack((frozen, *(trace.get(k, np.zeros(len(bars))) for k in extra)))
     frozen[trace["decision"] != 1] = 0
-    shifted = np.vstack((np.zeros((1, 3)), frozen))
-    return single_asset.replay(program, (bars, indicators, shifted),
-                               (np.zeros(4), np.zeros(3)))
+    shifted = np.vstack((np.zeros((1, 7)), frozen))
+    return single_asset.replay(program, (bars, indicators, shifted, vols),
+                               (np.zeros(4), np.zeros(7)))

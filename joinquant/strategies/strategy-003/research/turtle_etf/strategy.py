@@ -53,7 +53,7 @@ class TurtleStrategyModule:
             return single_asset.events(
                 prepared, execution, "turtle_etf",
                 prices=("first_fill", "first_n", "frozen_n", "stop", "signal_n", "protecting"),
-                quantities=("quantity", "planned"),
+                quantities=("quantity", "planned", "raw_order", "raw_signal", "actual_fill"),
             )
         return (build_turtle_attribution(prepared, execution),)
 
