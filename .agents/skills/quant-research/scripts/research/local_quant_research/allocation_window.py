@@ -40,7 +40,9 @@ def check_window(config):
         if end > "2025-12-31" or "prior_runs" in config:
             raise ValueError("invalid allocation experiment")
         return
-    if phase != "independent" or config["start_date"] != FIRST or end != LAST:
+    if phase not in ("independent", "carry") or end != LAST:
+        raise ValueError("invalid allocation validation window")
+    if phase == "independent" and config["start_date"] != FIRST:
         raise ValueError("invalid allocation validation window")
     cut = days.index(FIRST)
     if (cut < 100 or days[cut - 1] != "2025-12-31"
@@ -50,6 +52,10 @@ def check_window(config):
     if not isinstance(runs, dict) or config["scenario_id"] not in runs:
         raise ValueError("missing allocation prior runs")
     starts = original_starts(config)
+    if phase == "carry":
+        if config["start_date"] not in starts:
+            raise ValueError("invalid allocation carry start")
+        starts = {config["start_date"]}
     seen = set()
     for refs in runs.values():
         if not isinstance(refs, dict) or set(refs) != starts:

@@ -52,6 +52,7 @@ class ScenarioInput:
     events: pd.DataFrame
     params: Mapping[str, object]
     attribution_status: str = "available"
+    full_period: "ScenarioInput | None" = None
 
 
 def _atomic_json(path: Path, value: object) -> None:
@@ -1696,6 +1697,10 @@ def run_standard_analysis(
             prior_runs=baseline.params["prior_runs"],
             accounts={key: account(value) for key, value in scenarios.items()},
         )
+        if baseline.full_period is not None:
+            summary["validation"]["full_period"] = {
+                key: account(value.full_period) for key, value in scenarios.items()
+            }
     if "gold_group" in baseline.params:
         if baseline.params["phase"] in ("carry", "independent"):
             summary["pre_vibe_recommendation"]["decision"] = "validation_only"

@@ -43,6 +43,9 @@ def account(scenario):
         / (1 + trades.action.map({"open": slip, "close": -slip}))
     ).sum()
     return dict(
+        start=str(series.index[0].date()),
+        end=str(series.index[-1].date()),
+        opening_value=scenario.params["initial_cash"],
         metrics=calculate_return_metrics(series),
         average_weights=weights.mean().to_dict(),
         available_cash_ratio=float((balance.aval_cash / balance.total_value).mean()),
@@ -121,15 +124,18 @@ def compare_allocation(left, right, prior_path=None):
         or any(hx[k] != hy[k] for k in common)
     ):
         raise ValueError("allocation history mismatch")
+    result = _comparison(x, y)
+    if x.full_period is not None:
+        result["full_period"] = _comparison(x.full_period, y.full_period)
+    return dict(table="allocation", phase=a["phase"], pools=pair, groups=groups,
+                inputs=[left.content_sha256, right.content_sha256], **result)
+
+
+def _comparison(x, y):
     active, reference = map(account, (x, y))
     m, n = active["metrics"], reference["metrics"]
     return dict(
-        table="allocation",
-        phase=a["phase"],
         return_points=100 * (m["cumulative_return"] - n["cumulative_return"]),
-        pools=pair,
-        groups=groups,
-        inputs=[left.content_sha256, right.content_sha256],
         active=active,
         reference=reference,
         annual_points=100 * (m["cagr"] - n["cagr"]),
