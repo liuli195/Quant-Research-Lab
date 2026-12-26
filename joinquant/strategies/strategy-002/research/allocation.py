@@ -10,7 +10,7 @@ import pyarrow as pa
 from numba import njit
 
 from scripts.research.market_data.contracts import ALLOCATION_STOCK
-from scripts.research.market_data.allocation_window import check_window
+from scripts.research.market_data.allocation_window import MEAL, check_window
 from scripts.research.local_quant_research.contracts import (
     FundLedgerInput,
     OrderBuffer,
@@ -232,19 +232,13 @@ def settings(config):
     group = config["allocation_group"]
     days = config["calendar"]
     symbols = tuple(sorted(v["security"] for v in config["universe"]))
-    if ALLOCATION_STOCK in symbols:
-        if (config.get("matrix_pool") != "H" or group != "04"
-                or set(symbols) != {ALLOCATION_STOCK, "513100.XSHG", "518880.XSHG"}
-                or config["start_date"] < "2024-01-02" or days[-1] > "2026-12-25"
-                or any(v["asset_group"] != ("stock" if v["security"] == ALLOCATION_STOCK else "etf")
-                       for v in config["universe"])):
-            raise StrategyEvidenceError("invalid_stock_600900", "invalid 600900.XSHG pool or fees")
+    matrix = "matrix_pool" in config
     fees = (config["commission"], config["minimum_fee"], config["one_way_slippage"])
     delay = config["execution"]["additional_delay_days"]
     if (
         group not in ("01", "02", "03", "04", "05", "06")
-        or (group not in ("03", "04") and symbols != ORIGINAL)
-        or not 3 <= len(set(symbols)) == len(symbols) <= 5
+        or (not matrix and group not in ("03", "04") and symbols != ORIGINAL)
+        or not 3 <= len(set(symbols)) == len(symbols) <= (6 if matrix else 5)
         or config["frequency"] != "day"
         or config["initial_cash"] != 1000000
         or type(delay) is not int
@@ -295,6 +289,13 @@ class Allocation:
         start = days.index(config["start_date"])
         bars, prices, units, claims = fund_prices(snapshot, symbols, days, start)
         targets, context = schedule(days, start, prices, bars[:, :, 2], group, symbols)
+        if config.get("matrix_pool") == "N":
+            meal = symbols.index(MEAL)
+            for row, signal in enumerate(context):
+                if signal:
+                    signal["meal_target"] = float(targets[row, meal])
+                    targets[row, meal] = 0.0
+                    signal["cash_target"] = float(1 - targets[row].sum())
         history = {days[-1]: history_through(snapshot, symbols, days[-1])}
         if config["phase"] == "carry":
             # Reproduce the previous terminal evidence at the original boundary.

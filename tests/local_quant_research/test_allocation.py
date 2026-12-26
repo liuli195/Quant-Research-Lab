@@ -64,6 +64,18 @@ def allocation(repo_root, isolated_research_repo, request):
         ]
     pool = [G, N, A, R, B, L, D, S]
     mixed = style in ("stock", "deferred")
+    if mixed or style == "matrix":
+        holidays = set("""
+        240209 240212 240213 240214 240215 240216 240404 240405 240501 240502 240503
+        240610 240916 240917 241001 241002 241003 241004 241007 250101 250128 250129
+        250130 250131 250203 250204 250404 250501 250502 250505 250602 251001 251002
+        251003 251006 251007 251008 260101 260102 260216 260217 260218 260219 260220
+        260223 260406 260501 260504 260505 260619 260925 261001 261002 261005 261006
+        261007
+        """.split())
+        days = pd.bdate_range(end="2023-12-29", periods=100).strftime("%Y-%m-%d").tolist()
+        days.extend(day.strftime("%Y-%m-%d") for day in pd.bdate_range("2024-01-02", "2026-12-25")
+                    if day.strftime("%y%m%d") not in holidays)
     if mixed:
         pool.append(STOCK)
     prices = root / "prices.csv"
@@ -809,14 +821,14 @@ def test_mixed_recovery(allocation):
     prices.write_text(valid.replace(STOCK + ",10.0,", STOCK + ",30.0,", 1))
     notice = cli(root, *cmd, ok=False)
     assert STOCK in notice and "price" in notice
-    for field, bad, reason in (
+    for field, value, reason in (
         ("high", "25.01", "outside limits"), ("low", "0.49", "outside limits"),
-        ("high", "9.99", "inconsistent"), ("low", "", "missing"),
+        ("high", "9.99", "inconsistent"), ("low", "", "missing"), ("high_limit", "0.1", "invalid price limits"),
         ("high", "25", None), ("low", "0.5", None),
     ):
         rows = list(csv.DictReader(valid.splitlines()))
         changed = next(row for row in rows if row["security"] == STOCK)
-        changed[field] = bad
+        changed[field] = value
         with prices.open("w", newline="") as file:
             writer = csv.DictWriter(file, fieldnames=MARKET_DATA_FIELDS)
             writer.writeheader()
@@ -832,7 +844,7 @@ def test_mixed_recovery(allocation):
     source.write_text(original)
     imported = cli(root, *cmd)
     assert imported["securities"] == sorted([STOCK, N, G])
-    assert "invalid_stock_600900" in run("04", (G, N, STOCK), matrix_pool="H", ok=False,
+    assert "allocation" in run("04", (G, N, STOCK), matrix_pool="H", ok=False,
                             universe=[dict(security=k, asset_group="etf") for k in (G, N, STOCK)])
 
 
@@ -848,3 +860,80 @@ def test_stock_deferred(allocation):
     assert b.aval_cash.iloc[3] == b.aval_cash.iloc[2]
     assert b.aval_cash.iloc[8] == pytest.approx(b.cash.iloc[8])
     assert b.aval_cash.iloc[8] - b.aval_cash.iloc[7] == pytest.approx(first.filled * .833)
+
+
+MATRIX = {
+    "B": (G, N, R), "F": (G, N, R, L), "G": (G, N, R, L, D),
+    "H": (G, N, STOCK), "I": (G, N, R, STOCK), "J": (G, N, STOCK, L),
+    "K": (G, N, R, STOCK, L), "L": (G, N, STOCK, L, D),
+    "M": (G, N, R, STOCK, L, D), "N": (G, N, R, L, D),
+}
+
+
+@pytest.mark.parametrize("allocation", ["stock"], indirect=True)
+def test_six_assets(allocation):
+    root, run = allocation
+    path = run("01", MATRIX["M"], matrix_pool="M")
+    assert cli(root, LOCAL, "verify", "--source", path)["status"] == "complete"
+    assert len(pd.read_parquet(path / "data/balances.parquet")) == 723
+    assert [v["weight"] for v in events(path)[:6]] == pytest.approx([1 / 6] * 6)
+    assert set(pd.read_parquet(path / "data/orders.parquet").security) == set(MATRIX["M"])
+    assert "allocation" in run("05", MATRIX["M"], matrix_pool="M", ok=False)
+
+
+@pytest.mark.parametrize("allocation", ["matrix"], indirect=True)
+@pytest.mark.parametrize("group", ["01", "02", "03", "04"])
+def test_cash_control(allocation, group):
+    _, run = allocation
+    reference = run(group, MATRIX["G"], matrix_pool="G")
+    cash = run(group, MATRIX["N"], matrix_pool="N")
+    for table in ("orders", "positions"):
+        assert D not in set(pd.read_parquet(cash / f"data/{table}.parquet").security)
+    signals = events(cash)
+    assert signals[0]["weight"] == 0
+    assert signals[0]["cash_target"] > 0
+    for pos, (g, n) in enumerate(zip(events(reference), signals, strict=True)):
+        if pos % 5 == 0:
+            assert n["security_daily_pnl"] == 0
+        assert n.get("asof") == g.get("asof")
+        if g.get("asof"):
+            assert n["scale"] == g["scale"]
+            assert n["weight"] == (g["weight"] if pos % 5 else 0)
+            assert n["cash_target"] == pytest.approx(1 - g["scale"] + n["meal_target"])
+    if group == "01":
+        assert signals[0]["cash_target"] == pytest.approx(.2)
+        assert "allocation" in run(group, MATRIX["F"], matrix_pool="N", ok=False)
+
+
+@pytest.mark.parametrize("allocation", ["matrix"], indirect=True)
+def test_matrix_plan(allocation, repo_root):
+    from tests.quant_analysis.test_unified_analysis import _standard_plan_document
+
+    root, run = allocation
+    run("01", MATRIX["B"], matrix_pool="B")
+    scene = json.loads((root / "case.json").read_text())
+    plan = _standard_plan_document()
+    plan.update(strategy_id="strategy-002", baseline_config="baseline.json")
+    plan["scenarios"] = json.loads(
+        (repo_root / SCRIPTS / "../references/gold-plan.json").read_text()
+    )["scenarios"][:4]
+    plan["analyses"]["fixed_periods"] = [
+        dict(id="total", start="2024-01-02", end="2026-12-25")
+    ]
+    (root / "plan.json").write_text(json.dumps(plan))
+    command = (ANALYZE, "expand", "--repository", root, "--analysis-plan", "plan.json")
+    ids = set()
+    for pool, symbols in MATRIX.items():
+        scene.update(matrix_pool=pool, universe=[
+            dict(security=k, asset_group="stock" if k == STOCK else "etf") for k in symbols
+        ])
+        for group in ("01", "02", "03", "04"):
+            scene["allocation_group"] = group
+            (root / "baseline.json").write_text(json.dumps(scene))
+            for row in cli(root, *command)["scenarios"]:
+                params = row["params"]
+                ids.add((params["matrix_pool"], params["allocation_group"], params["scenario_id"]))
+    assert len(ids) == 160
+    scene["calendar"].pop(-2)
+    (root / "baseline.json").write_text(json.dumps(scene))
+    assert "invalid allocation" in cli(root, *command, ok=False)
