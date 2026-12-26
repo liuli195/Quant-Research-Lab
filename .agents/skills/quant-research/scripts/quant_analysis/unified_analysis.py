@@ -1681,6 +1681,17 @@ def run_standard_analysis(
         },
         "next_action": "generate_standard_strategy_analysis_report",
     }
+    if "allocation_group" in baseline.params and baseline.params["phase"] != "experiment":
+        from .allocation import account
+
+        summary["pre_vibe_recommendation"]["decision"] = "validation_only"
+        summary["validation"] = dict(
+            phase=baseline.params["phase"],
+            start=baseline.params["start_date"],
+            end=baseline.params["end_date"],
+            prior_runs=baseline.params["prior_runs"],
+            accounts={key: account(value) for key, value in scenarios.items()},
+        )
     if "gold_group" in baseline.params:
         if baseline.params["phase"] in ("carry", "independent"):
             summary["pre_vibe_recommendation"]["decision"] = "validation_only"

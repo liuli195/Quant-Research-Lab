@@ -18,6 +18,11 @@ def provenance(package):
 def validation(package, scenario, prior_path, load):
     current = scenario.params
     mode = current.get("phase")
+    if "allocation_group" in current and mode != "experiment":
+        from .allocation_validation import validate
+        if prior_path:
+            raise ValueError("use allocation prior_runs per scenario")
+        return validate(package, scenario)
     if "gold_group" not in current or mode not in ("carry", "independent"):
         if prior_path:
             raise ValueError("unexpected prior package")

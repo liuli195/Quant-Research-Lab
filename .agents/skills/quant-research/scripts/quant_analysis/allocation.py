@@ -109,7 +109,7 @@ def compare_allocation(left, right):
         raise ValueError("not an approved single change in pool")
     if provenance(left)[1:] != provenance(right)[1:]:
         raise ValueError("allocation code mismatch")
-    for field in (set(a) | set(b)) - {"universe", "allocation_group"}:
+    for field in (set(a) | set(b)) - {"universe", "allocation_group", "prior_runs"}:
         if a.get(field) != b.get(field):
             raise ValueError("allocation mismatch at " + field)
     x, y = map(load_package_scenario, (left, right))
@@ -125,6 +125,8 @@ def compare_allocation(left, right):
     m, n = active["metrics"], reference["metrics"]
     return dict(
         table="allocation",
+        phase=a["phase"],
+        return_points=100 * (m["cumulative_return"] - n["cumulative_return"]),
         pools=pair,
         groups=groups,
         inputs=[left.content_sha256, right.content_sha256],

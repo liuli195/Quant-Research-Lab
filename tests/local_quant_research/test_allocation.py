@@ -49,6 +49,14 @@ def allocation(repo_root, isolated_research_repo, request):
         .strftime("%Y-%m-%d")
         .tolist()
     )
+    if style == "validation":
+        days = pd.bdate_range(end="2025-12-31", periods=130).strftime("%Y-%m-%d").tolist()
+        holidays = {"04-06", "06-19", "09-25", "05-01", "05-04", "05-05"}
+        days += [
+            d for d in pd.bdate_range("2026-01-05", "2026-12-25").strftime("%Y-%m-%d")
+            if d[5:] not in holidays and not "02-16" <= d[5:] <= "02-23"
+            and not "10-01" <= d[5:] <= "10-07"
+        ]
     pool = [G, N, A, R, B, L, D, S]
     prices = root / "prices.csv"
     actions = root / "actions.csv"
@@ -109,6 +117,8 @@ def allocation(repo_root, isolated_research_repo, request):
                     close = 1.639
                 if style == "trading" and symbol == B and i == 104:
                     close = 16
+                if style == "validation" and i >= 130:
+                    close = last * (0.99 if i % 2 == 0 else 1.011)
                 gap = style == "gap" and symbol == G and i == 106
                 out.writerow(
                     dict(
@@ -157,10 +167,11 @@ def allocation(repo_root, isolated_research_repo, request):
 
     def run(group="03", assets=(G, N, A), ok=True, **changes):
         calendar = days[: changes.pop("limit", len(days))]
+        calendar = calendar[changes.pop("offset", 0):]
         selection = SnapshotSelection(
             **details,
             securities=tuple(sorted(assets)),
-            start_date=days[0],
+            start_date=calendar[0],
             end_date=calendar[-1],
             fields=MARKET_DATA_FIELDS,
         )
@@ -365,6 +376,15 @@ def compare_pools(root, p, other, ok=True):
     [(POOLS[0], g) for g in ("01", "02", "03", "04", "05", "06")] + [(POOLS[6], "04")],
 )
 def test_allocation_report(allocation, repo_root, pool, group):
+    check_report(allocation, repo_root, pool, group, "experiment")
+
+
+@pytest.mark.parametrize("allocation", ["validation"], indirect=True)
+def test_independent_report(allocation, repo_root):
+    check_report(allocation, repo_root, POOLS[6], "04", "independent")
+
+
+def check_report(allocation, repo_root, pool, group, phase):
     from scripts.research.market_data.benchmark_sets import (
         BENCHMARK_IDS,
         write_benchmark_set,
@@ -375,13 +395,27 @@ def test_allocation_report(allocation, repo_root, pool, group):
     )
 
     root, run = allocation
-    base = run(group, assets=pool)
     plan = _standard_plan_document()
     plan.update(strategy_id="strategy-002", baseline_config="baseline.json")
     plan["scenarios"] = json.loads(
         (repo_root / SCRIPTS / "../references/gold-plan.json").read_text()
     )["scenarios"][:4]
+    options = {}
+    if phase != "experiment":
+        refs = {}
+        for row in plan["scenarios"]:
+            key = row["scenario_id"]
+            refs[key] = prior_ref(run(group, assets=pool, limit=130, scenario_id=key,
+                                      **row["overrides"]))
+        options = dict(phase=phase, prior_runs=refs, start_date="2026-01-05")
+    base = run(group, assets=pool, **options)
     case = json.loads((root / "case.json").read_text())
+    if options:
+        (root / "dates.json").write_text(json.dumps(case["calendar"]))
+        covered = cli(root, SCRIPTS + "research/market_data/cli.py", "coverage",
+                      "--root", ".local/market-data", "--config", "run.json",
+                      "--calendar", "dates.json")
+        assert not covered["missing"]
     (root / "baseline.json").write_text(json.dumps(case))
     plan["analyses"]["fixed_periods"] = [
         dict(id="all", start=case["start_date"], end=case["end_date"])
@@ -429,7 +463,13 @@ def test_allocation_report(allocation, repo_root, pool, group):
     result = json.loads(
         (workspace / "deterministic-analysis.json").read_text(encoding="utf8")
     )
-    assert result["baseline"]["metrics"]["observations"] == 20
+    if options:
+        assert result["validation"]["phase"] == phase
+        assert "238" in (root / delivery["report"]).read_text(encoding="utf8")
+        assert result["baseline"]["metrics"]["observations"] == 238
+        assert result["pre_vibe_recommendation"]["decision"] == "validation_only"
+    else:
+        assert result["baseline"]["metrics"]["observations"] == 20
     assert len(result["robustness"]["cost_execution"]) == 3
 
 
@@ -527,3 +567,43 @@ def test_prefix_and_boundary(allocation):
     assert events(full)[: len(prefix)] == prefix
     assert "evidence_insufficient" in run("06", start_date="2024-04-26", ok=False)
     assert "mismatch" in compare_pools(root, full, run("04", limit=111), ok=False)
+
+def prior_ref(path):
+    return {path.name: json.loads((path / "manifest.json").read_text())["package_sha256"]}
+
+
+@pytest.mark.parametrize("allocation", ["validation"], indirect=True)
+def test_independent(allocation):
+    root, run = allocation
+    def independent(group):
+        old = run(group, limit=130)
+        return run(group, offset=15, phase="independent", start_date="2026-01-05",
+                   prior_runs={"baseline": prior_ref(old)})
+    first, second = independent("04"), independent("03")
+    compare = compare_pools(root, first, second)
+    assert compare["phase"] == "independent"
+    values = []
+    for p in (first, second):
+        v = pd.read_parquet(p / "data/balances.parquet")
+        assert len(v) == 238 and v.time.iloc[0].startswith("2026-01-05")
+        assert v.total_value.iloc[0] < 1_000_000
+        values.append(v.total_value.iloc[-1])
+    assert compare["return_points"] == pytest.approx((values[0]-values[1])/10000)
+    assert compare["rolling"]["252"]["status"] == "evidence_insufficient"
+
+
+@pytest.mark.parametrize("allocation", ["validation"], indirect=True)
+def test_independent_rejections(allocation):
+    root, run = allocation
+    past = run("03", limit=130)
+    assert "evidence_insufficient" in run("03", ok=False)
+    opts = dict(phase="independent", start_date="2026-01-05")
+    assert "evidence_insufficient" in run("03", ok=False, **opts)
+    opts["prior_runs"] = {"baseline": prior_ref(past)}
+    for changes in (dict(offset=31), dict(limit=367), dict(commission=0.0009)):
+        assert "evidence_insufficient" in run("03", ok=False, **opts, **changes)
+    wrong = run("04", **opts)
+    correct = run("03", **opts)
+    assert "prior mismatch" in compare_pools(root, wrong, correct, ok=False)
+    assert "mismatch" in compare_pools(root, wrong, past, ok=False)
+

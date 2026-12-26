@@ -9,6 +9,7 @@ import pandas as pd
 import pyarrow as pa
 from numba import njit
 
+from scripts.research.local_quant_research.allocation_window import check_window
 from scripts.research.local_quant_research.contracts import (
     FundLedgerInput,
     OrderBuffer,
@@ -208,6 +209,10 @@ def trade(view, inputs, params, state, trace, orders):
 
 
 def settings(config):
+    try:
+        check_window(config)
+    except ValueError as exc:
+        raise StrategyEvidenceError("allocation", str(exc)) from exc
     group = config["allocation_group"]
     days = config["calendar"]
     symbols = tuple(sorted(v["security"] for v in config["universe"]))
@@ -217,10 +222,6 @@ def settings(config):
         group not in ("01", "02", "03", "04", "05", "06")
         or (group not in ("03", "04") and symbols != ORIGINAL)
         or not 3 <= len(set(symbols)) == len(symbols) <= 5
-        or days != sorted(set(days))
-        or days[-1] != config["end_date"]
-        or days[-1] > "2025-12-31"
-        or config["phase"] != "experiment"
         or config["frequency"] != "day"
         or config["initial_cash"] != 1000000
         or type(delay) is not int

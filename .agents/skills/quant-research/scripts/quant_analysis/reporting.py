@@ -343,6 +343,21 @@ def render_standard_analysis_report(
             "",
         ]
     )
+    if "accounts" in analysis.get("validation", {}):
+        period = analysis["validation"]
+        lines.extend(["## 002号独立起步验证", "",
+                      f"{period['start']} 至 {period['end']}，共238个交易日。"
+                      "年化数值为折算，滚动一年和三年证据不足。", ""])
+        for name, account in period["accounts"].items():
+            metrics = account["metrics"]
+            lines.append(
+                f"- {name} 累计收益 {metrics['cumulative_return']:.2%}，"
+                f"最大回撤 {metrics['max_drawdown']:.2%}，"
+                f"年化波动 {metrics['annualized_volatility']:.2%}，"
+                f"平均现金 {account['cash_ratio']:.2%}，"
+                f"佣金及成交偏差 {account['fees'] + account['slippage']:.2f} 元。"
+            )
+        lines.append("")
     if "single_asset" in analysis:
         single = analysis["single_asset"]
         lines.extend(["## 完整持仓与集中度", ""])

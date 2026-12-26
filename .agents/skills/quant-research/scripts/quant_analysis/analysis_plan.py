@@ -179,8 +179,19 @@ def expand_analysis_plan(
 
     extra = {}
     if "allocation_group" in baseline:
-        if (baseline["project_id"] != "strategy-002" or baseline.get("phase") != "experiment"
-                or baseline["end_date"] > "2025-12-31" or baseline["initial_cash"] != 1000000
+        from scripts.research.local_quant_research.allocation_window import FIRST, check_window
+
+        try:
+            check_window(baseline)
+        except (ValueError, KeyError, TypeError) as exc:
+            raise AnalysisPlanError("invalid allocation baseline") from exc
+        if baseline["phase"] != "experiment":
+            if set(baseline["prior_runs"]) != set(scenario_ids):
+                raise AnalysisPlanError("missing allocation prior scenario")
+            for period in plan["analyses"]["fixed_periods"]:
+                if not FIRST <= period["start"] <= period["end"] <= baseline["end_date"]:
+                    raise AnalysisPlanError("period outside allocation validation")
+        if (baseline["project_id"] != "strategy-002" or baseline["initial_cash"] != 1000000
                 or any(baseline.get(k) != v for k,v in SINGLE_BASE.items())):
             raise AnalysisPlanError("invalid allocation baseline")
         pending = single_cost_changes()
