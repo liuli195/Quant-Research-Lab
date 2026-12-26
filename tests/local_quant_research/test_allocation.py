@@ -103,6 +103,8 @@ def allocation(repo_root, isolated_research_repo, request):
                 )
                 if isinstance(style, float) and i < 100:
                     close = 10 * np.exp(style * np.sqrt(39 / 40 / 252) * (i % 2))
+                if style in ("rise", "fall") and i == 99:
+                    close = (15 if style == "rise" else 6) if symbol == A else 10
                 if reference and i == 99:
                     close = 1.639
                 if style == "trading" and symbol == B and i == 104:
@@ -154,11 +156,12 @@ def allocation(repo_root, isolated_research_repo, request):
     project["strategy"]["module"] = "allocation"
 
     def run(group="03", assets=(G, N, A), ok=True, **changes):
+        calendar = days[: changes.pop("limit", len(days))]
         selection = SnapshotSelection(
             **details,
             securities=tuple(sorted(assets)),
             start_date=days[0],
-            end_date=days[-1],
+            end_date=calendar[-1],
             fields=MARKET_DATA_FIELDS,
         )
         snap = create_snapshot(
@@ -176,8 +179,8 @@ def allocation(repo_root, isolated_research_repo, request):
             frequency="day",
             initial_cash=1000000,
             start_date=days[100],
-            end_date=days[-1],
-            calendar=days,
+            end_date=calendar[-1],
+            calendar=calendar,
             universe=[dict(security=s, asset_group="etf") for s in assets],
             allocation_group=group,
             phase="experiment",
@@ -357,8 +360,11 @@ def compare_pools(root, p, other, ok=True):
     )
 
 
-@pytest.mark.parametrize("pool", [POOLS[0], POOLS[6]])
-def test_allocation_report(allocation, repo_root, pool):
+@pytest.mark.parametrize(
+    "pool,group",
+    [(POOLS[0], g) for g in ("01", "02", "03", "04", "05", "06")] + [(POOLS[6], "04")],
+)
+def test_allocation_report(allocation, repo_root, pool, group):
     from scripts.research.market_data.benchmark_sets import (
         BENCHMARK_IDS,
         write_benchmark_set,
@@ -369,7 +375,7 @@ def test_allocation_report(allocation, repo_root, pool):
     )
 
     root, run = allocation
-    base = run("04", assets=pool)
+    base = run(group, assets=pool)
     plan = _standard_plan_document()
     plan.update(strategy_id="strategy-002", baseline_config="baseline.json")
     plan["scenarios"] = json.loads(
@@ -386,7 +392,7 @@ def test_allocation_report(allocation, repo_root, pool):
     expanded = cli(root, ANALYZE, "expand", *flags)
     packages = [base]
     for spec in expanded["scenarios"][1:]:
-        packages.append(run("04", assets=pool, **spec["params"]))
+        packages.append(run(group, assets=pool, **spec["params"]))
     dates = pd.to_datetime(pd.read_parquet(base / "data/results.parquet").time)
     data = write_benchmark_set(
         market_data_root=root / ".local/market-data",
@@ -434,3 +440,72 @@ def test_risk_target(allocation, expected):
     first = events(run("04"))[:3]
     assert sum(r["weight"] for r in first) == pytest.approx(expected)
     assert all(r["weight"] == pytest.approx(expected / 3) for r in first)
+
+
+@pytest.mark.parametrize("allocation", [0.0], indirect=True)
+def test_neutral_factors(allocation):
+    _, run = allocation
+    evidence = events(run("06"))[0]
+    assert evidence["scores"] == [0.0, 0.0, 0.0]
+    assert evidence["weights"] == pytest.approx([1 / 3] * 3)
+    assert "evidence_insufficient" in run("05", assets=POOLS[1], ok=False)
+
+
+@pytest.mark.parametrize(
+    "left,right",
+    [
+        ("05", "03"),
+        ("06", "04"),
+        ("03", "01"),
+        ("04", "02"),
+        ("02", "01"),
+        ("04", "03"),
+        ("06", "05"),
+    ],
+)
+def test_mechanism(allocation, left, right):
+    root, run = allocation
+    p = run(left)
+    q = run(right)
+    comparison = compare_pools(root, p, q)
+    assert "annual_points" in comparison
+    for group, package in ((left, p), (right, q)):
+        info = events(package)[0]
+        if group in ("01", "02"):
+            assert info["weights"] == pytest.approx([1 / 3] * 3)
+        if group in ("05", "06"):
+            assert all(-1 <= v <= 1 for v in info["scores"])
+            assert info["weights"] != pytest.approx([1 / 7, 2 / 7, 4 / 7])
+        else:
+            assert "scores" not in info
+        if group in ("01", "03", "05"):
+            assert info["scale"] == 1.0
+        else:
+            assert info["scaled_vol"] == pytest.approx(0.08)
+
+
+@pytest.mark.parametrize(
+    "allocation,sign", [("rise", 1), ("fall", -1)], indirect=["allocation"]
+)
+def test_clipped_scores(allocation, sign):
+    _, run = allocation
+    info = events(run("05"))[0]
+    # A single large AI move saturates momentum, trend and the volatility penalty.
+    assert info["scores"][0] == pytest.approx(0.50 if sign == 1 else -1.0)
+    assert info["symbols"][0] == A
+    assert info["weights"][0] > 0
+
+
+def test_prefix_and_boundary(allocation):
+    root, run = allocation
+    full = run("06")
+    short = run("06", limit=111)
+    for table in ["orders", "positions", "balances"]:
+        a, b = [pd.read_parquet(p / f"data/{table}.parquet") for p in (full, short)]
+        pd.testing.assert_frame_equal(a.iloc[: len(b)], b)
+    # The terminal coverage digest identifies different snapshot lengths.
+    prefix = events(short)
+    assert prefix[-3].pop("history") != events(full)[-3]["history"]
+    assert events(full)[:len(prefix)] == prefix
+    assert "evidence_insufficient" in run("06", start_date="2024-04-26", ok=False)
+    assert "mismatch" in compare_pools(root, full, run("04", limit=111), ok=False)

@@ -92,13 +92,20 @@ def compare_allocation(left, right):
     a, b = left.params, right.params
     pools = [{v["security"] for v in p["universe"]} for p in (a, b)]
     common = pools[0] & pools[1]
-    if (
-        not common
-        or pools[0] == pools[1]
-        or any(p["allocation_group"] != "04" for p in (a, b))
-    ):
-        raise ValueError("pool comparison requires distinct pools and 04")
-    if "".join(map(pool_id, pools)) not in ("BA", "CB", "DC", "FC", "GF", "GD"):
+    pair = "".join(map(pool_id, pools))
+    groups = a["allocation_group"], b["allocation_group"]
+    if pair == "AA":
+        if groups not in (
+            ("05", "03"),
+            ("06", "04"),
+            ("03", "01"),
+            ("04", "02"),
+            ("02", "01"),
+            ("04", "03"),
+            ("06", "05"),
+        ):
+            raise ValueError("not an approved mechanism comparison")
+    elif groups != ("04", "04") or pair not in ("BA", "CB", "DC", "FC", "GF", "GD"):
         raise ValueError("not an approved single change in pool")
     if provenance(left)[1:] != provenance(right)[1:]:
         raise ValueError("allocation code mismatch")
@@ -118,6 +125,8 @@ def compare_allocation(left, right):
     m, n = active["metrics"], reference["metrics"]
     return dict(
         table="allocation",
+        pools=pair,
+        groups=groups,
         inputs=[left.content_sha256, right.content_sha256],
         active=active,
         reference=reference,

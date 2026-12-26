@@ -1,7 +1,8 @@
 """Weekly 002 research using only closed bars and actual tradable shares."""
 
-import json
+from dataclasses import replace
 import hashlib
+import json
 
 import numpy as np
 import pandas as pd
@@ -21,18 +22,73 @@ from scripts.research.local_quant_research.fund_actions import (
     lock_rights,
     settle,
 )
-from dataclasses import replace
 from scripts.research.result_contract import ResultExtension
+
+
+ORIGINAL = ("159819.XSHE", "513100.XSHG", "518880.XSHG")
+
+
+def standardized(values, floor=-1.0):
+    sigma = np.std(values, ddof=1)
+    if sigma < 1e-10:
+        return 0.0
+    return float(np.clip((values[-1] - np.mean(values)) / sigma, floor, 1.0))
+
+
+def volatility_shift(prices):
+    changes = np.diff(np.log(prices))
+    windows = np.lib.stride_tricks.sliding_window_view(changes, 60)
+    short = windows[:, -20:].std(axis=1, ddof=1)
+    return standardized(short / np.maximum(windows.std(axis=1, ddof=1), 1e-10))
+
+
+def original_scores(history):
+    """002 #12: local continuous closes replace the hosted BIAS and ROC queries."""
+    ai, nas, gold = history.T
+
+    def trend(p):
+        mean = np.convolve(p, np.ones(20) / 20, mode="valid")
+        return standardized((p[19:] - mean) / mean)
+
+    def change(p, days):
+        return p[days:] / p[:-days] - 1.0
+
+    n20, g20 = change(nas, 20), change(gold, 20)
+    peaks = np.lib.stride_tricks.sliding_window_view(ai, 60).max(axis=1)
+    drawdown = standardized(1 - ai[59:] / peaks, 0.0)
+    risk_on = n20[-1] > 0 and n20[-1] > g20[-1]
+    return np.clip(
+        [
+            0.45 * standardized(change(ai, 20))
+            + 0.25 * trend(ai)
+            - 0.20 * volatility_shift(ai)
+            - 0.10 * drawdown,
+            0.40 * standardized(change(nas, 60))
+            + 0.20 * trend(nas)
+            + 0.20 * risk_on
+            - 0.20 * volatility_shift(nas),
+            0.50 * trend(gold) + 0.30 * standardized(g20 - n20) + 0.20 * (n20[-1] < 0),
+        ],
+        -1.0,
+        1.0,
+    )
 
 
 def plan(history, group, symbols):
     returns = np.diff(np.log(history), axis=0)
     vol = returns[-60:].std(axis=0, ddof=1) * np.sqrt(252)
-    weights = 1 / (vol + 1e-10)
+    weights = np.ones_like(vol) if group in ("01", "02") else 1 / (vol + 1e-10)
     weights /= weights.sum()
+    evidence = dict(base_weights=weights.tolist())
+    if group in ("05", "06"):
+        scores = original_scores(history)
+        evidence["scores"] = scores.tolist()
+        weights *= 1 + 0.3 * scores
+        weights /= weights.sum()
     risk = float(np.std(returns[-40:] @ weights, ddof=1) * np.sqrt(252))
-    scale = min(1.0, 0.08 / risk) if group == "04" and risk > 0 else 1.0
+    scale = min(1.0, 0.08 / risk) if group in ("02", "04", "06") and risk > 0 else 1.0
     return weights * scale, dict(
+        **evidence,
         vol=vol.tolist(),
         weights=weights.tolist(),
         portfolio_vol=risk,
@@ -158,7 +214,8 @@ def settings(config):
     fees = (config["commission"], config["minimum_fee"], config["one_way_slippage"])
     delay = config["execution"]["additional_delay_days"]
     if (
-        group not in ("03", "04")
+        group not in ("01", "02", "03", "04", "05", "06")
+        or (group not in ("03", "04") and symbols != ORIGINAL)
         or not 3 <= len(set(symbols)) == len(symbols) <= 5
         or days != sorted(set(days))
         or days[-1] != config["end_date"]
@@ -192,7 +249,7 @@ class Allocation:
         targets, context = schedule(days, start, prices, bars[:, :, 2], group, symbols)
         # Cross-pool comparison requires identical histories for common funds,
         # including warm-up and corporate actions, not identical snapshot IDs.
-        context[0]["history"] = {
+        history = {
             s: hashlib.sha256(
                 json.dumps(
                     [
@@ -244,7 +301,7 @@ class Allocation:
             },
             buffer,
         )
-        return PreparedStrategy(ledger, program, (symbols, context, delay))
+        return PreparedStrategy(ledger, program, (symbols, context, delay, history))
 
     def followup_program(self, prepared, primary_run):
         if not prepared.context[2]:
@@ -264,7 +321,7 @@ class Allocation:
 
     def build_extensions(self, prepared, execution):
         ledger = execution.final.ledger
-        symbols, context, delay = prepared.context
+        symbols, context, delay, history = prepared.context
         bars, units, targets, claims = prepared.primary_program.inputs
         pnl = ledger.fund_pnl(claims[:, 0].astype(int))
         changes = np.diff(
@@ -320,6 +377,8 @@ class Allocation:
                     share_units=units[i, j],
                     weight=targets[source, j] if signal else None,
                 )
+                if i == len(context) - 1 and j == 0:
+                    details["history"] = history
                 rows.append(
                     dict(
                         event_id=f"{i}-{j}",
