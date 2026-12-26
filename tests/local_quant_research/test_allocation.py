@@ -13,7 +13,7 @@ from scripts.research.market_data.contracts import (
     SnapshotSelection,
 )
 from scripts.research.market_data.query import MARKET_DATA_FIELDS
-from scripts.research.market_data.storage import create_snapshot, import_batch
+from scripts.research.market_data.storage import create_snapshot, import_batch, validate_snapshot
 from test_gold import cli, LOCAL, SCRIPTS, events
 
 pytestmark = pytest.mark.real
@@ -63,7 +63,7 @@ def allocation(repo_root, isolated_research_repo, request):
             and not "10-01" <= d[5:] <= "10-07"
         ]
     pool = [G, N, A, R, B, L, D, S]
-    mixed = style == "stock"
+    mixed = style in ("stock", "deferred")
     if mixed:
         pool.append(STOCK)
     prices = root / "prices.csv"
@@ -97,7 +97,7 @@ def allocation(repo_root, isolated_research_repo, request):
                         else (
                             "2024-05-28"
                             if style == "trading" and symbol == B
-                            else days[ex] if symbol == STOCK else days[ex + 3 + j % 3]
+                            else days[ex] if symbol == STOCK and style == "stock" else days[ex + 3 + j % 3]
                         ),
                         status="active",
                         knowledge_cutoff_date=days[-1],
@@ -171,10 +171,8 @@ def allocation(repo_root, isolated_research_repo, request):
         ),
     )
     if mixed:
+        details["source"].update(stock_origin="fixture:stock", fund_origin="fixture:fund")
         (root / "manifest.json").write_text(json.dumps(manifest))
-        result = cli(root, SCRIPTS + "research/market_data/cli.py", "receive-mixed",
-                     "--source", root, "--root", market)
-        batch_id = result["batch"]
     else:
         batch_id = import_batch(csv_path=prices, corporate_actions_csv_path=actions,
                                 root=market, manifest=manifest).batch_id
@@ -191,9 +189,13 @@ def allocation(repo_root, isolated_research_repo, request):
             end_date=calendar[-1],
             fields=MARKET_DATA_FIELDS,
         )
-        snap = create_snapshot(
-            batch_ids=(batch_id,), selection=selection, root=market
-        )
+        if mixed:
+            received = cli(root, SCRIPTS + "research/market_data/cli.py", "receive-mixed",
+                           "--source", root, "--root", market,
+                           *(arg for k in assets for arg in ("--security", k)))
+            snap = validate_snapshot(received["snapshot"], root=market)
+        else:
+            snap = create_snapshot(batch_ids=(batch_id,), selection=selection, root=market)
         project.update(
             snapshot_id=snap.snapshot_id,
             declared_inputs=[],
@@ -797,6 +799,17 @@ def test_mixed_recovery(allocation):
     cmd = (SCRIPTS + "research/market_data/cli.py", "receive-mixed",
            "--source", root, "--root", ".local/market-data", "--security", STOCK,
            "--security", N, "--security", G)
+    manifest = root / "manifest.json"
+    document = json.loads(manifest.read_text())
+    manifest.write_text(json.dumps(dict(document, source={"name": "offline"})))
+    assert "origin" in cli(root, *cmd, ok=False)
+    manifest.write_text(json.dumps(document))
+    prices = root / "prices.csv"
+    valid = prices.read_text()
+    prices.write_text(valid.replace(STOCK + ",10.0,", STOCK + ",30.0,", 1))
+    notice = cli(root, *cmd, ok=False)
+    assert STOCK in notice and "price" in notice
+    prices.write_text(valid)
     source.write_text(original.replace("issuer", "joinquant.finance.FUND_DIVIDEND"))
     assert "source" in cli(root, *cmd, ok=False)
     source.write_text(original)
@@ -804,3 +817,17 @@ def test_mixed_recovery(allocation):
     assert imported["securities"] == sorted([STOCK, N, G])
     assert "invalid_stock_600900" in run("04", (G, N, STOCK), matrix_pool="H", ok=False,
                             universe=[dict(security=k, asset_group="etf") for k in (G, N, STOCK)])
+
+
+@pytest.mark.parametrize("allocation", ["deferred"], indirect=True)
+def test_stock_deferred(allocation):
+    _, run = allocation
+    path = run("04", (G, N, STOCK), matrix_pool="H", execution={"additional_delay_days": 1})
+    b = pd.read_parquet(path / "data/balances.parquet")
+    trades = pd.read_parquet(path / "data/orders.parquet")
+    first = trades[trades.security == STOCK].iloc[0]
+    assert first.time[:10] == b.time.iloc[1][:10]
+    assert b.cash.iloc[3] - b.aval_cash.iloc[3] == pytest.approx(first.filled * .833)
+    assert b.aval_cash.iloc[3] == b.aval_cash.iloc[2]
+    assert b.aval_cash.iloc[8] == pytest.approx(b.cash.iloc[8])
+    assert b.aval_cash.iloc[8] - b.aval_cash.iloc[7] == pytest.approx(first.filled * .833)

@@ -17,6 +17,7 @@ from typing import Any, Iterable, Mapping, Sequence
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from .contracts import ALLOCATION_STOCK
 from .contracts import (
     CORPORATE_ACTION_FIELDS,
     MARKET_DATA_FIELDS,
@@ -210,6 +211,9 @@ def _validate_manifest_input(
 
     source = _require_mapping(manifest["source"], "source")
     if manifest["asset_type"] == "mixed":
+        for key in ("stock_origin", "fund_origin"):
+            if not isinstance(source.get(key), str) or not source[key].strip():
+                raise MarketDataIntegrityError(f"missing mixed {key}")
         if source.get("name") != "offline" or manifest["price_semantics"] != {"fq": None, "skip_paused": False}:
             raise UnsupportedMarketData("mixed requires offline raw unfiltered prices")
     elif source.get("name") != "joinquant":
@@ -412,7 +416,7 @@ def _normalize_corporate_action_rows(
             )
         expected_source = source_name
         if declared["asset_type"] == "mixed":
-            expected_source = "issuer" if security == "600900.XSHG" else "joinquant.finance.FUND_DIVIDEND"
+            expected_source = "issuer" if security == ALLOCATION_STOCK else "joinquant.finance.FUND_DIVIDEND"
         if source != expected_source:
             raise MarketDataIntegrityError(
                 "corporate-action source does not match the manifest"
@@ -997,12 +1001,18 @@ def _import_batch_locked(
     securities = _security_coverage(rows)
     mixed = declared["asset_type"] == "mixed"
     if mixed:
+        for row in rows:
+            if row["security"] == ALLOCATION_STOCK:
+                low, high = row["low_limit"], row["high_limit"]
+                if not (low and high and 0 < low < high and
+                        all(row[k] and low <= row[k] <= high for k in ("open", "close"))):
+                    raise MarketDataIntegrityError(f"{ALLOCATION_STOCK} {row['date']} price outside limits")
         contract = declared["corporate_actions"]
         if contract["source"] != {"name": "offline", "dataset": "mixed"}:
             raise MarketDataIntegrityError("expected offline mixed action source")
         if contract["knowledge_cutoff_date"] < max(str(row["date"]) for row in rows):
             raise MarketDataIntegrityError("mixed action coverage ends before prices")
-    if mixed != any(row["security"] == "600900.XSHG" for row in rows):
+    if mixed != any(row["security"] == ALLOCATION_STOCK for row in rows):
         raise MarketDataIntegrityError("600900.XSHG requires mixed stock data")
     content_sha256 = normalized_digest(rows)
     parquet_bytes = _parquet_bytes(rows)

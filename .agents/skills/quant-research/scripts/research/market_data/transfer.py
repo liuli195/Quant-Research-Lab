@@ -6,6 +6,7 @@ import uuid
 from datetime import date
 from pathlib import Path
 
+from .contracts import ALLOCATION_STOCK
 from .contracts import MARKET_DATA_FIELDS, SnapshotSelection
 from .joinquant_export import ExportRequest, render_export_program, verify_transfer
 from .storage import import_batch, create_snapshot, publish_directory
@@ -172,7 +173,7 @@ def receive_mixed(args):
         actual = batch.manifest["securities"]
         available = {r["security"] for r in actual}
         securities = sorted(args.security or available)
-        if "600900.XSHG" not in securities or not set(securities) <= available:
+        if ALLOCATION_STOCK not in securities or not set(securities) <= available:
             raise ValueError("expected a covered stock selection including 600900.XSHG")
         _check_events(batch, available)
         selection = SnapshotSelection(

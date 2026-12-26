@@ -4,6 +4,7 @@ import numpy as np
 import pandas as pd
 from numba import njit
 
+from scripts.research.market_data.contracts import ALLOCATION_STOCK
 from scripts.research.market_data.economic_returns import derive_continuous_prices
 from .contracts import StrategyEvidenceError
 
@@ -19,7 +20,7 @@ def fund_prices(snapshot, symbols, days, start):
             raise StrategyEvidenceError(
                 "calendar", f"{symbol} missing or repeated market day"
             )
-        if symbol == "600900.XSHG":
+        if symbol == ALLOCATION_STOCK:
             invalid = ((frame.low_limit <= 0) | (frame.high_limit <= frame.low_limit)
                        | (frame.open <= 0) | (frame.close <= 0)
                        | frame[["open", "close", "high_limit", "low_limit", "paused"]].isna().any(axis=1))
@@ -46,7 +47,7 @@ def fund_prices(snapshot, symbols, days, start):
                 raise StrategyEvidenceError("invalid_action", label)
             seen.add(day)
             prior = frame.close.iloc[i - 1]
-            if symbol == "600900.XSHG" and event.event_type != "cash_dividend":
+            if symbol == ALLOCATION_STOCK and event.event_type != "cash_dividend":
                 raise StrategyEvidenceError("unsupported stock action", label)
             if event.event_type == "split":
                 ratio = event.split_ratio
@@ -63,7 +64,7 @@ def fund_prices(snapshot, symbols, days, start):
                 if (
                     not rec
                     or not pay
-                    or not (rec < day <= pay and (day < pay or symbol == "600900.XSHG"))
+                    or not (rec < day <= pay and (day < pay or symbol == ALLOCATION_STOCK))
                     or rec not in days
                     or event.announcement_date > rec
                     or (pay <= days[-1] and pay not in days)
@@ -95,7 +96,7 @@ def fund_prices(snapshot, symbols, days, start):
                 and prior == 1.639
             ):
                 expected = 0.801
-            tick = 0.01 if symbol == "600900.XSHG" else 0.001
+            tick = 0.01 if symbol == ALLOCATION_STOCK else 0.001
             if abs(expected - frame.pre_close.iloc[i]) > tick / 2 + 1e-8:
                 raise StrategyEvidenceError("price_basis", label)
 

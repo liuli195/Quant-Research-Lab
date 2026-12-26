@@ -89,5 +89,5 @@ description: Use when 用户或 Agent 需要基于仓库项目配置与共享行
 
 ### 002号长江电力离线行情
 
-沿用行情命令 receive-mixed --source 资料目录 --root 行情中心 --security 600900.XSHG（按池重复列全部证券）。只接收离线核实的原价日线，不发出网上请求。目录包括 manifest.json、prices.csv 和 actions.csv，沿用行情中心全字段、原始文件摘要及权益记录摘要。清单使用版本3、来源名 offline、类型 mixed、不复权、不跳停牌、权益来源 {"name":"offline","dataset":"mixed"}，记录实际行情出处及生成资料的摘要。股票权益来源 issuer，基金权益来源 joinquant.finance.FUND_DIVIDEND。缺资料停止，按证券和日期补证后重新接收。按输出快照绑定配置，核实预热和全日历覆盖。
+沿用行情命令 receive-mixed --source 资料目录 --root 行情中心 --security 600900.XSHG（按池重复列全部证券）。只接收离线核实的原价日线，不发出网上请求。目录包括 manifest.json、prices.csv 和 actions.csv，沿用行情中心全字段、原始文件摘要及权益记录摘要。清单使用版本3、来源名 offline、类型 mixed、不复权、不跳停牌、权益来源 {"name":"offline","dataset":"mixed"}，来源内 stock_origin 与 fund_origin 分别记录股票、基金的真实出处，保留生成资料的摘要。股票权益来源 issuer，基金权益来源 joinquant.finance.FUND_DIVIDEND。缺资料停止，按证券和日期补证后重新接收。按输出快照绑定配置，核实预热和全日历覆盖。
 长江电力为 stock，其余为 etf。股票分红按税前入账，不模拟个人补税。2024—2026研究假设佣金另计，股票双边过户费十万分之一、卖出印花税万五，委托费用合计计入订单费用并在估值事件 stock_costs 单列。依据[中国结算上海市场收费表](https://www.chinaclear.cn/zdjs/editor_file/20220701154723234.pdf)及[财政部税务总局公告](https://www.mof.gov.cn/jrttts/202308/t20230828_3904235.htm)，正式运行前复核实际适用期和是否已含过户费。除息与支付同日只记一次，收盘到账、次日可用。

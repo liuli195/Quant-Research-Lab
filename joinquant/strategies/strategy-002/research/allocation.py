@@ -9,6 +9,7 @@ import pandas as pd
 import pyarrow as pa
 from numba import njit
 
+from scripts.research.market_data.contracts import ALLOCATION_STOCK
 from scripts.research.market_data.allocation_window import check_window
 from scripts.research.local_quant_research.contracts import (
     FundLedgerInput,
@@ -231,11 +232,11 @@ def settings(config):
     group = config["allocation_group"]
     days = config["calendar"]
     symbols = tuple(sorted(v["security"] for v in config["universe"]))
-    if "600900.XSHG" in symbols:
+    if ALLOCATION_STOCK in symbols:
         if (config.get("matrix_pool") != "H" or group != "04"
-                or set(symbols) != {"600900.XSHG", "513100.XSHG", "518880.XSHG"}
+                or set(symbols) != {ALLOCATION_STOCK, "513100.XSHG", "518880.XSHG"}
                 or config["start_date"] < "2024-01-02" or days[-1] > "2026-12-25"
-                or any(v["asset_group"] != ("stock" if v["security"] == "600900.XSHG" else "etf")
+                or any(v["asset_group"] != ("stock" if v["security"] == ALLOCATION_STOCK else "etf")
                        for v in config["universe"])):
             raise StrategyEvidenceError("invalid_stock_600900", "invalid 600900.XSHG pool or fees")
     fees = (config["commission"], config["minimum_fee"], config["one_way_slippage"])
@@ -329,7 +330,7 @@ class Allocation:
             check_fill,
             lock_rights,
             (bars, units, targets, claims),
-            (*fees, symbols.index("600900.XSHG") if "600900.XSHG" in symbols else -1, False),
+            (*fees, symbols.index(ALLOCATION_STOCK) if ALLOCATION_STOCK in symbols else -1, False),
             (np.zeros(len(claims)),),
             {
                 "decision": np.zeros_like(targets, dtype=int),
@@ -373,7 +374,7 @@ class Allocation:
         }
         stock_costs = {}
         for order in ledger.orders:
-            if order["security"] == "600900.XSHG":
+            if order["security"] == ALLOCATION_STOCK:
                 value = order["filled"] * order["price"]
                 transfer, stamp = stock_levies(value, order["action"] == "close")
                 stock_costs[order["time"][:10]] = dict(
@@ -424,7 +425,7 @@ class Allocation:
                     share_units=units[i, j],
                     weight=targets[source, j] if signal else None,
                 )
-                if symbol == "600900.XSHG" and str(day)[:10] in stock_costs:
+                if symbol == ALLOCATION_STOCK and str(day)[:10] in stock_costs:
                     details["stock_costs"] = stock_costs[str(day)[:10]]
                 if j == 0 and str(day)[:10] in history:
                     details["history"] = history[str(day)[:10]]
