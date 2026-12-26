@@ -1290,3 +1290,17 @@ def test_guard_pending(gold):
     rows = events(gold[1]("G09", next_session="2019-03-04"))
     assert rows[4]["guarded"] and not rows[4]["released"]
     assert rows[4]["decision"] == 3 and rows[6]["action"] == -3
+
+
+EIGHTY = guard_case(.2 * 500000 / (1000000 - 300.025))
+for idx in range(109):
+    width = (20 * .12485 - (10.02 - FLAT)) / 19
+    EIGHTY[idx].update(high=FLAT + width/2, low=FLAT - width/2)
+
+
+@pytest.mark.parametrize("gold", [EIGHTY], indirect=True)
+def test_guard_eighty(gold):
+    row = events(gold[1]("G09"))[0]
+    assert row["order_vol"] == pytest.approx(.2)
+    assert row["raw_order"] == 80000 and row["order_triggered"]
+    assert row["order_cap"] == pytest.approx(.4) and row["actual_fill"] == 39900
