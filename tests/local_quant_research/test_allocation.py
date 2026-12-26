@@ -64,7 +64,7 @@ def allocation(repo_root, isolated_research_repo, request):
         ]
     pool = [G, N, A, R, B, L, D, S]
     mixed = style in ("stock", "deferred")
-    if mixed or style == "matrix":
+    if mixed or style in ("matrix", "missing_meal"):
         holidays = set("""
         240209 240212 240213 240214 240215 240216 240404 240405 240501 240502 240503
         240610 240916 240917 241001 241002 241003 241004 241007 250101 250128 250129
@@ -123,6 +123,8 @@ def allocation(repo_root, isolated_research_repo, request):
                 )
             last = 10.0
             for i, day in enumerate(days):
+                if style == "missing_meal" and symbol == D and i == 116:
+                    continue
                 if i == 104 and split:
                     last /= ratio
                     if (style == "bad" and symbol == R) or reference:
@@ -877,7 +879,23 @@ def test_six_assets(allocation):
     assert cli(root, LOCAL, "verify", "--source", path)["status"] == "complete"
     assert len(pd.read_parquet(path / "data/balances.parquet")) == 723
     assert [v["weight"] for v in events(path)[:6]] == pytest.approx([1 / 6] * 6)
-    assert set(pd.read_parquet(path / "data/orders.parquet").security) == set(MATRIX["M"])
+    orders = pd.read_parquet(path / "data/orders.parquet")
+    assert set(orders.security) == set(MATRIX["M"])
+    assert (orders.filled % 100 == 0).all()
+    b = pd.read_parquet(path / "data/balances.parquet").set_index("time")
+    positions = pd.read_parquet(path / "data/positions.parquet").pivot(
+        index="time", columns="security", values="amount"
+    )
+    for year in ("2025", "2026"):
+        day = next(v for v in b.index if v.startswith(year))
+        i = b.index.get_loc(day)
+        trades = orders[orders.time.str.startswith(day[:10])]
+        net = trades.filled.where(trades.action == "open", -trades.filled)
+        change = net.groupby(trades.security).sum().reindex(positions.columns, fill_value=0)
+        assert (positions.iloc[i] == positions.iloc[i - 1] + change).all()
+        assert b.cash.iloc[i] == pytest.approx(
+            b.cash.iloc[i - 1] - (net * trades.price + trades.commission).sum()
+        )
     assert "allocation" in run("05", MATRIX["M"], matrix_pool="M", ok=False)
 
 
@@ -888,17 +906,22 @@ def test_cash_control(allocation, group):
     reference = run(group, MATRIX["G"], matrix_pool="G")
     cash = run(group, MATRIX["N"], matrix_pool="N")
     for table in ("orders", "positions"):
-        assert D not in set(pd.read_parquet(cash / f"data/{table}.parquet").security)
+        actual = pd.read_parquet(cash / f"data/{table}.parquet")
+        assert set(actual.security) == set(MATRIX["F"])
+    detail = pd.read_parquet(cash / "extensions/allocation/data.parquet")
+    meal = detail.security.eq(D).tolist()
     signals = events(cash)
     assert signals[0]["weight"] == 0
     assert signals[0]["cash_target"] > 0
     for pos, (g, n) in enumerate(zip(events(reference), signals, strict=True)):
-        if pos % 5 == 0:
+        if meal[pos]:
             assert n["security_daily_pnl"] == 0
         assert n.get("asof") == g.get("asof")
         if g.get("asof"):
             assert n["scale"] == g["scale"]
-            assert n["weight"] == (g["weight"] if pos % 5 else 0)
+            if meal[pos]:
+                assert n["meal_target"] == g["weight"]
+            assert n["weight"] == (0 if meal[pos] else g["weight"])
             assert n["cash_target"] == pytest.approx(1 - g["scale"] + n["meal_target"])
     if group == "01":
         assert signals[0]["cash_target"] == pytest.approx(.2)
@@ -930,10 +953,25 @@ def test_matrix_plan(allocation, repo_root):
         for group in ("01", "02", "03", "04"):
             scene["allocation_group"] = group
             (root / "baseline.json").write_text(json.dumps(scene))
-            for row in cli(root, *command)["scenarios"]:
+            expanded = cli(root, *command)["scenarios"]
+            assert len(expanded) == 4
+            assert {row["scenario_id"]: (
+                row["params"]["commission"], row["params"]["minimum_fee"],
+                row["params"]["one_way_slippage"], row["params"]["execution"]["additional_delay_days"]
+            ) for row in expanded} == {
+                "baseline": (.0001, 5, .0005, 0), "commission": (.0002, 10, .0005, 0),
+                "slippage": (.0001, 5, .001, 0), "delay": (.0001, 5, .0005, 1),
+            }
+            for row in expanded:
                 params = row["params"]
                 ids.add((params["matrix_pool"], params["allocation_group"], params["scenario_id"]))
     assert len(ids) == 160
     scene["calendar"].pop(-2)
     (root / "baseline.json").write_text(json.dumps(scene))
     assert "invalid allocation" in cli(root, *command, ok=False)
+
+
+@pytest.mark.parametrize("allocation", ["missing_meal"], indirect=True)
+def test_cash_missing_day(allocation):
+    _, run = allocation
+    assert "calendar" in run("04", MATRIX["N"], matrix_pool="N", ok=False)
