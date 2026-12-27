@@ -136,7 +136,8 @@ def plan(args):
         if args.funding or args.calibration:
             raise ValueError("incompatible annual mode")
         from .continuous_paths import design
-        return dict(**design(), sources=identity(), cases=policies(), examples=diagnostic(dict(examples=True))["examples"])
+        from .continuous_report import examples
+        return dict(**design(), illustration=examples(), sources=identity(), cases=policies(), examples=diagnostic(dict(examples=True))["examples"])
     cases, original = matrix()
     if args.funding:
         cases, original = funding_cases(), list(BASES)
@@ -175,6 +176,7 @@ def register(commands):
     cmd.add_argument("--reuse", type=Path)
     cmd.add_argument("--multiyear",action="store_true")
     cmd.add_argument("--sample",action="store_true")
+    cmd.add_argument("--calibrate",action="store_true")
     cmd.add_argument("--years",type=int,choices=(0,5,10))
     cmd.set_defaults(handler=run)
     replay = commands.add_parser("guard-replay")
@@ -231,7 +233,7 @@ def run(args):
     if args.multiyear:
         from .continuous_batch import run as continuous_run
         return continuous_run(args)
-    if args.sample or args.years is not None:
+    if args.calibrate or args.sample or args.years is not None:
         raise ValueError("missing multiyear mode")
     import time
     folder, seeds = args.workspace, args.seed

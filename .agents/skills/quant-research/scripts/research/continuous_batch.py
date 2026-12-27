@@ -1,5 +1,7 @@
 """One market per path, one immutable checkpoint per completed path."""
 import time
+from math import floor, fsum
+from .continuous_checks import metrics, validate
 
 from .guard_cli import diagnostic, digest, save, verified
 from .guard_batch import identity, policies
@@ -21,6 +23,7 @@ def worker(request,strategy):
                 raise ValueError("market changed during execution")
             summary = dict(result["summary"],market=digest(evidence),ledger=digest(result["daily"]),
                            kind=result["kind"],years=path["years"],key=key)
+            summary.update(metrics(result,not path["years"],request["calibrate"]))
             rows[key] = dict(summary,proof=digest(summary))
         results[str(path["seed"])] = dict(path=path,market=evidence,rows=rows)
         if request.get("stream"):
@@ -59,11 +62,12 @@ def check(row,header,path):
                 or len(item.get("ledger",""))!=64
                 or item.get("proof")!=digest({k:v for k,v in item.items() if k!="proof"})):
             raise ValueError("continuous ledger mismatch")
+        validate(item)
 
 
 def load(folder,header,seed):
     row = verified(folder/f"{seed}.json")
-    check(row,header,scenario(header["years"],seed))
+    check(row,header,scenario(header["years"],seed,header["calibrate"]))
     return row
 
 
@@ -78,19 +82,57 @@ def reproduce(args,header):
     return dict(daily=result["daily"],evidence=expected)
 
 
+def calibration(folder,header):
+    source = verified(folder/"manifest.json")
+    if (not source.get("calibrate") or not header["years"] or source["cases"]!={
+            k:k for k in header["cases"] if k.split(":")[1] in tuple("DEFGHIJK")}
+            or any(source[k]!=header[k] for k in ("sample","years","snapshot","start","cost","sources","multiyear"))):
+        raise ValueError("calibration mismatch")
+    seeds = sorted(int(p.stem) for p in folder.glob("*.json") if p.stem!="manifest")
+    if not seeds or (not source["sample"] and seeds!=list(range(50))):
+        raise ValueError("incomplete calibration")
+    balances = {k:[] for k in source["cases"]}
+    stamps = {}
+    for seed in seeds:
+        record = load(folder,source,seed)
+        stamps[str(seed)] = digest(record)
+        for key,r in record["rows"].items():
+            log = r["debt_log"]
+            if (len(log)!=record["market"]["sessions"] or sum(d for _,_,d in log)!=r["days"]
+                    or abs(fsum(b*d for _,b,d in log)-r["debt_days"])>.005):
+                raise ValueError("daily debt mismatch")
+            balances[key].append((r["debt_days"],r["days"]))
+    amounts,controls = {},{}
+    for key,values in balances.items():
+        amount = floor(fsum(v for v,_ in values)/sum(d for _,d in values)+.5)
+        amounts[key] = amount
+        rule = {0:"A",350000:"B",700000:"C"}.get(amount,f"fixed-{amount}")
+        controls[key] = key.split(":")[0]+":"+rule
+    return dict(amounts=amounts,controls=controls,source=digest(source),paths=stamps)
+
+
 def run(args):
     seeds, folder = args.seed,args.workspace
-    if (args.funding or args.reuse or args.calibration or args.start!="2024-01-02"
+    if (args.funding or args.reuse or (args.calibrate and (not args.years or args.calibration)) or args.start!="2024-01-02"
             or args.years is None or (args.years and args.cost!="normal")
             or not args.sample and (args.snapshot!=SOURCE or args.case)):
         raise ValueError("invalid continuous mode")
     cases = policies()
+    if args.calibrate:
+        cases = {k:k for k in cases if k[-1] in "DEFGHIJK"}
     keys = args.case or list(cases)
     if len(set(seeds))!=len(seeds) or len(set(keys))!=len(keys):
         raise ValueError("duplicate seed or case")
-    paths = [scenario(args.years,s) for s in seeds]
-    header = dict(multiyear=True,start=args.start,snapshot=args.snapshot,cost=args.cost,
+    paths = [scenario(args.years,s,args.calibrate) for s in seeds]
+    header = dict(multiyear=True,calibrate=args.calibrate,start=args.start,snapshot=args.snapshot,cost=args.cost,
                   years=args.years,sample=args.sample,sources=identity(),cases={k:cases[k] for k in keys})
+    if args.calibration:
+        proof = calibration(args.calibration,header)
+        header["calibration"] = proof
+        for key in proof["controls"].values():
+            header["cases"][key] = key
+    elif args.years and not args.sample and not args.calibrate:
+        raise ValueError("missing calibration")
     folder.mkdir(parents=True,exist_ok=True)
     manifest = folder/"manifest.json"
     if manifest.exists():

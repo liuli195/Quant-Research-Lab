@@ -171,6 +171,11 @@ def test_paths(allocation):
     root, _ = allocation
     source = snapshot(root)
     plan = cli(root, ANALYSIS, "guard-plan", "--multiyear")
+    sample = plan["illustration"]
+    assert sample["check"]["original"]["ok"] and not sample["check"]["opening"]["ok"]
+    assert sample["check"]["opening"]["gap"]==80000
+    assert sample["duplicate"]["status"]=="ambiguous" and sample["outside"]["status"]=="outside"
+    assert sample["endpoint"]["residual"]==0 and sample["tail"]==1.5
     assert plan["logical"] == 48096 and plan["runs"] == 46092
     assert len(plan["paths"]["5"]) == 1000
     assert plan["paths"]["10"][-1]["events"][-1]["year"] == 10
@@ -215,3 +220,49 @@ def test_checkpoint(allocation):
     file = folder/"-1.json"
     alter(file,lambda data:data["rows"]["fixed:B"].pop("ledger"))
     assert "mismatch" in run_paths(root,source,folder,0,*small,ok=False)
+
+
+def report(root, folder, out, *args, ok=True):
+    return cli(root, ANALYSIS, "guard-report", "--workspace", folder,"--out",out,*args,ok=ok)
+
+
+def test_comparison(allocation):
+    root, _ = allocation
+    source = snapshot(root)
+    cal, folder = root/"cal",root/"study"
+    sample = ("--sample","--seed","0")
+    run_paths(root,source,cal,5,*sample,"--calibrate","--case","fixed:D")
+    with_cal = ("--calibration",cal)
+    options = (*sample,*with_cal,"--case","fixed:B","--case","fixed:A","--case","fixed:C","--case","fixed:D")
+    run_paths(root,source,folder,5,*options)
+    manifest = json.loads((folder/"manifest.json").read_text())
+    assert manifest["calibration"]["amounts"]["fixed:D"]>=0
+    assert json.loads((cal/"0.json").read_text())["path"]["rng"]!=0
+    assert "sample" in report(root,folder,root/"bad",*with_cal,ok=False)
+    out = root/"result.json"
+    report(root,folder,out,*sample,*with_cal)
+    data = json.loads(out.read_text())
+    assert data["sample"] and data["groups"]["normal"]["pairs"]["fixed:D/fixed:B"]["interval"] is None
+    assert data["groups"]["normal"]["cases"]["fixed:B"]["tail"] is None
+    run_paths(root,source,folder,5,*options,"--seed","1")
+    assert manifest==json.loads((folder/"manifest.json").read_text())
+    out2 = root/"more.json"
+    report(root,folder,out2,*sample,*with_cal,"--seed","1")
+    pair = json.loads(out2.read_text())["groups"]["normal"]["pairs"]["fixed:D/fixed:B"]
+    assert len(pair["interval"])==2
+    assert pair["paths"]==2 and pair["coverage"]<=1
+    detail = replay(root,folder,0,"fixed:B")
+    checks = detail["evidence"]["rows"]["fixed:B"]["checks"]
+    assert len(checks["years"])==5 and len(checks["rolling"])==60
+    assert checks["years"][1]["base"] == checks["years"][0]["end"]
+    assert checks["rolling"][0]["partial"]
+    file = folder/"0.json"
+    original = file.read_bytes()
+    alter(file,lambda data:data["rows"]["fixed:B"].update(net=0))
+    assert "mismatch" in report(root,folder,root/"bad",*sample,*with_cal,ok=False)
+    file.write_bytes(original)
+    alter(file,lambda data:data["rows"].pop("fixed:B"))
+    assert "mismatch" in report(root,folder,root/"bad",*sample,*with_cal,ok=False)
+    file.write_bytes(original)
+    report(root,folder,root/"again",*sample,*with_cal)
+    assert json.loads((root/"again").read_text())==data
