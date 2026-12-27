@@ -1,6 +1,7 @@
 """M09 financing diagnostics on the shared order runtime. All money in yuan."""
 from dataclasses import dataclass
 import allocation
+import funding as dynamic
 import protection as p
 from scripts.research.local_quant_research.contracts import SegmentView
 import numpy as np
@@ -69,6 +70,8 @@ def costs(mode):
 @njit
 def place(view, inputs, params, state, trace, orders):
     i = view.row
+    if state[1][6]:
+        return dynamic.prepare(view, inputs, params, state, trace, orders)
     targets = inputs[2]
     limit = state[1][0]
     cap, credit, action = 1., limit, 0.
@@ -128,9 +131,12 @@ def close_day(view, inputs, params, state, trace, orders):
     i = view.row
     flow = trace[2][i]
     limit = state[1][0]
-    debt = limit if not i else trace[2][i-1, 2]
+    debt = state[1][7] if not i else trace[2][i-1, 2]
     # Sales repay first. A new draw can only fund an executed purchase.
     paid = min(debt, max(0., flow[0]))
+    if state[1][6]:
+        due = max(0., debt - trace[4][i, 1])
+        paid = max(paid, min(due, max(0., view.cash - limit + debt)))
     locked = limit - debt + paid
     drawn = max(0., locked - view.cash)
     flow[2] = debt - paid + drawn
@@ -139,15 +145,22 @@ def close_day(view, inputs, params, state, trace, orders):
     flow[11] = view.value
     flow[12] = view.cash
     cash = view.cash - limit + flow[2]
+    if state[1][6]:
+        dynamic.close(i, inputs, params, state, trace)
+        return
     exhausted = cash < 100*np.min(inputs[0][i, :, 0]) + params[1]
     if not params[4]:
-        p.decide(i, trace[3], trace[2], state[3], state[1], np.any(view.positions[:6] > 0),
+        p.decide(i, trace[3], trace[2], state[3], state[1][:6], np.any(view.positions[:6] > 0),
                  exhausted, state[2][0] > 0)
     else:
         p.delayed_clock(i, state, trace, exhausted, np.any(view.positions[:6] > 0))
 
 
-def execute(m, limit, mode, protection=(0,0,0,0), shadow=None, frozen=None):
+def execute(m, limit, mode, protection=(0,0,0,0), shadow=None, frozen=None, funding=None):
+    initial = limit
+    code = ("D", "E", "F", "G").index(funding)+1 if funding in ("D", "E", "F", "G") else 0
+    if code:
+        limit = 700000
     bars, units, claims = m.bars, m.units, m.claims
     columns = SYMBOLS + tuple(f"claim{k}" for k in range(len(claims)))
     n = len(columns)
@@ -169,17 +182,21 @@ def execute(m, limit, mode, protection=(0,0,0,0), shadow=None, frozen=None):
     program = OrderProgram(
         "guard", place, fill, close_day, (bars, units, targets, claims),
         costs(mode if frozen is not None else ("normal" if mode == "delay" else mode)),
-        (np.zeros(len(claims)), np.array([limit, rule, line/100, wait, defer, OWN+BANK+limit], dtype=float),
-         np.zeros(1), shadow, frozen_limits, np.zeros(6), frozen_states, np.array([-1]), targets.copy()),
+        (np.zeros(len(claims)), np.array([limit, rule, line/100, wait, defer, OWN+BANK+(0 if code else limit),
+                                            code, initial, OWN, BANK, BANK_RATE, BROKER_RATE], dtype=float),
+         np.zeros(1), shadow, frozen_limits, np.zeros(6), frozen_states, np.array([-1]), targets.copy(),
+         np.append((m.dates-m.dates[0]).days.to_numpy(), (m.end-m.dates[0]).days)),
         dict(decision=np.zeros_like(targets, dtype=int), current=np.zeros_like(targets),
              flows=np.zeros((len(targets), 13)), book=decisions, caps=limits, frozen=np.zeros_like(targets)), buffer)
     run = run_vectorbt(ledger, program)
     if mode == "delay" and frozen is None:
         shifted = np.full_like(targets, np.nan)
         active = run.trace["decision"][:-1, 0] > 1
+        if code:
+            active = limits[:-1, 2] > 0
         shifted[1:][active] = run.trace["frozen"][:-1][active]
-        shifted_limits = np.vstack(([1., limit, 0.], limits[:-1]))
-        return execute(m, limit, mode, protection, shadow, (shifted, shifted_limits, decisions))
+        shifted_limits = np.vstack(([1., initial, 0.], limits[:-1]))
+        return execute(m, initial, mode, protection, shadow, (shifted, shifted_limits, decisions), funding)
     return run.trace
 
 
@@ -196,10 +213,13 @@ def reference(m, limit, mode):
                             trend.to_numpy()[-len(values):]))
 
 
-def evaluate(m, limit, mode, protection=(0,0,0,0), shadow=None):
+def evaluate(m, limit, mode, protection=(0,0,0,0), shadow=None, funding=None):
     if protection[0] and shadow is None:
         shadow = reference(m, limit, mode)
-    trace = execute(m, limit, mode, protection, shadow)
+    trace = execute(m, limit, mode, protection, shadow, funding=funding)
+    initial = limit
+    if funding in ("D", "E", "F", "G"):
+        limit = 700000
     daily = []
     debt_days = 0.
     rate, minimum, slip, _, _ = costs(mode)
@@ -248,8 +268,15 @@ def evaluate(m, limit, mode, protection=(0,0,0,0), shadow=None):
                    bank_interest=bank_interest, broker_interest=broker_interest,
                    warning=first(1.5), risk=risk, settlement=settlement,
                    success=bool(net >= OWN and not failed and not unpaid))
-    return dict(kind="M09-year/1", snapshot=m.source, start=daily[0]["day"], broker=limit,
-                cost=mode, symbols=SYMBOLS, daily=daily, summary=summary)
+    if funding:
+        for i, d in enumerate(daily):
+            d.update(target=float(trace["caps"][i, 1]), sold=float(trace["flows"][i, 0]),
+                     excess=float(max(0., d["broker"] - trace["caps"][i, 1])),
+                     scheduled=bool(trace["caps"][i, 2]))
+            d["reference"] -= limit - initial
+    return dict(kind="M09-year/1", snapshot=m.source, start=daily[0]["day"], broker=initial,
+                cost=mode, symbols=SYMBOLS, daily=daily, summary=summary,
+                **(dict(funding=funding, limit=limit) if funding else {}))
 
 class Financing(allocation.Allocation):
     descriptor = allocation.StrategyDescriptor("strategy-002", "guard/1", ("guard",), {"frequency": "1d"})
@@ -264,7 +291,7 @@ class Financing(allocation.Allocation):
     def diagnostic(self, request):
         policy = tuple(request[k] for k in ("rule", "line", "wait", "defer"))
         return evaluate(history(request["snapshot"], request["start"]), request["broker"],
-                        request["cost"], policy)
+                        request["cost"], policy, funding=request.get("funding"))
 
 
 MODULE = Financing()

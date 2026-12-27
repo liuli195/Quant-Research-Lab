@@ -64,17 +64,64 @@ def diagnostic(request, timeout=120, worker="scripts.research.guard_cli"):
         return dict(json.loads(proc.stdout), sources=sources, request=request)
 
 
+def funding_amount(scheme):
+    if scheme in ("D", "F"):
+        return 350000
+    if scheme in ("E", "G"):
+        return 0
+    if scheme.startswith("fixed-"):
+        value = int(scheme[6:])
+        if 0 <= value <= 700000 and scheme == f"fixed-{value}":
+            return value
+    raise ValueError("invalid funding")
+
+
 def run(args):
+    if args.funding:
+        if args.rule or args.line or args.wait or args.defer:
+            raise ValueError("funding excludes protection")
+        args.broker = funding_amount(args.funding)
+    elif args.broker not in (0, 350000, 700000):
+        raise ValueError("invalid fixed broker")
     request = dict(snapshot=args.snapshot, start=args.start, broker=args.broker, cost=args.cost)
     if bool(args.rule) != bool(args.line) or (not args.rule and (args.wait or args.defer)) or (not args.broker and args.defer):
         raise ValueError("inapplicable protection settings")
     request.update(rule=args.rule, line=args.line, wait=args.wait, defer=args.defer)
+    if args.funding:
+        request["funding"] = args.funding
     result = diagnostic(request)
     save(args.out, result)
     return result["summary"]
 
 
+def check_funding(data):
+    from datetime import date
+
+    initial = funding_amount(data["funding"])
+    limit = initial if data["funding"].startswith("fixed-") else 700000
+    if data["broker"] != initial or data["limit"] != limit:
+        raise ValueError("invalid funding balance")
+    start = expected = date.fromisoformat(data["start"])
+    debt_days = 0.
+    previous = initial
+    for row in data["daily"]:
+        day = date.fromisoformat(row["day"])
+        until = date.fromisoformat(row["through"])
+        if (day != expected or until < day or row["bank"] != 300000
+                or not -.005 <= row["broker"] <= limit+.005 or not 0 <= row["target"] <= limit
+                or not 0 <= row["repaid"] <= previous+.005
+                or not 0 <= row["drawn"] <= row["bought"]+.005):
+            raise ValueError("invalid financing balance")
+        debt_days += row["broker"] * (until-day).days
+        if (row["broker_interest"] != round(debt_days * .04/365, 2)
+                or row["bank_interest"] != round(12000 * (until-start).days/365, 2)):
+            raise ValueError("financing interest mismatch")
+        expected, previous = until, row["broker"]
+
+
 def check(data):
+    if "funding" in data:
+        check_funding(data)
     previous = data["broker"]
     for d in data["daily"]:
         debt = d["bank"] + d["broker"] + d["bank_interest"] + d["broker_interest"]
@@ -119,7 +166,9 @@ def register_guard(commands):
     cmd = commands.add_parser("guard-run")
     cmd.add_argument("--snapshot", required=True)
     cmd.add_argument("--start", required=True)
-    cmd.add_argument("--broker", type=int, required=True, choices=(0, 350000, 700000))
+    source = cmd.add_mutually_exclusive_group(required=True)
+    source.add_argument("--broker", type=int)
+    source.add_argument("--funding")
     cmd.add_argument("--cost", choices=("normal", "commission", "slippage", "delay"), default="normal")
     cmd.add_argument("--rule", type=int, choices=range(7), default=0)
     cmd.add_argument("--line", type=int, choices=(5,6,7,8), default=0)
