@@ -106,7 +106,10 @@ def batch(request, strategy):
         draw = daily_prices/np.maximum.accumulate(daily_prices, axis=0)-1
         limits = np.sum(np.any(m.bars[:,:,0] <= m.bars[:,:,4], axis=1))
         refs, rows = {}, {}
-        for key, (broker, *policy) in request["cases"].items():
+        cases = request["cases"]
+        if path == request["paths"][0]:
+            cases = {**cases, **request.get("preflight", {})}
+        for key, (broker, *policy) in cases.items():
             cost = request["cost"]
             if policy[0] and broker not in refs:
                 refs[broker] = strategy.reference(m, broker, cost)
@@ -116,7 +119,7 @@ def batch(request, strategy):
             nav = np.array([500000.] + [d["equity"] for d in days])
             risk = np.array([800000.+broker] + [d["reference"] for d in days])
             drawdown = 1 - risk/np.maximum.accumulate(risk)
-            exits = [] if scheme else [i for i,d in enumerate(days) if d["flat_day"] == i]
+            exits = [i for i,d in enumerate(days) if d["flat_day"] == i]
             def first(predicate):
                 return next((i for i,d in enumerate(days) if predicate(d)), None)
             # Difference in trading P&L while fully out, including a missed rebound.

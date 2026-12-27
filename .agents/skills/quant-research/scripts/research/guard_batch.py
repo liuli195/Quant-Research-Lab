@@ -183,11 +183,26 @@ def run(args):
         else:
             todo.append(path)
     started = time.monotonic()
+    # Verify the three old policies once per workspace before importing the first row.
+    receipt = folder / "preflight.json"
+    preflight = {}
+    if prior:
+        if receipt.exists():
+            proof = verified(receipt)
+            if proof["batch"] != digest(manifest):
+                raise ValueError("baseline preflight mismatch")
+            sample = load_row(args.reuse, prior, proof["seed"])
+            if proof["sample"] != digest(sample):
+                raise ValueError("baseline result mismatch")
+        else:
+            if len(todo) != len(paths):
+                raise ValueError("missing baseline preflight")
+            preflight = {k: manifest["cases"][k] for k in BASES}
     for i in range(0, len(todo), 8):
         chunk = todo[i:i+8]
         try:
             work = {k:v for k,v in manifest["cases"].items() if not prior or k not in BASES}
-            response = diagnostic(dict(manifest, cases=work, paths=chunk), timeout=1800, worker="scripts.research.guard_batch")
+            response = diagnostic(dict(manifest, cases=work, paths=chunk, preflight=preflight), timeout=1800, worker="scripts.research.guard_batch")
             if manifest["sources"] != identity() or any(
                     manifest["sources"][k] != v for k,v in response["sources"].items()):
                 raise ValueError("source mismatch")
@@ -195,7 +210,13 @@ def run(args):
                 seed = path["seed"]
                 row = response["results"][str(seed)]
                 if prior:
+                    if preflight and not set(BASES).issubset(row["rows"]):
+                        raise ValueError("missing baseline results")
                     import_bases(args.reuse, prior, seed, row)
+                    if preflight:
+                        save(receipt, dict(batch=digest(manifest), seed=seed,
+                                           sample=digest(load_row(args.reuse, prior, seed))))
+                        preflight = {}
                 if row["path"] != path or set(row["rows"]) != set(keys):
                     raise ValueError("output mismatch")
                 save(folder/f"{seed}.json", dict(row, batch=digest(manifest)))

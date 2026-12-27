@@ -117,6 +117,17 @@ def test_seven(allocation):
         "--case", "0-base", "--case", "35-base", "--case", "70-base")
     folder = root / "seven"
     batch = [*args, "--workspace", folder, "--funding", "--reuse", old]
+    import json
+    import hashlib
+    original = (old / "-1.json").read_text()
+    row = json.loads(original)
+    row.pop("digest")
+    row["rows"]["35-base"]["broker_interest"] += 1
+    row["digest"] = hashlib.sha256(json.dumps(row, sort_keys=True).encode()).hexdigest()
+    (old / "-1.json").write_text(json.dumps(row))
+    assert "baseline result mismatch" in cli(root, ANALYSIS, "guard-batch", *batch, ok=False)
+    assert not (folder / "-1.json").exists()
+    (old / "-1.json").write_text(original)
     assert cli(root, ANALYSIS, "guard-batch", *batch)["imported"] == 3
     assert cli(root, ANALYSIS, "guard-batch", *batch)["reused"] == 1
     for key in ("A", "G"):
