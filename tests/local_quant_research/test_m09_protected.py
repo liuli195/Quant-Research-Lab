@@ -624,6 +624,10 @@ def test_recovery_batch(allocation):
     assert result["groups"]["stress"]["cases"]["08"]["paths"]==1
     assert result["common"]["06"]["cases"]["08"]["paths"]==1
     assert result["groups"]["normal"]["cases"]["08"]["reexit"]["5"]["rate"] is None
+    events = json.loads(original.read_bytes())["path"]["events"]
+    assert set(result["by_shock"])=={event["family"] for event in events}
+    for comparison in result["by_shock"].values():
+        assert len(comparison["pairs"])==24 and comparison["cases"]["08"]["paths"]==1
     check_recovery(result,json.loads(original.read_bytes()),partial)
     previous = json.loads(proof.read_bytes())["groups"]["all"]["cases"]
     for key in ("01","02","05","06"):
@@ -661,6 +665,9 @@ def check_recovery(result,case,other):
             assert pair["new_failures"]==sum(not b and r["minimum"]<=0 for b,r in zip(base,rows))
         calendar = case["calendar"]
         episodes = case["audit"][key]["episodes"]
+        for data in (case,other):
+            detail = result["details"][str(data["path"]["seed"])]["accounts"][name]
+            assert detail["exit_count"]==len(data["audit"][key]["episodes"])
         buys = [e for e in episodes if e["cash"]]
         waits = [calendar.index(e["cash"])-calendar.index(e["exit"]) for e in buys]
         assert stats["unreturned"]==len(episodes)-len(buys)

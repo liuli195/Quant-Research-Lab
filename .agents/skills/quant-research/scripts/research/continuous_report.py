@@ -318,8 +318,9 @@ def report(args,header):
             details[str(seed)] = compact_path(rows)
             if reentry:
                 details[str(seed)].update(equivalent=record["equivalent"],accounts={
-                    k:{field:r[field] for field in ("net","minimum","insolvent","drawdown","pass",
-                                                    "bank_interest","broker_interest","trading_cost")}
+                    k:dict(exit_count=r["audit"]["exit_count"], **{
+                        field:r[field] for field in ("net","minimum","insolvent","drawdown","pass",
+                                                 "bank_interest","broker_interest","trading_cost")})
                     for k,r in rows.items()})
         else:
             details[str(seed)] = dict(estimates={} if protected else estimates(rows,controls),
@@ -368,7 +369,7 @@ def report(args,header):
         stress = [row for family in families if family!="normal" for row in groups[family]]
         if stress:
             summaries["stress"] = group(stress,keys,contrasts,False)
-        extra.update(common=common,without_paths=recovery.sensitivity(indexed,contrasts),
+        extra.update(by_shock={},common=common,without_paths=recovery.sensitivity(indexed,contrasts),
                      focus={k:details[k] for k in ("763","799") if k in details},
                      recovery_note="实际卖清后首次买回的次日开始观察，主看5个交易日内再清仓。观察期不足单列。"
                                    "利润保留率按各组平均利润除以无保护组正的平均利润。空值表示样本不足或未恢复。")
@@ -380,6 +381,9 @@ def report(args,header):
                                  for a,b in contrasts}
     without_shock = {}
     for shock in sorted(set().union(*shocks.values())):
+        if reentry:
+            affected = [indexed[k] for k,events in shocks.items() if shock in events]
+            extra["by_shock"][shock] = group(affected,keys,contrasts,False)
         remaining = [indexed[k] for k in shocks if shock not in shocks[k]]
         without_shock[shock] = dict(paths=len(remaining),net={
             a+"/"+b:average(r[a]["net"]-r[b]["net"] for r in remaining) for a,b in contrasts})
