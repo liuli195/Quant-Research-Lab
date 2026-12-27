@@ -6,7 +6,7 @@ import numpy as np
 from .guard_batch import identity, policies
 from .guard_cli import digest, save, verified
 from .guard_report import average, PRINCIPAL
-from .continuous_batch import calibration, load
+from .continuous_batch import FIXED, calibration, load
 from .continuous_paths import SOURCE
 
 
@@ -40,7 +40,7 @@ def estimates(rows,controls):
             if cap!=env:
                 continue
             if scheme in tuple("ABC"):
-                points["ABC".index(scheme)*350000] = candidate
+                points[next(n for n,k in FIXED.items() if k==scheme)] = candidate
             elif scheme.startswith("fixed-"):
                 points[int(scheme[6:])] = candidate
         output[key] = estimate(r,points)
@@ -82,13 +82,25 @@ def observations(row):
             yield name+"_"+line, all(w[line]["ok"] for w in full) if full else None
 
 
+def outcomes(a,b):
+    return dict(near=max(a["arrears"],b["arrears"])<=.005 and
+                abs(round(a["broker_interest"]-b["broker_interest"],2))<=100,
+                saved=a["book_success"] and not b["book_success"],
+                harmed=b["book_success"] and not a["book_success"],net=a["net"]-b["net"])
+
+
+def coverage(values):
+    eligible = [r for r in values if r["near"]]
+    return dict(paths=len(values),near=len(eligible),coverage=len(eligible)/len(values),
+                near_net=average(r["net"] for r in eligible),interval=None,
+                saved=sum(r["saved"] for r in values),harmed=sum(r["harmed"] for r in values))
+
+
 def compare(a,b):
     result = {k:a[k]-b[k] for k in ("net","broker_interest","bank_interest","average_debt",
                                       "trading_cost","drawdown","interest_sales","constrained")}
     result["equal_interest"] = result["net"]+result["broker_interest"]+result["bank_interest"]
-    result["near"] = max(a["arrears"],b["arrears"])<=.005 and abs(round(result["broker_interest"],2))<=100
-    result["saved"] = a["book_success"] and not b["book_success"]
-    result["harmed"] = b["book_success"] and not a["book_success"]
+    result.update(outcomes(a,b))
     for label in ("months","years"):
         def contributions(r):
             data = r["checks"][label]
@@ -115,7 +127,12 @@ def examples():
     def point(x):
         return dict(arrears=0,insolvent=False,net=PRINCIPAL+x,broker_interest=x)
     refs = {0:point(0),350000:point(14000)}
-    return dict(check=case,endpoint=estimate(point(14000),refs),outside=estimate(point(20000),refs),
+    from .continuous_checks import recoveries
+    win = dict(point(100),book_success=True)
+    lose = dict(point(0),book_success=False,net=490000)
+    costly = dict(win,broker_interest=201)
+    rescue = coverage([outcomes(win,lose),outcomes(lose,costly),outcomes(lose,costly)])
+    return dict(check=case,rescue=rescue,open_loss=recoveries(np.array([500000,800000,720000])),endpoint=estimate(point(14000),refs),outside=estimate(point(20000),refs),
                 duplicate=estimate(point(14000),dict(refs)|{700000:point(14000)}),
                 tail=worst_percent(range(1,201)))
 
@@ -142,11 +159,8 @@ def group(records,keys,contrasts,bootstrap=True):
     comparisons = {}
     for left,right in contrasts:
         values = [compare(r[left],r[right]) for r in records]
-        eligible = [r for r in values if r["near"]]
         stats = {k:average(r[k] for r in values) for k in values[0]}
-        stats.update(paths=n,near=len(eligible),coverage=len(eligible)/n,
-                     near_net=average(r["net"] for r in eligible),interval=None,
-                     saved=sum(r["saved"] for r in values),harmed=sum(r["harmed"] for r in values))
+        stats.update(coverage(values))
         comparisons[left+"/"+right] = stats
     if bootstrap and n>=2 and comparisons:
         # Each draw selects paired whole paths, shared across all contrasts.
@@ -180,6 +194,7 @@ def report(args,header):
         raise ValueError("duplicate seed")
     contrasts = list(pairs(keys,controls))
     stamps,details,groups = {},{},defaultdict(list)
+    shocks = {}
     for seed in seeds:
         record = load(args.workspace,header,seed)
         stamps[str(seed)] = digest(record)
@@ -192,6 +207,7 @@ def report(args,header):
         groups[path["family"]].append(rows)
         details[str(seed)] = dict(estimates=estimates(rows,controls),
                                   contrasts={a+"/"+b:compare(rows[a],rows[b]) for a,b in contrasts})
+        shocks[str(seed)] = {e["family"] for e in path["events"]}
         if path["events"]:
             flavor = "locked" if any(e["family"]=="locked" for e in path["events"]) else "smooth"
             groups[flavor].append(rows)
@@ -219,7 +235,12 @@ def report(args,header):
         if remaining:
             omissions[family] = {a+"/"+b:average(r[a]["net"]-r[b]["net"] for r in remaining)
                                  for a,b in contrasts}
-    save(args.out,dict(sample=args.sample,manifest=header,groups=summaries,without=omissions,
+    without_shock = {}
+    for shock in sorted(set().union(*shocks.values())):
+        remaining = [details[k]["contrasts"] for k in shocks if shock not in shocks[k]]
+        without_shock[shock] = dict(paths=len(remaining),net={
+            name:average(r[name]["net"] for r in remaining) for name in next(iter(details.values()))["contrasts"]})
+    save(args.out,dict(without_shock=without_shock,sample=args.sample,manifest=header,groups=summaries,without=omissions,
                        fingerprints=stamps,details=details,
                        notice="连续持有，年度只检查。两笔各4%，担保折算和续借为研究假设。模拟频率不代表真实概率。"
                        "同息估算的剩余项含费用、路径和估算误差。利息与平均借款非独立证据。"

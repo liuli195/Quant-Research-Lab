@@ -8,6 +8,9 @@ from .guard_batch import identity, policies
 from .continuous_paths import END, SOURCE, fingerprint, generate, scenario
 
 
+FIXED = {0:"A",350000:"B",700000:"C"}
+
+
 def worker(request,strategy):
     from sys import platform
     source = strategy.market(request["snapshot"],request["start"],END)
@@ -106,7 +109,7 @@ def calibration(folder,header):
     for key,values in balances.items():
         amount = floor(fsum(v for v,_ in values)/sum(d for _,d in values)+.5)
         amounts[key] = amount
-        rule = {0:"A",350000:"B",700000:"C"}.get(amount,f"fixed-{amount}")
+        rule = FIXED.get(amount,f"fixed-{amount}")
         controls[key] = key.split(":")[0]+":"+rule
     return dict(amounts=amounts,controls=controls,source=digest(source),paths=stamps)
 

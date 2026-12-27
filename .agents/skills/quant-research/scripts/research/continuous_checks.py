@@ -41,6 +41,15 @@ def windows(days,dates,history):
     return dict(years=years,anniversaries=anniversaries,rolling=rolling,months=changes)
 
 
+def recoveries(balances):
+    high = np.maximum.accumulate(balances)
+    peaks = np.flatnonzero(balances==high)
+    longest = int(np.max(np.diff(peaks),initial=1)-1)
+    pending = len(balances)-1-int(peaks[-1])
+    return dict(drawdown=float(np.max(1-balances/high)),recovered_longest=longest,
+                recovery=None if pending else longest,underwater=pending)
+
+
 def metrics(result,history,calibration):
     days = result["daily"]
     for r in days:
@@ -54,10 +63,6 @@ def metrics(result,history,calibration):
         return fsum(d[field] for d in days)
     net = last["equity"]
     balances = np.array([PRINCIPAL]+[r["equity"] for r in days])
-    high = np.maximum.accumulate(balances)
-    peaks = np.flatnonzero(balances==high)
-    recovery = int(np.max(np.diff(peaks),initial=1)-1)
-    open_loss = len(days)-int(peaks[-1])
     fee = total("fee")
     interest = last["broker_interest"]+last["bank_interest"]
     checks = windows(days,dates,history)
@@ -67,13 +72,13 @@ def metrics(result,history,calibration):
                  bank_paid=total("bank_paid"),broker_paid=total("broker_paid"),
                  unpaid=last["bank_unpaid"]+last["broker_unpaid"],arrears=max(r["overdue"] for r in days),
                  profit=net-PRINCIPAL,annual=(net/PRINCIPAL)**(365/length)-1 if net>0 else None,
-                 drawdown=float(np.max(1-balances/high)),recovered_longest=recovery,
-                 recovery=None if open_loss else recovery,underwater=open_loss,
+                 **recoveries(balances),
                  insolvent=bool(balances.min()<=0),minimum=float(balances.min()),
                  efficiency=(net-PRINCIPAL)/interest if debt_days>0 else None,
                  borrowed=total("drawn"),repaid=total("repaid"),end_debt=last["broker"],
                  draws=sum(1 for r in days if r["drawn"]>0),repayments=sum(1 for r in days if r["repaid"]>0),
-                 trading_cost=fee,interest_sales=sum(r["interest_sale"] for r in days),
+                 trading_cost=fee,interest_sales=sum(1 for r in days if r["interest_sale"] and r["sold"]>0),
+                 interest_attempts=sum(r["interest_sale"] for r in days),
                  raised=fsum(r["sold"] for r in days if r["interest_sale"]),
                  frozen=sum(r["frozen"] for r in days),expansions=int(sum(changes>0)),cuts=int(sum(changes<0)),
                  expanded=float(changes[changes>0].sum()),cut=float(-changes[changes<0].sum()),

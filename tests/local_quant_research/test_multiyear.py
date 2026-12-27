@@ -175,6 +175,9 @@ def test_paths(allocation):
     assert sample["check"]["original"]["ok"] and not sample["check"]["opening"]["ok"]
     assert sample["check"]["opening"]["gap"]==80000
     assert sample["duplicate"]["status"]=="ambiguous" and sample["outside"]["status"]=="outside"
+    assert sample["rescue"]["saved"] == 1 and sample["rescue"]["harmed"] == 2
+    assert sample["rescue"]["near"] == 1 and sample["rescue"]["coverage"] == 1/3
+    assert sample["open_loss"]["recovery"] is None and sample["open_loss"]["underwater"] == 1
     assert sample["endpoint"]["residual"]==0 and sample["tail"]==1.5
     assert plan["logical"] == 48096 and plan["runs"] == 46092
     assert len(plan["paths"]["5"]) == 1000
@@ -198,6 +201,8 @@ def test_paths(allocation):
     assert "duplicate" in run_paths(root,source,folder,10,*small,"--seed","1","--seed","1",ok=False)
     assert run_paths(root,source,folder,10,*small,"--seed","1","--seed","995")["reused"] == 1
     assert "mismatch" in run_paths(root,source,folder,5,*small,"--seed","1",ok=False)
+    report(root,folder,root/"shock.json","--sample","--seed","1","--seed","995")
+    assert "late" in json.loads((root/"shock.json").read_text())["without_shock"]
     file = folder / "1.json"
     original = file.read_bytes()
     alter(file,lambda data:data.update(events="wrong"))
@@ -250,7 +255,9 @@ def test_comparison(allocation):
     report(root,folder,out2,*sample,*with_cal,"--seed","1")
     pair = json.loads(out2.read_text())["groups"]["normal"]["pairs"]["fixed:D/fixed:B"]
     assert len(pair["interval"])==2
-    assert pair["paths"]==2 and pair["coverage"]<=1
+    evidence = [r["contrasts"]["fixed:D/fixed:B"] for r in json.loads(out2.read_text())["details"].values()]
+    assert pair["paths"]==2 and pair["coverage"]==sum(r["near"] for r in evidence)/2
+    assert pair["saved"]==sum(r["saved"] for r in evidence)
     detail = replay(root,folder,0,"fixed:B")
     checks = detail["evidence"]["rows"]["fixed:B"]["checks"]
     assert len(checks["years"])==5 and len(checks["rolling"])==60
