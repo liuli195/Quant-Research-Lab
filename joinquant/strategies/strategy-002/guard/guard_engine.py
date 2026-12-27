@@ -54,7 +54,7 @@ def costs(mode):
 def place(view, inputs, params, state, trace, orders):
     i = view.row
     targets = inputs[2]
-    retry = not params[-1] and i > 0 and state[2][0] == 1
+    retry = i > 0 and state[2][0] == 1
     if retry and np.isnan(targets[i, 0]):
         targets[i] = targets[i-1]
     state[2][0] = 0

@@ -68,7 +68,24 @@ def check(data):
                 or abs(d["reference"] - data["broker"] + d["broker"] - d["assets"]) > .005):
             raise ValueError("guard balance mismatch")
         previous = d["broker"]
-    if abs(d["equity"] - data["summary"]["equity"]) > .005:
+    summary = data["summary"]
+    settlement = summary["settlement"]
+    liquid = settlement["liquid"]
+    broker = d["broker"] + d["broker_interest"]
+    bank = d["bank"] + d["bank_interest"]
+    paid = min(liquid, broker)
+    unpaid = round(max(0, bank + broker - liquid), 2)
+    net = round(d["equity"] - summary["exit_cost"], 2)
+    if (liquid < 0 or liquid > d["assets"] + .005
+            or (not summary["blocked"] and abs(d["assets"] - summary["exit_cost"] - liquid) > .005)
+            or abs(settlement["bank_due"] - bank) > .005
+            or abs(settlement["broker_due"] - broker) > .005
+            or abs(settlement["broker_paid"] - paid) > .005
+            or abs(settlement["bank_paid"] - min(bank, liquid - paid)) > .005
+            or settlement["unpaid"] != unpaid or summary["net"] != net
+            or summary["success"] is not (net >= 500000 and not summary["blocked"] and not unpaid)
+            or any(abs(d[key] - summary[key]) > .005
+                   for key in ("equity", "bank_interest", "broker_interest"))):
         raise ValueError("terminal balance mismatch")
 
 

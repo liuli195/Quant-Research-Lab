@@ -44,6 +44,12 @@ def test_annual(allocation):
     data["digest"] = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
     out.write_text(json.dumps(data))
     assert "balance" in cli(root, LOCAL, "guard-verify", "--source", out, ok=False)
+    data = json.loads(original)
+    data["summary"]["settlement"]["unpaid"] += 1
+    del data["digest"]
+    data["digest"] = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+    out.write_text(json.dumps(data))
+    assert "terminal" in cli(root, LOCAL, "guard-verify", "--source", out, ok=False)
     out.write_text(original)
     assert cli(root, LOCAL, "guard-verify", "--source", out)["verified"]
     for d in daily:
