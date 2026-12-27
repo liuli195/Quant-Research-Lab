@@ -21,18 +21,62 @@ def verified(path):
     return record
 
 
+def diagnostic(request, timeout=120):
+    import subprocess
+    import sys
+    import tempfile
+    from scripts.project_paths import project_root
+    from .local_quant_research.runner import _v2_environment
+
+    scripts = Path(__file__).resolve().parents[1]
+    base = scripts.parents[3] / "joinquant/strategies/strategy-002"
+    with tempfile.TemporaryDirectory() as tmp:
+        work = Path(tmp)
+        code = work / "strategy"
+        code.mkdir()
+        sources = {}
+        for file in [base/"research/allocation.py", *sorted((base/"guard").glob("*.py"))]:
+            if file.is_symlink() or not file.resolve().is_relative_to(base.resolve()):
+                raise ValueError("unsafe guard source")
+            raw = file.read_bytes()
+            (code/file.name).write_bytes(raw)
+            sources[file.name] = hashlib.sha256(raw).hexdigest()
+        env = _v2_environment(project_root(), work)
+        env["PYTHONPATH"] = str(scripts.parent)
+        proc = subprocess.run([sys.executable, "-B", "-m", "scripts.research.guard_cli"],
+                              cwd=work, input=json.dumps(request), encoding="utf8",
+                              env=env, capture_output=True, timeout=timeout)
+        if proc.returncode:
+            raise ValueError(proc.stderr[-1600:])
+        return dict(json.loads(proc.stdout), sources=sources, request=request)
+
+
 def run(args):
-    from .guard_engine import history, evaluate
-    market = history(args.snapshot, args.start)
-    result = evaluate(market, args.broker, args.cost)
+    request = dict(snapshot=args.snapshot, start=args.start, broker=args.broker, cost=args.cost)
+    result = diagnostic(request)
     save(args.out, result)
     return result["summary"]
+
+
+def check(data):
+    previous = data["broker"]
+    for d in data["daily"]:
+        debt = d["bank"] + d["broker"] + d["bank_interest"] + d["broker_interest"]
+        if (abs(d["assets"] - d["cash"] - d["held"] - d["pending"]) > .005
+                or abs(d["assets"] - debt - d["equity"]) > .005
+                or abs(previous - d["repaid"] + d["drawn"] - d["broker"]) > .005
+                or abs(d["reference"] - data["broker"] + d["broker"] - d["assets"]) > .005):
+            raise ValueError("guard balance mismatch")
+        previous = d["broker"]
+    if abs(d["equity"] - data["summary"]["equity"]) > .005:
+        raise ValueError("terminal balance mismatch")
 
 
 def inspect(args):
     data = verified(args.source)
     if data.get("kind") != "M09-year/1" or not data["daily"]:
         raise ValueError("unexpected guard result")
+    check(data)
     if args.action == "guard-read":
         return data
     return {"verified": True, "summary": data["summary"]}
@@ -50,3 +94,9 @@ def register_guard(commands):
         cmd = commands.add_parser(name)
         cmd.add_argument("--source", type=Path, required=True)
         cmd.set_defaults(handler=inspect)
+
+if __name__ == "__main__":
+    import sys
+    from .local_quant_research.strategy_loader import load_strategy
+    strategy = load_strategy(Path.cwd(), dict(root="strategy", module="guard_engine", symbol="MODULE"))
+    print(json.dumps(strategy.module.diagnostic(json.load(sys.stdin)), allow_nan=False))

@@ -1,27 +1,17 @@
 """M09 financing diagnostics on the shared order runtime. All money in yuan."""
 from dataclasses import dataclass
-from importlib import import_module
-from pathlib import Path
-import sys
-
+import allocation
 import numpy as np
 import pandas as pd
 from numba import njit
 
 from scripts.project_paths import project_root
-from .market_data.query import open_snapshot
-from .market_data.allocation_window import MATRIX
-from .market_data.contracts import ALLOCATION_STOCK
-from .local_quant_research.contracts import FundLedgerInput, OrderBuffer, OrderProgram
-from .local_quant_research.fund_actions import fund_prices, lock_rights
-from .local_quant_research.vectorbt_runtime import run_vectorbt
-
-# Load the checked-in strategy from the installation, never the data directory.
-sys.path.insert(0, str(Path(__file__).resolve().parents[5]))
-try:
-    allocation = import_module("joinquant.strategies.strategy-002.research.allocation")
-finally:
-    sys.path.pop(0)
+from scripts.research.market_data.query import open_snapshot
+from scripts.research.market_data.allocation_window import MATRIX
+from scripts.research.market_data.contracts import ALLOCATION_STOCK
+from scripts.research.local_quant_research.contracts import FundLedgerInput, OrderBuffer, OrderProgram
+from scripts.research.local_quant_research.fund_actions import fund_prices, lock_rights
+from scripts.research.local_quant_research.vectorbt_runtime import run_vectorbt
 
 SYMBOLS = tuple(sorted(MATRIX["M"]))
 STOCK = SYMBOLS.index(ALLOCATION_STOCK)
@@ -61,8 +51,25 @@ def costs(mode):
 
 
 @njit
+def place(view, inputs, params, state, trace, orders):
+    i = view.row
+    targets = inputs[2]
+    retry = not params[-1] and i > 0 and state[2][0] == 1
+    if retry and np.isnan(targets[i, 0]):
+        targets[i] = targets[i-1]
+    state[2][0] = 0
+    allocation.trade(view, inputs, (params[0], params[1], params[2], params[3],
+                                   params[4] or retry), state, trace, orders)
+    for j in range(6):
+        if trace[0][i, j] == 3 and trace[1][i, j] > targets[i, j]:
+            state[2][0] = 1
+
+
+@njit
 def fill(event, inputs, params, state, trace, orders):
     allocation.check_fill(event, inputs, params, state, trace, orders)
+    if event.column < 6 and event.status != 1 and event.side == -1:
+        state[2][0] = 1
     if event.column < 6 and event.status == 1:
         cash = event.size * event.price
         trace[2][event.row, 0 if event.side == -1 else 1] += cash - event.fees if event.side == -1 else cash + event.fees
@@ -100,8 +107,9 @@ def execute(m, limit, mode, frozen=None):
                            (bool, int, float, float, float, float, bool, int)))
     targets = m.targets.copy() if frozen is None else frozen
     program = OrderProgram(
-        "guard", allocation.trade, fill, close_day, (bars, units, targets, claims),
-        costs(mode), (np.zeros(len(claims)), np.array([float(limit)])),
+        "guard", place, fill, close_day, (bars, units, targets, claims),
+        costs(mode if frozen is not None else ("normal" if mode == "delay" else mode)),
+        (np.zeros(len(claims)), np.array([float(limit)]), np.zeros(1)),
         dict(decision=np.zeros_like(targets, dtype=int), current=np.zeros_like(targets),
              flows=np.zeros((len(targets), 13))), buffer)
     run = run_vectorbt(ledger, program)
@@ -136,7 +144,7 @@ def evaluate(m, limit, mode):
         equity = assets - BANK - debt - bank_interest - broker_interest
         ratio = (assets-claim) / (debt+broker_interest) if debt+broker_interest else None
         daily.append(dict(day=str(day.date()), through=str(until.date()), assets=assets,
-                          cash=max(0., cash), pending=claim, shares=shares.tolist(),
+                          cash=max(0., cash), pending=claim, held=held.sum(), shares=shares.tolist(),
                           bank=BANK, broker=debt, repaid=paid, drawn=drawn,
                           bank_interest=bank_interest, broker_interest=broker_interest,
                           equity=equity, ratio=ratio, reference=row[11]))
@@ -146,9 +154,28 @@ def evaluate(m, limit, mode):
     failed = bool((blocked & (shares > 0)).any() or claim > .005)
     first = lambda level: next((d["day"] for d in daily if d["ratio"] is not None and d["ratio"] <= level), None)
     risk = first(1.3)
+    available = max(0., cash + sum(
+        value*(1-slip) - allocation.charges(value*(1-slip), rate, minimum, j == STOCK, True)
+        for j, value in enumerate(held) if value > .00001 and not blocked[j]))
+    broker_due, bank_due = debt + broker_interest, BANK + bank_interest
+    broker_paid = min(available, broker_due)
+    bank_paid = min(available - broker_paid, bank_due)
+    unpaid = round(float(bank_due + broker_due - bank_paid - broker_paid), 2)
+    settlement = dict(broker_due=broker_due, bank_due=bank_due, broker_paid=broker_paid,
+                      bank_paid=bank_paid, unpaid=unpaid, liquid=available)
     net = round(float(equity - exit_cost), 2)
     summary = dict(equity=equity, net=net, exit_cost=exit_cost, blocked=failed,
                    bank_interest=bank_interest, broker_interest=broker_interest,
-                   warning=first(1.5), risk=risk, success=bool(net >= OWN and not failed and risk is None))
+                   warning=first(1.5), risk=risk, settlement=settlement,
+                   success=bool(net >= OWN and not failed and not unpaid))
     return dict(kind="M09-year/1", snapshot=m.source, start=daily[0]["day"], broker=limit,
                 cost=mode, symbols=SYMBOLS, daily=daily, summary=summary)
+
+class Financing(allocation.Allocation):
+    descriptor = allocation.StrategyDescriptor("strategy-002", "guard/1", ("guard",), {"frequency": "1d"})
+
+    def diagnostic(self, request):
+        return evaluate(history(request["snapshot"], request["start"]), request["broker"], request["cost"])
+
+
+MODULE = Financing()
