@@ -615,6 +615,63 @@ def test_recovery_batch(allocation):
     assert "mismatch" in run(ok=False)
     (matrix/"13.json").write_bytes(raw)
     assert run()["reused"]==2
+    out = root/"recovery.json"
+    report(root,folder,out,*args)
+    result = json.loads(out.read_bytes())
+    all_paths = result["groups"]["all"]
+    assert len(all_paths["pairs"])==24 and len(all_paths["cases"])==9
+    assert {"03/01","04/02","07/05","08/06","08/04"}<=all_paths["pairs"].keys()
+    assert result["groups"]["stress"]["cases"]["08"]["paths"]==1
+    assert result["common"]["06"]["cases"]["08"]["paths"]==1
+    assert result["groups"]["normal"]["cases"]["08"]["reexit"]["5"]["rate"] is None
+    check_recovery(result,json.loads(original.read_bytes()),partial)
+    previous = json.loads(proof.read_bytes())["groups"]["all"]["cases"]
+    for key in ("01","02","05","06"):
+        old = previous[result["manifest"]["cases"][key]]
+        assert all(all_paths["cases"][key][k]==v for k,v in old.items())
+    fresh = root/"rebuilt.json"
+    saved = (folder/"405.json").read_bytes()
+    alter(folder/"405.json",lambda d:d["rows"].pop("R6-20"))
+    assert "mismatch" in report(root,folder,fresh,*args,ok=False)
+    (folder/"405.json").write_bytes(saved)
+    alter(folder/"405.json",lambda d:d["calendar"].pop())
+    assert "mismatch" in report(root,folder,fresh,*args,ok=False)
+    (folder/"405.json").write_bytes(saved)
+    report(root,folder,fresh,*args)
+    assert fresh.read_bytes()==out.read_bytes()
+
+
+def check_recovery(result,case,other):
+    import statistics
+    for name,key in result["manifest"]["cases"].items():
+        stats = result["groups"]["all"]["cases"][name]
+        rows = [r["rows"][key] for r in (case,other)]
+        assert stats["median_net"]==statistics.median(r["net"] for r in rows)
+        assert stats["exhausted"]==sum(r["minimum"]<=0 for r in rows)
+        for k in ("broker_interest","bank_interest","profit","trading_cost"):
+            assert stats[k]==pytest.approx(sum(r[k] for r in rows)/2)
+        for window in ("years","anniversaries","rolling"):
+            for target in ("original","opening"):
+                values = [all(w[target]["ok"] for w in r["checks"][window] if not w["partial"]) for r in rows]
+                assert stats[window+"_"+target]==sum(values)/2
+        if name!="A":
+            pair = result["groups"]["all"]["pairs"][name+"/A"]
+            base = [data["rows"]["capacity:C"]["minimum"]<=0 for data in (case,other)]
+            assert pair["rescued"]==sum(b and r["minimum"]>0 for b,r in zip(base,rows))
+            assert pair["new_failures"]==sum(not b and r["minimum"]<=0 for b,r in zip(base,rows))
+        calendar = case["calendar"]
+        episodes = case["audit"][key]["episodes"]
+        buys = [e for e in episodes if e["cash"]]
+        waits = [calendar.index(e["cash"])-calendar.index(e["exit"]) for e in buys]
+        assert stats["unreturned"]==len(episodes)-len(buys)
+        assert stats["cash_sessions"]==(statistics.mean(waits) if buys else None)
+        exits = {e["exit"] for e in episodes}
+        for span in (1,5,10,20):
+            windows = [calendar[i+1:i+1+span] for i,d in enumerate(calendar) if any(e["cash"]==d for e in buys)]
+            completed = [w for w in windows if len(w)==span]
+            count = sum(bool(exits.intersection(w)) for w in completed)
+            assert stats["reexit"][str(span)]==dict(count=count,eligible=len(completed),
+                short=len(windows)-len(completed),rate=count/len(completed) if completed else None)
 
 
 def assert_partial_sale(days):
