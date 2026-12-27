@@ -30,17 +30,35 @@ def single(root, source, key, end=END, cap="fixed", cost="normal"):
 
 def test_continuous(allocation):
     root, _ = allocation
+    import csv
+    actions = root / "actions.csv"
+    with actions.open() as f:
+        entries = list(csv.DictReader(f))
+    for event in entries:
+        if event["security"] == "600900.XSHG":
+            event["pay_date"] = "2025-01-03"
+    with actions.open("w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=entries[0])
+        writer.writeheader()
+        writer.writerows(entries)
     source = snapshot(root)
     out, data = single(root, source, "B")
     days = data["daily"]
     assert len(days) == 723
+    assert days[0]["bank_interest"] == 32.88
+    assert days[0]["broker_interest"] == round(days[0]["broker"]*.04/365, 2)
+    assert days[4]["shares"][3] == 5*days[3]["shares"][3]
+    assert any(r["deferred"] and days[i+1]["resumed"] for i,r in enumerate(days[:-1]))
     assert all(r["bank"] == 300000 and r["cash"] >= -.005 for r in days)
     assert len([r for r in days if r["bank_paid"] > 0]) == 35
     assert sum(r["bank_paid"] for r in days) == pytest.approx(12000*1064/365, abs=.02)
     assert sum(r["broker_paid"] for r in days) > 0
     assert all(r["equity"] == pytest.approx(r["assets"] - 300000 - r["broker"]
                - r["bank_unpaid"] - r["broker_unpaid"], abs=.01) for r in days)
-    assert any(r["pending"] > 0 for r in days)
+    lookup = {r["day"]:r for r in days}
+    assert lookup["2024-12-31"]["pending"] > 0
+    assert lookup["2025-01-02"]["pending"] == pytest.approx(lookup["2024-12-31"]["pending"])
+    assert lookup["2025-01-03"]["pending"] < .005
     _, prefix = single(root, source, "B", "2025-12-31")
     assert prefix["daily"] == days[:len(prefix["daily"])]
     assert days[-1]["held"] > 0 and days[-1]["broker"] > 0
@@ -67,3 +85,13 @@ def test_blocked_interest(allocation):
     assert days["2024-02-06"]["overdue"] == 0
     assert days["2024-02-06"]["sold"] > 0
     assert days["2024-03-01"]["bank_paid"] == pytest.approx(29*12000/365,abs=.01)
+
+
+def test_delay(allocation):
+    root, _ = allocation
+    source = snapshot(root)
+    _, a = single(root, source, "A", "2024-12-31")
+    _, b = single(root, source, "A", "2024-12-31", cost="delay")
+    skipped = [i for i,d in enumerate(a["daily"][:-1]) if d["skipped"]]
+    assert skipped and not b["daily"][0]["bought"]
+    assert all(not b["daily"][i+1]["bought"] for i in skipped)

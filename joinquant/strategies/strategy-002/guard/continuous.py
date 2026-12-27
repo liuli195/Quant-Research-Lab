@@ -3,6 +3,7 @@ import numpy as np
 from numba import njit
 
 import allocation
+import funding
 from scripts.research.local_quant_research.contracts import SegmentView
 from scripts.research.local_quant_research.fund_actions import lock_rights
 from scripts.research.local_quant_research.vectorbt_runtime import run_vectorbt
@@ -10,7 +11,7 @@ from scripts.research.local_quant_research.contracts import FundLedgerInput, Ord
 
 OWN, BANK, RATE = 500000., 300000., .04
 (DAYS, BANK_INT, BROKER_INT, BANK_PAID, BROKER_PAID, BANK_DUE, BROKER_DUE,
- PAYMENT, SPECIAL, TARGET, LIMIT, REDUCE, CASH, ASSETS, NET) = range(15)
+ PAYMENT, SPECIAL, TARGET, LIMIT, REDUCE, CASH, ASSETS, NET, DEFER, RESUME) = range(17)
 
 
 @njit
@@ -39,7 +40,6 @@ def sell_for_payment(view, inputs, params, orders, missing):
     total = np.sum(shares*bars[i,:,0])
     if total <= 0:
         return 0.
-    proceeds = 0.
     for j in range(6):
         opening = bars[i,j,0]
         if bars[i,j,2] or opening <= bars[i,j,4] or not shares[j]:
@@ -51,8 +51,8 @@ def sell_for_payment(view, inputs, params, orders, missing):
             continue
         enabled[j], side[j], size[j] = True, -1, qty/units[i,j]
         price[j], fees[j], lot[j], priority[j] = px*units[i,j], charge, 100/units[i,j], 0
-        proceeds += qty*px-charge
-    return proceeds
+    remaining = funding.cover_tail(view, inputs, params, orders, missing)
+    return missing-remaining
 
 
 @njit
@@ -68,9 +68,13 @@ def plan(view, inputs, params, state, trace, orders):
     row = book[i]
     row[LIMIT] = row[TARGET] = reserve
     due = row[BANK_DUE]-row[BANK_PAID]+row[BROKER_DUE]-row[BROKER_PAID]
+    if i and book[i-1,DEFER] and np.isnan(targets[i,0]):
+        targets[i] = targets[i-1]
+        row[RESUME] = 1.
     special = due > cash+.000001
     proceeds = 0.
     if special:
+        row[DEFER] = 0. if np.isnan(targets[i,0]) else 1.
         row[SPECIAL] = 1.
         proceeds = sell_for_payment(view, inputs, params, orders, due-cash)
     pay = min(due, np.floor((cash+proceeds+1e-7)*100)/100)
@@ -110,6 +114,9 @@ def close(view, inputs, params, state, trace, orders):
     row[BROKER_PAID] = round(row[BROKER_PAID]+row[PAYMENT]-bank, 2)
     row[CASH] = view.cash-reserve+flow[2]
     row[ASSETS] = view.value-reserve+flow[2]
+    # Accrual at this close includes today's actual end-of-day principal.
+    row[BANK_INT] = round(BANK*RATE*(state[2][i,0]+1)/365,2)
+    row[BROKER_INT] = round((row[DAYS]+flow[2])*RATE/365,2)
     row[NET] = (view.value-reserve-BANK - (row[BANK_INT]-row[BANK_PAID])
                 - (row[BROKER_INT]-row[BROKER_PAID]))
 
@@ -130,12 +137,14 @@ def execute(m, config, params, fill):
     clock = np.column_stack((days, days-m.dates.day.to_numpy()+1))
     targets = m.targets.copy()
     if params[4]:
-        targets[1:] = m.targets[:-1]
-        targets[0] = np.nan
+        base = execute(m, config, (*params[:4],False), fill)
+        active = base["decision"][:-1,0] > 1
+        targets[:] = np.nan
+        targets[1:][active] = base["targets"][:-1][active]
     program = OrderProgram("guard", plan, fill, close, (bars,units,targets,claims), params,
                            (np.zeros(len(claims)),config,clock),
                            dict(decision=np.zeros_like(targets,dtype=int), current=np.zeros_like(targets),
-                                flows=np.zeros((len(days),14)), book=np.zeros((len(days),15))), orders)
+                                flows=np.zeros((len(days),14)), book=np.zeros((len(days),17)), targets=targets), orders)
     return run_vectorbt(ledger, program).trace
 
 def liquidation(m, params, last):
@@ -171,7 +180,8 @@ def account(m, key, facility, params, fill):
         if min(pending,row[CASH],flow[2],left) < -.005 or not np.isfinite(row).all():
             raise ValueError("continuous balance mismatch")
         prior = trace["book"][i-1] if i else np.zeros_like(row)
-        daily.append(dict(day=str(day.date()), bank=BANK, broker=flow[2], assets=row[ASSETS],
+        daily.append(dict(day=str(day.date()), skipped=bool(trace["decision"][i,0]==1),
+                          deferred=bool(row[DEFER]), resumed=bool(row[RESUME]), bank=BANK, broker=flow[2], assets=row[ASSETS],
                           held=held, shares=flow[5:11].tolist(), cash=row[CASH], pending=max(0.,pending),
                           bank_interest=row[BANK_INT], broker_interest=row[BROKER_INT],
                           bank_paid=round(row[BANK_PAID]-prior[BANK_PAID],2),
