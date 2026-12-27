@@ -571,6 +571,11 @@ def test_recovery_plan(allocation):
     assert (plan["logical"],plan["imported"],plan["new"],plan["references"])==(8000,4000,4000,1000)
     assert plan["cases"]["A"]=="capacity:C" and len(plan["cases"])==9
     assert "requires" in cli(root,ANALYSIS,"guard-plan","--reentry",ok=False)
+    folder = root/"duplicate"
+    folder.mkdir()
+    (folder/"manifest.json").write_text('{"cases":{"01":"X","01":"Y"}}')
+    assert "duplicate" in cli(root,ANALYSIS,"guard-replay","--workspace",folder,
+                              "--seed","1","--case","01",ok=False)
 
 
 def test_recovery_batch(allocation):
@@ -578,25 +583,33 @@ def test_recovery_batch(allocation):
     from test_multiyear import report,run_paths,replay
     root,_ = allocation
     source = snapshot(root)
-    matrix,_,expand = matrix_sample(root,source,[800,405])
-    expand(800,405)
+    matrix,_,expand = matrix_sample(root,source,[13,405])
+    expand(13,405)
     proof,folder = root/"old97.json",root/"reentry"
-    args = ("--sample","--seed","800","--seed","405")
+    args = ("--sample","--seed","13","--seed","405")
     report(root,matrix,proof,*args)
     def run(dest=folder,ok=True):
         return run_paths(root,source,dest,10,*args,"--protected","--reentry",
                          "--reuse",matrix,"--matrix-report",proof,ok=ok)
-    raw = (matrix/"800.json").read_bytes()
+    raw = (matrix/"13.json").read_bytes()
     assert "separate" in run(matrix,False)
     counts = run()
     assert counts["references"]==2 and counts["imported"]==8
     assert counts["new"]+counts["equivalent"]==8 and counts["equivalent"]>=4
-    assert run()["executions"]==0 and (matrix/"800.json").read_bytes()==raw
+    assert run()["executions"]==0 and (matrix/"13.json").read_bytes()==raw
     original = (folder/"405.json").rename(root/"detached.json")
     assert run()["completed"]==1 and original.read_bytes()==(folder/"405.json").read_bytes()
-    assert replay(root,folder,800,"03")["daily"]==replay(root,folder,800,"01")["daily"]
+    partial = json.loads((folder/"13.json").read_bytes())
+    assert partial["audit"]["E"]["triggered"] and not partial["audit"]["E"]["episodes"]
+    assert not partial["audit"]["70-2-8-0-0"]["triggered"]
+    assert partial["equivalent"]=={"R2-10":"70-2-8-0-0","R2-20":"70-2-8-0-0","R6-10":"E","R6-20":"E"}
+    assert not json.loads(original.read_bytes())["equivalent"]
+    for first,second,old in (("03","04","01"),("07","08","05")):
+        expected = replay(root,folder,13,old)["daily"]
+        for key in (first,second):
+            assert replay(root,folder,13,key)["daily"]==expected
     assert any(d["guard"].get("exit_index",-1)>=0 for d in replay(root,folder,405,"08")["daily"])
-    alter(matrix/"800.json",lambda d:d["rows"].pop("E"))
+    alter(matrix/"13.json",lambda d:d["rows"].pop("E"))
     assert "mismatch" in run(ok=False)
-    (matrix/"800.json").write_bytes(raw)
+    (matrix/"13.json").write_bytes(raw)
     assert run()["reused"]==2

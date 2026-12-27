@@ -22,7 +22,12 @@ def save(path, data):
 
 
 def verified(path):
-    record = json.loads(path.read_text(encoding="utf8"))
+    def unique(pairs):
+        fields = dict(pairs)
+        if len(fields)!=len(pairs):
+            raise ValueError("duplicate guard field")
+        return fields
+    record = json.loads(path.read_text(encoding="utf8"),object_pairs_hook=unique)
     if record.pop("digest", None) != digest(record):
         raise ValueError("invalid guard digest")
     return record
