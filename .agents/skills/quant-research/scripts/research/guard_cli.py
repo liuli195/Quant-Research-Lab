@@ -163,7 +163,7 @@ def check(data):
             or summary["blocked"] != (summary["pending_claim"] or summary["blocked_sale"])):
         raise ValueError("terminal balance mismatch")
     if (liquid < 0 or liquid > d["assets"] + .005
-            or (not summary["blocked"] and abs(d["assets"] - summary["exit_cost"] - liquid) > .005)
+            or (not summary["blocked"] and abs(max(0., d["assets"] - summary["exit_cost"]) - liquid) > .005)
             or summary["net"] != net
             or summary["success"] is not (net >= 500000 and not summary["blocked"] and not unpaid)
             or any(abs(d[key] - summary[key]) > .005

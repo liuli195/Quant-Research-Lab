@@ -88,6 +88,26 @@ def group_summary(seeds, rows, paired, header, length):
     return dict(cases=cases, **comparisons)
 
 
+def check_outcome(row, cutoff, length, legacy):
+    ledger = row["settlement"]
+    interest = row["broker_interest"]
+    bank = 300000 + row["bank_interest"]
+    broker = ledger["broker_due"]
+    if not legacy:
+        if ("debt_days" not in row or interest != round(row["debt_days"]*.04/365, 2)
+                or row["blocked"] != (row["blocked_sale"] or row["pending_claim"])):
+            raise ValueError("funding detail mismatch")
+        broker = round(row["borrowed"] - row["repaid"], 8) + interest
+    unpaid = check_settlement(ledger, bank, broker, not legacy)
+    net = row["equity"] - row["exit_cost"]
+    ok = row["net"] >= PRINCIPAL and not row["blocked"] and not unpaid
+    if (row["success"] != ok or row["cutoff"] != cutoff or not 0 <= interest <= broker
+            or row["bank_interest"] != round(12000*length/365, 2)
+            or row["net"] != round(net, 2)
+            or not row["blocked"] and abs(ledger["liquid"] - max(0., bank + broker + net)) > .005):
+        raise ValueError("funding outcome mismatch")
+
+
 def funding_report(args, header):
     if header["sources"] != identity():
         raise ValueError("version mismatch")
@@ -120,17 +140,8 @@ def funding_report(args, header):
         cases = record["rows"]
         if (date.fromisoformat(cases["A"]["cutoff"]) - start).days != length or not record["valid"]:
             raise ValueError("invalid funding window")
-        for row in cases.values():
-            ledger = row["settlement"]
-            detailed = "debt_days" in row
-            broker = (round(row["borrowed"] - row["repaid"], 8) + row["broker_interest"]
-                      if detailed else ledger["broker_due"])
-            unpaid = check_settlement(ledger, 300000 + row["bank_interest"], broker, detailed)
-            ok = row["net"] >= PRINCIPAL and not row["blocked"] and not unpaid
-            if (row["success"] != ok or row["cutoff"] != cases["A"]["cutoff"]
-                    or row["bank_interest"] != round(12000*length/365, 2)
-                    or "debt_days" in row and row["broker_interest"] != round(row["debt_days"]*.04/365, 2)):
-                raise ValueError("invalid funding outcome")
+        for name, row in cases.items():
+            check_outcome(row, cases["A"]["cutoff"], length, name in BASES and "baseline" in header)
         family = record["path"]["family"]
         groups["all"].append(key)
         groups["all_six" if family == "all" else family].append(key)

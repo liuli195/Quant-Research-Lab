@@ -130,6 +130,11 @@ def test_seven(allocation):
     (old / "-1.json").write_text(original)
     assert cli(root, ANALYSIS, "guard-batch", *batch)["imported"] == 3
     assert cli(root, ANALYSIS, "guard-batch", *batch)["reused"] == 1
+    summary = root / "imported.json"
+    cli(root, ANALYSIS, "guard-report", "--workspace", folder,
+        "--sample", "--seed", "-1", "--out", summary)
+    fixed = json.loads(summary.read_text(encoding="utf8"))["groups"]["all"]["cases"]["B"]
+    assert fixed["debt_from_interest"] and fixed["trading_cost"] is None
     for key in ("A", "G"):
         replay = cli(root, ANALYSIS, "guard-replay", "--workspace", folder,
                      "--seed", "-1", "--case", key)
@@ -223,8 +228,9 @@ def test_cost_control(allocation):
         path.write_text(json.dumps(data))
         out = root / f"{label}.json"
         call = [*report, "--out", out, "--sample", "--seed", "3"]
-        if label in ("missing", "contradiction"):
+        if label in ("missing", "contradiction", "stripped", "unblocked", "net"):
             assert "mismatch" in cli(root, ANALYSIS, *call, ok=False)
+            assert not out.exists()
             return
         cli(root, ANALYSIS, *call)
         return json.loads(out.read_text(encoding="utf8"))["paired"]["3"]["D"]["estimate"]
@@ -239,6 +245,17 @@ def test_cost_control(allocation):
                       unpaid=round(ledger["broker_due"] + ledger["bank_due"], 2))
         row.update(success=False, blocked=True, blocked_sale=True)
 
+    def stripped(rows):
+        rows["D"].pop("debt_days")
+        rows["D"]["settlement"].update(broker_due=0, broker_paid=0)
+
+    def unblocked(rows):
+        shortfall(rows, "D")
+        rows["D"].update(blocked=False, blocked_sale=False, pending_claim=False)
+
+    fixture("stripped", stripped)
+    fixture("unblocked", unblocked)
+    fixture("net", lambda rows: rows["D"].update(net=999999))
     fixture("missing", lambda rows: rows.pop("A"))
     fixture("contradiction", lambda rows: rows["D"]["settlement"].update(broker_paid=0))
     assert fixture("unordered", lambda rows: rows.update(B=rows["A"])) == {
