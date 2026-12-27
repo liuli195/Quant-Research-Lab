@@ -2,7 +2,6 @@
 from dataclasses import dataclass
 import allocation
 import protection as p
-import stress
 from scripts.research.local_quant_research.contracts import SegmentView
 import numpy as np
 import pandas as pd
@@ -34,6 +33,8 @@ class Market:
     warm: object = None
     prices: object = None
     calendar: object = None
+    previous: object = None
+    pauses: object = None
     symbols: tuple = SYMBOLS
 
 
@@ -55,7 +56,9 @@ def history(snapshot, start):
         wt, _ = allocation.schedule(days[:first], 100, prices[:first], bars[:first, :, 2], "09", SYMBOLS)
         warm = Market(snapshot, dates[100:first], dates[first], bars[100:first], wu[:first-100],
                       wc[wc[:, 1] < first-100], wt)
-    return Market(snapshot, dates[first:stop], end, bars[first:stop], units[:stop-first], claims, targets, warm, prices[first-100:stop], days[first-100:stop])
+    raw = pd.DataFrame([dict(r) for r in view.rows]).pivot(index="date", columns="security", values="pre_close")
+    return Market(snapshot, dates[first:stop], end, bars[first:stop], units[:stop-first], claims, targets, warm, prices[first-100:stop], days[first-100:stop],
+                  raw.loc[:,list(SYMBOLS)].to_numpy(dtype=float)[first:stop], bars[first-100:first,:,2])
 
 
 def costs(mode):
@@ -251,10 +254,14 @@ def evaluate(m, limit, mode, protection=(0,0,0,0), shadow=None):
 class Financing(allocation.Allocation):
     descriptor = allocation.StrategyDescriptor("strategy-002", "guard/1", ("guard",), {"frequency": "1d"})
 
+    market = staticmethod(history)
+    reference = staticmethod(reference)
+    account = staticmethod(evaluate)
+
+    def weekly(self, days, prices, paused):
+        return allocation.schedule(days, 100, prices, paused, "09", SYMBOLS)[0]
+
     def diagnostic(self, request):
-        if "paths" in request:
-            return stress.batch(request, history(request["snapshot"], request["start"]),
-                                reference, evaluate)
         policy = tuple(request[k] for k in ("rule", "line", "wait", "defer"))
         return evaluate(history(request["snapshot"], request["start"]), request["broker"],
                         request["cost"], policy)

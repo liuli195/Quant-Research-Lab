@@ -2,7 +2,6 @@
 from dataclasses import replace
 import hashlib
 import numpy as np
-import allocation
 
 
 def shock(returns, gaps, path):
@@ -48,7 +47,7 @@ def shock(returns, gaps, path):
         raise ValueError("unknown stress family")
 
 
-def synthetic(m, path):
+def synthetic(m, path, strategy):
     if path["family"] == "history":
         return m
     if len(m.dates) < 180:
@@ -61,24 +60,43 @@ def synthetic(m, path):
     growth = np.log(m.prices[100:] / m.prices[99:-1])[ix]
     gaps = growth + np.log(raw[:,:,0]/raw[:,:,1])
     shock(growth, gaps, path)
-    start = m.prices[99]
-    relative = np.clip(np.exp(growth), .90, 1.10)
-    previous = np.vstack((start, start*relative.cumprod(axis=0)[:-1]))
-    opening = previous*np.clip(np.exp(gaps), .90, 1.10)
-    low, high = previous*.90, previous*1.10
-    opening[np.exp(gaps) <= .900000001] = low[np.exp(gaps) <= .900000001]
-    bars = np.stack((opening, previous*relative, np.zeros_like(opening), high, low), axis=2)
-    prices = np.vstack((m.prices[:100]*(start/m.prices[99]), bars[:,:,1]))
-    targets, _ = allocation.schedule(m.calendar, 100, prices, np.zeros_like(prices, dtype=bool),
-                                     "09", m.symbols)
-    return replace(m, bars=bars, targets=targets, units=np.ones_like(m.units),
-                   claims=np.empty((0,5)), prices=prices)
+    # Keep the destination calendar for entitlements. Sample market moves and
+    # their quote limits jointly, then reapply splits and ex-dividend bases.
+    bounds = raw[:,:,3:5] / m.previous[ix,:,None]
+    if not np.isfinite(bounds).all() or (bounds[:,:,1] <= 0).any():
+        raise ValueError("bad price limits")
+    pause = raw[:,:,2].astype(bool) | m.bars[:,:,2].astype(bool)
+    ratios = np.vstack((np.ones(6), m.units[1:] / m.units[:-1]))
+    dividends = np.zeros_like(growth)
+    for j, _, ex, _, amount in m.claims:
+        if 0 <= ex < n:
+            dividends[int(ex), int(j)] += amount
+    bars = np.empty_like(m.bars)
+    prices = m.prices.copy()
+    for i in range(n):
+        base = m.previous[0] if i == 0 else bars[i-1,:,1]/ratios[i] - dividends[i]
+        lo, hi = base*bounds[i,:,1], base*bounds[i,:,0]
+        opening = np.clip(base*np.exp(gaps[i]), lo, hi)
+        closing = np.clip(base*np.exp(growth[i]), lo, hi)
+        opening[raw[i,:,0] == raw[i,:,4]] = lo[raw[i,:,0] == raw[i,:,4]]
+        opening[raw[i,:,0] == raw[i,:,3]] = hi[raw[i,:,0] == raw[i,:,3]]
+        if path["family"] == "locked":
+            locked = (5, (n-3)//2, n-4)[path["period"]]
+            if locked <= i < locked+3:
+                opening = closing = lo
+        opening = np.where(pause[i], base, opening)
+        closing = np.where(pause[i], base, closing)
+        bars[i] = np.stack((opening, closing, pause[i], hi, lo), axis=1)
+        prices[100+i] = prices[99+i] * closing/base
+    targets = strategy.weekly(m.calendar, prices, np.vstack((m.pauses, pause)).astype(bool))
+    return replace(m, bars=bars, targets=targets, prices=prices)
 
 
-def batch(request, market, reference, evaluate):
+def batch(request, strategy):
+    market = strategy.market(request["snapshot"], request["start"])
     results = {}
     for path in request["paths"]:
-        m = synthetic(market, path)
+        m = synthetic(market, path, strategy)
         daily_prices = m.bars[:,:,1]
         if not np.isfinite(m.bars).all() or np.min(daily_prices) <= 0:
             raise ValueError("non-finite prices")
@@ -91,10 +109,8 @@ def batch(request, market, reference, evaluate):
         for key, (broker, *policy) in request["cases"].items():
             cost = request["cost"]
             if policy[0] and broker not in refs:
-                refs[broker] = reference(m, broker, cost)
-            result = evaluate(m, broker, cost, tuple(policy), refs.get(broker))
-            if request.get("detail"):
-                return result
+                refs[broker] = strategy.reference(m, broker, cost)
+            result = strategy.account(m, broker, cost, tuple(policy), refs.get(broker))
             days = result["daily"]
             nav = np.array([500000.] + [d["equity"] for d in days])
             risk = np.array([800000.+broker] + [d["reference"] for d in days])
@@ -113,5 +129,7 @@ def batch(request, market, reference, evaluate):
                              restored=first(lambda d: d["flat_day"] >= 0 and d["cap"] == 1 and
                                             d["held"] >= d["reference"]*.98))
         results[str(path["seed"])] = dict(path=path, rows=rows, valid=True, limits=int(limits), worst=float(draw.min()),
-                                         prices=hashlib.sha256(m.bars.tobytes()).hexdigest())
+                                         prices=hashlib.sha256(b"".join(a.tobytes() for a in (m.bars,m.units,m.claims,m.targets))).hexdigest())
+        if request.get("detail"):
+            return dict(result, evidence=results[str(path["seed"])])
     return dict(results=results)

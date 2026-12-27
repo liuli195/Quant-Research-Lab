@@ -34,7 +34,7 @@ def code_files():
     return base, [base/"research/allocation.py", *sorted((base/"guard").glob("*.py"))]
 
 
-def diagnostic(request, timeout=120):
+def diagnostic(request, timeout=120, worker="scripts.research.guard_cli"):
     import subprocess
     import sys
     import tempfile
@@ -42,13 +42,13 @@ def diagnostic(request, timeout=120):
     from .local_quant_research.runner import _v2_environment
 
     scripts = Path(__file__).resolve().parents[1]
-    base = scripts.parents[3] / "joinquant/strategies/strategy-002"
+    base, files = code_files()
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
         code = work / "strategy"
         code.mkdir()
         sources = {}
-        for file in code_files()[1]:
+        for file in files:
             if file.is_symlink() or not file.resolve().is_relative_to(base.resolve()):
                 raise ValueError("unsafe guard source")
             raw = file.read_bytes()
@@ -56,7 +56,7 @@ def diagnostic(request, timeout=120):
             sources[file.name] = hashlib.sha256(raw).hexdigest()
         env = _v2_environment(project_root(), work)
         env["PYTHONPATH"] = str(scripts.parent)
-        proc = subprocess.run([sys.executable, "-B", "-m", "scripts.research.guard_cli"],
+        proc = subprocess.run([sys.executable, "-B", "-m", worker],
                               cwd=work, input=json.dumps(request), encoding="utf8",
                               env=env, capture_output=True, timeout=timeout)
         if proc.returncode:

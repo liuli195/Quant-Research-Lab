@@ -214,4 +214,9 @@ def test_shapes(allocation):
     assert len({p["path"]["family"] for p in paths}) == 13
     assert paths[8]["limits"] >= 3
     assert paths[5]["worst"] == pytest.approx(-.20)
+    for path, loss in zip(paths[1:7], [-.30,-.30,-.30,-.30,-.20,-.30]):
+        assert path["worst"] == pytest.approx(loss)
+    replay = cli(root, ANALYSIS, "guard-replay", "--workspace", out, "--seed", "625",
+                 "--case", "35-4-6-20-20")
+    assert replay["evidence"]["prices"] == paths[8]["prices"]
     assert all(p["valid"] for p in paths)

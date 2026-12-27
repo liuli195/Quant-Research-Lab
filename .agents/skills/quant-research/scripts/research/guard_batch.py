@@ -60,7 +60,7 @@ def identity():
     from hashlib import sha256
     files = code_files()[1]
     folder = Path(__file__).resolve().parent
-    files += [Path(__file__), folder/"guard_cli.py", *sorted((folder/"local_quant_research").glob("*.py"))]
+    files += [folder/"guard_paths.py", Path(__file__), folder/"guard_cli.py", *sorted((folder/"local_quant_research").glob("*.py"))]
     return {file.name: sha256(file.read_bytes()).hexdigest() for file in files}
 
 
@@ -83,8 +83,11 @@ def reproduce(args):
         raise ValueError("source mismatch")
     record = load_row(folder, manifest, args.seed)
     cases = {args.case: manifest["cases"][args.case]}
-    result = diagnostic(dict(manifest, cases=cases, paths=[record["path"]], detail=True))
-    if any(record["rows"][args.case][key] != v for key,v in result["summary"].items()):
+    result = diagnostic(dict(manifest, cases=cases, paths=[record["path"]], detail=True),
+                        worker="scripts.research.guard_batch")
+    expected = dict(record, rows={args.case: record["rows"][args.case]})
+    del expected["batch"]
+    if result["evidence"] != expected:
         raise ValueError("replay mismatch")
     return result
 
@@ -125,7 +128,7 @@ def run(args):
     for i in range(0, len(todo), 8):
         chunk = todo[i:i+8]
         try:
-            response = diagnostic(dict(manifest, paths=chunk), timeout=1800)
+            response = diagnostic(dict(manifest, paths=chunk), timeout=1800, worker="scripts.research.guard_batch")
             if manifest["sources"] != identity() or any(
                     manifest["sources"][k] != v for k,v in response["sources"].items()):
                 raise ValueError("source mismatch")
@@ -142,3 +145,12 @@ def run(args):
             raise
     return dict(completed=len(todo), reused=len(seeds)-len(todo), cases=len(keys),
                 elapsed=time.monotonic()-started)
+
+if __name__ == "__main__":
+    import sys
+    import json
+    from .local_quant_research.strategy_loader import load_strategy
+    from .guard_paths import batch
+
+    strategy = load_strategy(Path.cwd(), dict(root="strategy", module="guard_engine", symbol="MODULE"))
+    print(json.dumps(batch(json.load(sys.stdin), strategy.module), allow_nan=False))
