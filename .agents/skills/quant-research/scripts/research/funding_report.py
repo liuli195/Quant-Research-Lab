@@ -104,6 +104,7 @@ def check_outcome(row, cutoff, length, legacy):
     if (row["success"] != ok or row["cutoff"] != cutoff or not 0 <= interest <= broker
             or row["bank_interest"] != round(12000*length/365, 2)
             or row["net"] != round(net, 2)
+            or ledger["liquid"] > row["equity"] + bank + broker + .005
             or not row["blocked"] and abs(ledger["liquid"] - max(0., bank + broker + net)) > .005):
         raise ValueError("funding outcome mismatch")
 

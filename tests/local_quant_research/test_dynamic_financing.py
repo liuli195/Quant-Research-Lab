@@ -228,7 +228,7 @@ def test_cost_control(allocation):
         path.write_text(json.dumps(data))
         out = root / f"{label}.json"
         call = [*report, "--out", out, "--sample", "--seed", "3"]
-        if label in ("missing", "contradiction", "stripped", "unblocked", "net"):
+        if label in ("missing", "contradiction", "stripped", "unblocked", "net", "excess"):
             assert "mismatch" in cli(root, ANALYSIS, *call, ok=False)
             assert not out.exists()
             return
@@ -247,7 +247,10 @@ def test_cost_control(allocation):
 
     def stripped(rows):
         rows["D"].pop("debt_days")
-        rows["D"]["settlement"].update(broker_due=0, broker_paid=0)
+
+    def excess(rows):
+        rows["D"].update(blocked=True, blocked_sale=True, success=False)
+        rows["D"]["settlement"]["liquid"] += 10000000
 
     def unblocked(rows):
         shortfall(rows, "D")
@@ -255,6 +258,7 @@ def test_cost_control(allocation):
 
     fixture("stripped", stripped)
     fixture("unblocked", unblocked)
+    fixture("excess", excess)
     fixture("net", lambda rows: rows["D"].update(net=999999))
     fixture("missing", lambda rows: rows.pop("A"))
     fixture("contradiction", lambda rows: rows["D"]["settlement"].update(broker_paid=0))
