@@ -1,7 +1,7 @@
 """One market per path, one immutable checkpoint per completed path."""
 import time
 from math import floor, fsum
-from .continuous_checks import metrics, validate
+from .continuous_checks import metrics, validate, protection_history
 
 from .guard_cli import diagnostic, digest, save, verified
 from .guard_batch import identity, policies
@@ -56,7 +56,7 @@ def worker(request,strategy):
     for path in request["paths"]:
         market = generate(source,path,strategy)
         evidence = fingerprint(market)
-        rows = {}
+        rows, audit = {}, {}
         keys = sorted(set(request["cases"].values()))
         if protected:
             keys = [BASE] + [k for k in keys if k!=BASE]
@@ -78,8 +78,13 @@ def worker(request,strategy):
                 shadow = strategy.shadow(market,result)
                 if BASE not in request["cases"].values():
                     continue
+            if protected:
+                stats = protection_history(result["daily"],shadow)
+                audit[key] = dict(stats,proof=digest([item["ledger"],stats]))
             rows[key] = item
         results[str(path["seed"])] = dict(path=path,market=evidence,rows=rows)
+        if protected:
+            results[str(path["seed"])]["audit"] = audit
         if request.get("stream"):
             import json
             print(json.dumps(dict(checkpoint=results.pop(str(path["seed"]))),allow_nan=False),flush=True)
@@ -105,7 +110,12 @@ def calculate(header,paths,detail=False, checkpoint=None):
 
 
 def check(row,header,path):
-    if (set(row)!={"batch","path","rows","market"} or row["batch"]!=digest(header)
+    fields = {"batch","path","rows","market"}
+    if header.get("protected"):
+        fields.add("audit")
+        if set(row.get("audit",{}))!=set(row["rows"]):
+            raise ValueError("protection audit mismatch")
+    if (set(row)!=fields or row["batch"]!=digest(header)
             or row["path"]!=path or set(row["rows"])!=set(header["cases"].values())
             or set(row["market"])!={"dates","prices","events","units","weights","sessions"}
             or any(r["market"]!=digest(row["market"]) for r in row["rows"].values())):
@@ -117,6 +127,14 @@ def check(row,header,path):
                 or item.get("proof")!=digest({k:v for k,v in item.items() if k!="proof"})):
             raise ValueError("continuous ledger mismatch")
         validate(item)
+        if header.get("protected"):
+            audit = row["audit"][key]
+            stats = {k:v for k,v in audit.items() if k!="proof"}
+            if (audit["proof"]!=digest([item["ledger"],stats])
+                    or audit["exit_count"]!=len(audit["episodes"])
+                    or item["insolvent"]!=(item["minimum"]<=0)
+                    or item["minimum"]>min(item["net"],500000)):
+                raise ValueError("protection detail mismatch")
 
 
 def load(folder,header,seed):
@@ -135,6 +153,8 @@ def reproduce(args,header):
         request["expected"] = {str(args.seed):record["rows"][BASE]["proof"]}
     result = calculate(request,[record["path"]],True)
     expected = dict(record,rows={key:record["rows"][key]})
+    if header.get("protected"):
+        expected["audit"] = {key:record["audit"][key]}
     del expected["batch"]
     if result["results"][str(args.seed)]!=expected:
         raise ValueError("continuous replay mismatch")

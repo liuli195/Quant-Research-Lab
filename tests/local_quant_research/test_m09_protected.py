@@ -205,3 +205,51 @@ def test_resume(allocation):
     result = run()
     assert result["references"] == result["reused"] == result["completed"] == 1
     assert [f.read_bytes() for f in files] == expected
+
+
+def test_report(allocation):
+    import json
+    from test_multiyear import report
+    root, _ = allocation
+    _, folder, run = sample_batch(root, snapshot(root), [1,703])
+    run()
+    out = root/"protected.json"
+    args = ("--sample","--seed","1","--seed","703")
+    report(root, folder, out, *args)
+    result = json.loads(out.read_text())
+    assert result["groups"]["normal"]["cases"]["A"]["paths"]==1
+    assert result["groups"]["all"]["pairs"]["B/A"]["interval"] is None
+    raw = [json.loads((folder/f"{seed}.json").read_text()) for seed in (1,703)]
+    for key in "BCDE":
+        left = [item["rows"][key] for item in raw]
+        right = [item["rows"]["capacity:C"] for item in raw]
+        pair = result["groups"]["all"]["pairs"][key+"/A"]
+        assert pair["net"]==pytest.approx(sum(a["net"]-b["net"] for a,b in zip(left,right))/2)
+        assert pair["rescued"]==sum(a["minimum"]>0>=b["minimum"] for a,b in zip(left,right))
+        assert pair["new_failures"]==sum(b["minimum"]>0>=a["minimum"] for a,b in zip(left,right))
+        # In this fixture the simultaneous limit event can wipe out the account
+        # before liquidation. A sell signal is not evidence of a completed exit.
+        crash = result["details"]["703"]["accounts"][key]
+        assert crash["triggered"] and crash["insolvent"] and not crash["exit_count"]
+        normal = result["details"]["1"]["accounts"][key]
+        assert normal["exit_count"] == len(normal["episodes"]) > 0
+        assert all(e["cash"] is None or e["cash"]>e["exit"] for e in normal["episodes"])
+        assert normal["missed"] == pytest.approx(sum(e["missed"] for e in normal["episodes"]))
+        assert pair["opportunity_loss"] == pytest.approx(-pair["net"])
+        assert result["groups"]["all"]["cases"][key]["exhausted"] == 1
+        assert result["groups"]["all"]["cases"][key]["tail"] is None
+        assert pair["without_months"] == pytest.approx(sum(
+            a["net"]-b["net"]-a["checks"]["months"][b["checks"]["months"].index(max(b["checks"]["months"]))]
+            +max(b["checks"]["months"]) for a,b in zip(left,right))/2)
+        assert len(left[0]["checks"]["rolling"])==120
+    assert "duplicate" in report(root,folder,root/"bad",*args,"--seed","1",ok=False)
+    path = folder/"703.json"
+    original = path.read_bytes()
+    alter(path, lambda d:d["rows"].pop("B"))
+    assert "mismatch" in report(root,folder,root/"bad",*args,ok=False)
+    path.write_bytes(original)
+    alter(path, lambda d:d["audit"]["B"].update(exit_count=99))
+    assert "mismatch" in report(root,folder,root/"bad",*args,ok=False)
+    path.write_bytes(original)
+    report(root,folder,root/"second",*args)
+    assert out.read_bytes()==(root/"second").read_bytes()

@@ -109,3 +109,31 @@ def validate(row):
             base = w["end"]
         if base!=net:
             raise ValueError("terminal mismatch")
+
+
+def protection_history(days, reference):
+    """Measure actual flat-to-reentry periods; a blocked sale never starts a clock."""
+    values = np.array([1500000.] + [d["equity"]+1000000+d["bank_interest"]+d["broker_interest"]
+                                     for d in days])
+    cut = [i for i,d in enumerate(days) if d.get("guard",{}).get("action",0)<0]
+    exits = [i for i,d in enumerate(days) if i and days[i-1]["held"]>0 and not d["held"]
+             and "guard" in d and days[i-1]["guard"]["cap"]==0]
+    episodes = []
+    for begin,end in zip(exits,exits[1:]+[len(days)]):
+        def first(condition):
+            return next((i for i in range(begin+1,end) if condition(days[i])),None)
+        cash = first(lambda d:d["bought"]>0)
+        loan = first(lambda d:d["drawn"]>0)
+        complete = first(lambda d:d["guard"]["cap"]==1 and d["guard"]["reference"]>0
+                         and d["held"]>=.98*d["guard"]["reference"])
+        missed = max(0., reference[(cash or end)-1,0]-reference[begin,0])
+        episodes.append(dict(exit=days[begin]["day"],cash=days[cash]["day"] if cash else None,
+                             loan=days[loan]["day"] if loan else None,
+                             complete=days[complete]["day"] if complete else None,
+                             sessions=complete-begin if complete else None,missed=float(missed)))
+    return dict(portfolio_drawdown=recoveries(values)["drawdown"],triggered=bool(cut),
+                first_cut=days[cut[0]]["day"] if cut else None,
+                blocked_days=sum(bool(d["rejected"] or d["overdue"]>.005) for d in days),
+                exit_count=len(episodes),episodes=episodes,
+                pending_exit=bool(episodes and episodes[-1]["complete"] is None),
+                missed=fsum(e["missed"] for e in episodes))
