@@ -38,6 +38,13 @@ def plan(args):
 
 
 def register(commands):
+    from .guard_report import report
+    cmd = commands.add_parser("guard-report")
+    cmd.add_argument("--workspace", type=Path, required=True)
+    cmd.add_argument("--out", type=Path, required=True)
+    cmd.add_argument("--seed", type=int, action="append")
+    cmd.add_argument("--sample", action="store_true")
+    cmd.set_defaults(handler=report)
     commands.add_parser("guard-plan").set_defaults(handler=plan)
 
     cmd = commands.add_parser("guard-batch")

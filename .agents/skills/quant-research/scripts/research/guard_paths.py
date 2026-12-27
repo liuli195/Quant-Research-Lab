@@ -118,7 +118,14 @@ def batch(request, strategy):
             exits = [i for i,d in enumerate(days) if d["flat_day"] == i]
             def first(predicate):
                 return next((i for i,d in enumerate(days) if predicate(d)), None)
-            rows[key] = dict(result["summary"], drawdown=float(drawdown.max()),
+            # Difference in trading P&L while fully out, including a missed rebound.
+            missed = 0.
+            if exits:
+                baseline = refs[broker][:,0]
+                for i in exits:
+                    end = next((j for j in range(i+1,len(days)) if days[j]["held"] > 0), len(days))
+                    missed += max(0., baseline[end-1] - baseline[i])
+            rows[key] = dict(result["summary"], missed=missed, drawdown=float(drawdown.max()),
                              own_loss=float(np.max(1-nav/np.maximum.accumulate(nav))),
                              exits=len(exits), first_exit=exits[0] if exits else None,
                              first_cut=first(lambda d: d["action"] < 0),

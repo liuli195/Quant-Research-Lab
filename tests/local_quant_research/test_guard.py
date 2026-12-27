@@ -220,3 +220,54 @@ def test_shapes(allocation):
                  "--case", "35-4-6-20-20")
     assert replay["evidence"]["prices"] == paths[8]["prices"]
     assert all(p["valid"] for p in paths)
+
+
+@pytest.mark.parametrize("allocation", ["stock"], indirect=True)
+def test_pairs(allocation):
+    root, _ = allocation
+    source = snapshot(root)
+    folder = root / "pairs"
+    args = ("--workspace", folder, "--seed", "625")
+    group = ["70-base", "70-1-6-20-20", "70-1-6-0-20", "70-1-6-20-0", "70-1-6-0-0",
+             "0-base", "0-1-6-20-na", "0-1-6-0-na"]
+    cli(root, ANALYSIS, "guard-batch", *args, "--snapshot", source, "--start", "2025-01-02",
+        *(x for k in group for x in ("--case", k)))
+    out = root / "report.json"
+    assert "incomplete" in cli(root, ANALYSIS, "guard-report", "--workspace", folder,
+                               "--out", out, ok=False)
+    response = cli(root, ANALYSIS, "guard-report", *args, "--sample", "--out", out)
+    report = json.loads(out.read_text())
+    assert response["paths"] == 1 and response["sample"]
+    pairs = report["groups"]["all"]["pairs"]
+    assert sum(p["effect"] == "wait" for p in pairs) == 3
+    assert sum(p["effect"] == "defer" for p in pairs) == 2
+    assert all("0-" != p["left"][:2] for p in pairs if p["effect"] == "defer")
+    assert report["groups"]["locked"]["cases"]["70-base"]["paths"] == 1
+    # Controlled report fixture at the cent boundary, without trading another path.
+    import hashlib
+    path = folder / "625.json"
+    fixture = json.loads(path.read_text())
+    def seal():
+        fixture.pop("digest", None)
+        fixture["digest"] = hashlib.sha256(json.dumps(fixture, sort_keys=True).encode()).hexdigest()
+        path.write_text(json.dumps(fixture))
+    rows = fixture["rows"]
+    for index, key in enumerate(group[:3]):
+        net = [500000., 499999.99, 500000.][index]
+        entry = rows[key]
+        entry.update(net=net, equity=net + entry["exit_cost"], success=index == 0, blocked=index == 2)
+        entry["settlement"]["unpaid"] = 0
+        entry["settlement"]["liquid"] = net + entry["settlement"]["broker_due"] + entry["settlement"]["bank_due"]
+    seal()
+    cents = root / "cents.json"
+    cli(root, ANALYSIS, "guard-report", *args, "--sample", "--out", cents)
+    all_rows = json.loads(cents.read_text())["groups"]["all"]
+    assert all_rows["cases"][group[0]]["protected"] == 1
+    assert all_rows["cases"][group[1]]["shortfall"] == pytest.approx(.01)
+    assert all_rows["cases"][group[2]]["protected"] == 0
+    assert any(p["harmed"] for p in all_rows["pairs"])
+    del rows[group[2]]
+    seal()
+    assert "mismatch" in cli(root, ANALYSIS, "guard-report", *args, "--sample",
+                             "--out", root / "bad.json", ok=False)
+    assert not (root / "bad.json").exists()
