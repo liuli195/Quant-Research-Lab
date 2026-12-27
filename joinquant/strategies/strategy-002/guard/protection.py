@@ -28,7 +28,7 @@ def reduce(s, cap, trigger, peak):
     s[FLAT], s[DONE], s[LAST] = -1, -1, -100
     s[CREDIT], s[FLOOR], s[REARM] = 0., 0., 0.
     s[PREVIOUS], s[CREDIT_BEFORE] = cap, 0.
-    s[ACTION] = -1
+    s[ACTION], s[USED] = -1, 0
 
 
 @njit
@@ -45,7 +45,8 @@ def decide(i, book, flows, shadow, config, held, exhausted, pending):
     s[PEAK] = max(s[PEAK], value)
     loss = 1-value/s[PEAK]
     ref, peak, trend = shadow[i]
-    s[ACTION], s[READY], s[USED] = 0., 0., 0.
+    s[ACTION], s[READY] = 0., 0.
+    s[USED] = s[USED] if pending else 0.
     if not rule:
         return
     cap, trigger = allowed(rule, line, loss)
@@ -61,7 +62,7 @@ def decide(i, book, flows, shadow, config, held, exhausted, pending):
     if s[CAP] == 0 and not held and s[FLAT] < 0:
         s[FLAT] = i
     bought = flows[i, 1] > 0
-    if bought and i and s[FLOOR] > 0:
+    if bought and i and book[i-1, USED] > 0:
         s[LAST] = i
     if bought and exhausted and not pending and s[DONE] < 0 and limit > 0 and s[CREDIT] == 0:
         s[DONE], s[RESET] = i, i
@@ -73,13 +74,13 @@ def decide(i, book, flows, shadow, config, held, exhausted, pending):
         return
     if loss < s[LINE]-1e-10:
         s[REARM] = 1
-    if loss >= s[LINE] or not trend or ref < s[HIGH]*(1-s[LINE]+(0. if rule in (1,3) else .01)):
+    buffer = 0. if rule in (1, 3) else .01
+    qualified = trend and ref >= s[HIGH]*(1-s[LINE]+buffer)
+    if loss >= s[LINE] or not qualified:
         s[RESET] = i
     if pending or (s[CAP] == 0 and (s[FLAT] < 0 or i-s[FLAT] < wait)):
         return
-    buffer = 0. if rule in (1, 3) else .01
-    if not trend or ref < s[HIGH]*(1-s[LINE]+buffer):
-        s[RESET] = i
+    if not qualified:
         return
     borrowing = s[DONE] >= 0
     if borrowing:
@@ -100,6 +101,7 @@ def decide(i, book, flows, shadow, config, held, exhausted, pending):
     s[CAP] = min(1., s[CAP]+.25)
     if borrowing:
         s[CREDIT] = min(limit, s[CREDIT]+limit*.25)
+    s[USED] = 1
     s[ACTION] = 2 if borrowing else 1
 
 @njit
@@ -110,7 +112,16 @@ def delayed_order(i, state, trace, targets):
     incoming = frozen[i]
     if incoming[2] < 0:
         queue[0] = -1
-        return incoming
+        limited = incoming.copy()
+        if i:
+            last = trace[4][i-1]
+            limited[0] = min(last[0], incoming[0])
+            limited[1] = min(last[1], incoming[1])
+            if incoming[0] > 0:
+                targets[i] *= limited[0]/incoming[0]
+            if limited[0] == last[0] and limited[1] == last[1]:
+                limited[2] = 0.
+        return limited
     if not i:
         return incoming
     prev = trace[3][i-1]
@@ -158,7 +169,9 @@ def delayed_clock(i, state, trace, exhausted, held):
         s[LINE], s[HIGH] = state[6][i-2, LINE], state[6][i-2, HIGH]
     if cap == 0 and not held and s[FLAT] < 0:
         s[FLAT] = i
-    if flow[1] > 0 and s[LINE] > 0:
+    restoring = action > 0 or (s[USED] > 0 and action == 0)
+    s[USED] = 1 if restoring and state[2][0] else 0
+    if flow[1] > 0 and restoring:
         s[LAST] = i
         if exhausted and credit == 0 and state[1][0] and s[DONE] < 0 and not state[2][0]:
             s[DONE], s[RESET] = i, i
