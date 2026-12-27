@@ -114,6 +114,8 @@ def test_limits(allocation):
     assert any(d["constrained"] for d in full["daily"])
     assert all(not d["constrained"] for d in full["daily"] if not d["scheduled"])
     assert all(d["target"] == 1350000 for d in full["daily"])
+    assert all(not d["drawn"] or d["broker"] <= d["purchase_limit"]+.005 for d in full["daily"])
+    assert any(d["scheduled"] and not d["constrained"] for d in full["daily"])
     for key in "HIJK":
         _, result = single(root, source, key, cap="capacity")
         days = result["daily"]
@@ -132,6 +134,8 @@ def test_stress_budget(allocation):
     source = snapshot(root)
     _, small = single(root, source, "G","2024-12-31",cap="capacity")
     _, long = single(root, source, "G",cap="capacity")
+    _, delayed = single(root, source, "G","2024-12-31",cap="capacity",cost="delay")
+    assert all(a["target"]==b["target"] for a,b in zip(small["daily"],delayed["daily"][1:]))
     assert not small["daily"][0]["target"]
     assert long["daily"][:len(small["daily"])] == small["daily"]
 

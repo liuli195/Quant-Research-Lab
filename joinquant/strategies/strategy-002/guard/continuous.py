@@ -191,8 +191,8 @@ def plan(view, inputs, params, state, trace, orders):
             if enabled[j] and side[j] == -1:
                 sales += size[j]*price[j]-fees[j]
         budget = cash-pay+max(0.,sales-debt)
-        if debt <= row[BUY_CAP]:
-            budget += min(row[TARGET],row[BUY_CAP])-max(0.,debt-sales)
+        after_sales = max(0.,debt-sales)
+        budget += max(0.,min(row[TARGET],row[BUY_CAP])-after_sales)
         for j in range(6):
             if enabled[j] and side[j] == 1:
                 while size[j] > 0 and size[j]*price[j]+fees[j] > budget:
