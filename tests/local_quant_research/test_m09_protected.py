@@ -28,6 +28,10 @@ def test_single(allocation):
         if day["guard"]["cap"] < 1:
             break
         assert all(day[k] == v for k,v in ref.items())
+    original = out.read_bytes()
+    alter(out, lambda d: d["request"].update(facility="fixed"))
+    assert "requires capacity" in cli(root, LOCAL, "guard-verify", "--source", out, ok=False)
+    out.write_bytes(original)
     alter(out, lambda d: d["daily"][0]["guard"].update(cap=0))
     assert "mismatch" in cli(root, LOCAL, "guard-verify", "--source", out, ok=False)
 
@@ -45,6 +49,9 @@ def test_cross_year(allocation):
     assert all(r["guard"]["peak"] >= a["guard"]["peak"] for a,r in zip(days,days[1:]))
     assert all(r["guard"]["value"] == pytest.approx(
         r["equity"]+1000000+r["bank_interest"]+r["broker_interest"]) for r in days)
+    assert any(r["interest_sale"] and r["sold"] > 0 for r in days)
+    assert any(r["guard"]["action"] == 1 and days[i+1]["guard"]["action"] == -1
+               for i,r in enumerate(days[:-1]))
     assert any(r["repaid"] and not r["drawn"] for r in days[cuts[0]+1:])
     _, short = guarded(root, source, 0, 0, "2025-12-31")
     assert days[:len(short)] == short
@@ -76,3 +83,35 @@ def test_locked_exit(allocation):
     cli(root, LOCAL, "guard-run", "--snapshot", source, "--start", START, "--until", END,
         "--funding", "C", "--facility", "fixed", "--rule", "6", "--line", "8",
         "--out", root / "bad.json", ok=False)
+
+
+@pytest.mark.parametrize("delay", [0, 20])
+def test_restore(allocation, delay):
+    import csv
+    root, _ = allocation
+    price = root / "prices.csv"
+    with price.open() as f:
+        rows = list(csv.DictReader(f))
+    last = {}
+    for r in rows:
+        if r["date"] < "2026-01-07":
+            continue
+        key = r["security"]
+        px = last.get(key, float(r["open"]))
+        r.update(pre_close=px, open=px, low=px, high=px*1.01, high_limit=px*1.1,
+                 low_limit=px if key=="600900.XSHG" and not key in last else px*.9,
+                 close=px*1.009)
+        last[key] = r["close"]
+    with price.open("w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=rows[0])
+        writer.writeheader()
+        writer.writerows(rows)
+    _, days = guarded(root, snapshot(root), 0, delay)
+    partial = next(r for r in days if r["day"]=="2026-01-07")
+    assert partial["sold"] and partial["held"] and partial["guard"]["flat"]==-1
+    flat = next(i for i,r in enumerate(days) if r["guard"]["flat"]==i)
+    cash = next(i for i,r in enumerate(days) if i>flat and r["bought"])
+    done = next(i for i,r in enumerate(days) if i>=cash and r["guard"]["cash_done"]==i)
+    draw = next(i for i,r in enumerate(days) if i>=cash and r["drawn"])
+    assert not days[cash]["drawn"] and draw>done and draw>=done+delay+1
+    assert days[draw]["drawn"] <= 175000.01

@@ -181,14 +181,15 @@ def plan(view, inputs, params, state, trace, orders):
     if held+available <= 0:
         allocation.settle(view, claims, rights, 6, orders)
         return
-    if active and i and guard[i-1,p.LINE]:
+    protecting = active and i > 0 and guard[i-1,p.LINE] != 0.
+    if protecting:
         # Scale against full M09 buying power, not the already reduced portfolio.
         targets[i] *= cap * (held+full)/(held+available)
     adjusted = SegmentView(i, view.group, view.from_col, view.to_col, available,
                            view.value-view.cash+available, view.positions, view.valuation_prices)
     execution = (params[0],params[1],params[2],params[3],params[4] or bool(row[FORCE]))
     intended = np.zeros(6)
-    compare = not (active and i and guard[i-1,p.LINE]) and row[TARGET] > ceiling and not np.isnan(original[0])
+    compare = not protecting and row[TARGET] > ceiling and not np.isnan(original[0])
     if compare:
         # Size the same order without the ceiling, never post it to the ledger.
         extra = row[TARGET]-max(debt,ceiling)
@@ -201,7 +202,7 @@ def plan(view, inputs, params, state, trace, orders):
             orders[0][j], orders[1][j], orders[2][j] = False, 0, 0.
         trace[0][i] = 0
     allocation.trade(adjusted, inputs, execution, state, trace, orders)
-    if active and i and guard[i-1,p.LINE]:
+    if protecting:
         state[2][0] = 0.
         for j in range(6):
             if trace[0][i,j] == 3:

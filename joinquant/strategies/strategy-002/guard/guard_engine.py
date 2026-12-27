@@ -40,7 +40,7 @@ class Market:
     symbols: tuple = SYMBOLS
 
 
-def history(snapshot, start, until=None):
+def history(snapshot, start, until=None, protected=False):
     view = open_snapshot(snapshot, root=project_root() / ".local/market-data")
     dates = pd.DatetimeIndex(sorted({str(r["date"]) for r in view.rows}))
     end = pd.Timestamp(until) if until else pd.Timestamp(start) + pd.DateOffset(years=1)
@@ -55,7 +55,7 @@ def history(snapshot, start, until=None):
     targets, _ = allocation.schedule(days[:stop], first, prices[:stop], bars[:stop, :, 2], "09", SYMBOLS)
     claims = claims[claims[:, 1] < stop - first]
     warm = None
-    if first > 100:
+    if (not until or protected) and first > 100:
         _, _, wu, wc = fund_prices(view, SYMBOLS, days, 100)
         wt, _ = allocation.schedule(days[:first], 100, prices[:first], bars[:first, :, 2], "09", SYMBOLS)
         warm = Market(snapshot, dates[100:first], dates[first], bars[100:first], wu[:first-100],
@@ -329,7 +329,12 @@ class Financing(allocation.Allocation):
             return dict(examples={str(n):{k:continuous.periodic(continuous.scheme(k),n,n+BANK)
                                          for k in "HIJ"} for n in (500000,800000)})
         if request.get("until"):
-            m = history(request["snapshot"], request["start"], request["until"])
+            if "guard" in request and (
+                (request["funding"],request["facility"],request["cost"]) != ("C","capacity","normal")
+                or request["guard"] not in ([20,20],[20,0],[0,20],[0,0])
+            ):
+                raise ValueError("continuous protection requires capacity:C normal and valid waits")
+            m = history(request["snapshot"], request["start"], request["until"], "guard" in request)
             if "guard" in request:
                 base = self.continuous(m, "C", "capacity", "normal")
                 return self.protected(m, self.shadow(m, base), request["guard"])
