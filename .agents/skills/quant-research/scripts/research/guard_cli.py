@@ -10,8 +10,15 @@ def digest(data):
 
 def save(path, data):
     encoded = json.dumps(dict(data, digest=digest(data)), allow_nan=False)
-    with path.open("x", encoding="utf8") as stream:
-        stream.write(encoded)
+    import os
+    from tempfile import NamedTemporaryFile
+    with NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+        tmp = Path(stream.name)
+    try:
+        tmp.write_text(encoded, encoding="utf8")
+        os.link(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def verified(path):
@@ -19,6 +26,12 @@ def verified(path):
     if record.pop("digest", None) != digest(record):
         raise ValueError("invalid guard digest")
     return record
+
+
+def code_files():
+    scripts = Path(__file__).resolve().parents[1]
+    base = scripts.parents[3] / "joinquant/strategies/strategy-002"
+    return base, [base/"research/allocation.py", *sorted((base/"guard").glob("*.py"))]
 
 
 def diagnostic(request, timeout=120):
@@ -35,7 +48,7 @@ def diagnostic(request, timeout=120):
         code = work / "strategy"
         code.mkdir()
         sources = {}
-        for file in [base/"research/allocation.py", *sorted((base/"guard").glob("*.py"))]:
+        for file in code_files()[1]:
             if file.is_symlink() or not file.resolve().is_relative_to(base.resolve()):
                 raise ValueError("unsafe guard source")
             raw = file.read_bytes()

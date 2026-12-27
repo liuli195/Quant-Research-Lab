@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 import allocation
 import protection as p
+import stress
 from scripts.research.local_quant_research.contracts import SegmentView
 import numpy as np
 import pandas as pd
@@ -31,6 +32,9 @@ class Market:
     claims: np.ndarray
     targets: np.ndarray
     warm: object = None
+    prices: object = None
+    calendar: object = None
+    symbols: tuple = SYMBOLS
 
 
 def history(snapshot, start):
@@ -51,7 +55,7 @@ def history(snapshot, start):
         wt, _ = allocation.schedule(days[:first], 100, prices[:first], bars[:first, :, 2], "09", SYMBOLS)
         warm = Market(snapshot, dates[100:first], dates[first], bars[100:first], wu[:first-100],
                       wc[wc[:, 1] < first-100], wt)
-    return Market(snapshot, dates[first:stop], end, bars[first:stop], units[:stop-first], claims, targets, warm)
+    return Market(snapshot, dates[first:stop], end, bars[first:stop], units[:stop-first], claims, targets, warm, prices[first-100:stop], days[first-100:stop])
 
 
 def costs(mode):
@@ -248,6 +252,9 @@ class Financing(allocation.Allocation):
     descriptor = allocation.StrategyDescriptor("strategy-002", "guard/1", ("guard",), {"frequency": "1d"})
 
     def diagnostic(self, request):
+        if "paths" in request:
+            return stress.batch(request, history(request["snapshot"], request["start"]),
+                                reference, evaluate)
         policy = tuple(request[k] for k in ("rule", "line", "wait", "defer"))
         return evaluate(history(request["snapshot"], request["start"]), request["broker"],
                         request["cost"], policy)

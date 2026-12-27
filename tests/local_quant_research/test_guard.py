@@ -161,3 +161,57 @@ def test_retry_spacing(allocation):
             assert days[113]["held"] > 0
             assert all(d["cap"] <= .25 for d in days[113:134])
         assert all(not d["broker"] for d in days)
+
+
+ANALYSIS = SCRIPTS + "analyze_quant_robustness.py"
+
+
+@pytest.mark.parametrize("allocation", ["stock"], indirect=True)
+def test_plan(allocation):
+    root, _ = allocation
+    plan = cli(root, ANALYSIS, "guard-plan")
+    assert len(plan["cases"]) == 243 and len(plan["original"]) == 75
+    assert len([k for k in plan["cases"] if k.startswith("0-")]) == 49
+    assert len(set(x["seed"] for x in plan["paths"])) == 1000
+    assert len(set(x["family"] for x in plan["paths"])) == 13
+
+
+@pytest.mark.parametrize("allocation", ["stock"], indirect=True)
+def test_batch(allocation):
+    root, _ = allocation
+    source = snapshot(root)
+    out = root / "batch"
+    args = ("--snapshot", source, "--start", "2025-01-02", "--workspace", out,
+            "--case", "70-base", "--case", "70-6-5-20-20")
+    assert "duplicate" in cli(root, ANALYSIS, "guard-batch", *args, "--seed", "625",
+                              "--seed", "625", ok=False)
+    history = root / "observed"
+    cli(root, ANALYSIS, "guard-batch", *args, "--workspace", history, "--seed", "-1")
+    result = cli(root, ANALYSIS, "guard-batch", *args, "--seed", "100", "--seed", "625")
+    assert result["completed"] == 2
+    assert cli(root, ANALYSIS, "guard-batch", *args, "--seed", "625")["reused"] == 1
+    days = cli(root, ANALYSIS, "guard-replay", "--workspace", history, "--seed", "-1",
+               "--case", "70-base")["daily"]
+    single = root / "solo.json"
+    cli(root, LOCAL, "guard-run", "--snapshot", source, "--start", "2025-01-02",
+        "--broker", "700000", "--out", single)
+    assert days == cli(root, LOCAL, "guard-read", "--source", single)["daily"]
+    assert "mismatch" in cli(root, ANALYSIS, "guard-batch", *args, "--seed", "625",
+                             "--case", "0-base", ok=False)
+
+
+@pytest.mark.parametrize("allocation", ["stock"], indirect=True)
+def test_shapes(allocation):
+    root, _ = allocation
+    source = snapshot(root)
+    seeds = [0, *range(100, 1000, 75)]
+    out = root / "shapes"
+    result = cli(root, ANALYSIS, "guard-batch", "--snapshot", source, "--workspace", out,
+                 "--start", "2025-01-02", "--case", "35-4-6-20-20",
+                 *(x for seed in seeds for x in ("--seed", str(seed))))
+    assert result["completed"] == 13
+    paths = [json.loads((out / f"{i}.json").read_text()) for i in seeds]
+    assert len({p["path"]["family"] for p in paths}) == 13
+    assert paths[8]["limits"] >= 3
+    assert paths[5]["worst"] == pytest.approx(-.20)
+    assert all(p["valid"] for p in paths)
