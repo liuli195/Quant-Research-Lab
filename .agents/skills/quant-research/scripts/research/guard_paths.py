@@ -106,11 +106,18 @@ def batch(request, strategy):
         draw = daily_prices/np.maximum.accumulate(daily_prices, axis=0)-1
         limits = np.sum(np.any(m.bars[:,:,0] <= m.bars[:,:,4], axis=1))
         refs, rows = {}, {}
-        for key, (broker, *policy) in request["cases"].items():
+        cases = request["cases"]
+        if path == request["paths"][0]:
+            cases = {**cases, **request.get("preflight", {})}
+        for key, (broker, *policy) in cases.items():
             cost = request["cost"]
             if policy[0] and broker not in refs:
                 refs[broker] = strategy.reference(m, broker, cost)
-            result = strategy.account(m, broker, cost, tuple(policy), refs.get(broker))
+            scheme = key if request.get("funding") and key in ("D", "E", "F", "G") else None
+            funding = key if key.startswith("fixed-") else scheme
+            if request.get("funding") and key in ("A", "B", "C") and "baseline" not in request:
+                funding = f"fixed-{broker}"
+            result = strategy.account(m, broker, cost, tuple(policy), refs.get(broker), funding=funding)
             days = result["daily"]
             nav = np.array([500000.] + [d["equity"] for d in days])
             risk = np.array([800000.+broker] + [d["reference"] for d in days])
@@ -151,6 +158,29 @@ def batch(request, strategy):
                              finance=first(lambda d: d["cash_done"] and d["drawn"] > 0),
                              restored=first(lambda d: d["flat_day"] >= 0 and d["cap"] == 1 and
                                             d["held"] >= d["reference"]*.98))
+            if funding:
+                from datetime import date
+                durations = [(date.fromisoformat(d["through"]) - date.fromisoformat(d["day"])).days
+                             for d in days]
+                if request["start"] == "2024-01-02" and path["family"] == "history" and cost == "normal":
+                    # Stop at the end of the calibration year, even across a holiday.
+                    stop = date(2025, 1, 1)
+                    prefix = []
+                    for d in days:
+                        day = date.fromisoformat(d["day"])
+                        if day >= stop:
+                            break
+                        end = min(stop, date.fromisoformat(d["through"]))
+                        prefix.append([day.isoformat(), (end-day).days, d["broker"]])
+                    rows[key]["calibration"] = prefix
+                rows[key].update(
+                    debt_days=sum(d["broker"]*n for d,n in zip(days, durations)),
+                    peak_broker=max(d["broker"] for d in days),
+                    average_held=float(np.mean([d["held"] for d in days])),
+                    borrowed=broker + sum(d["drawn"] for d in days),
+                    repaid=sum(d["repaid"] for d in days),
+                    draws=int(broker > 0) + sum(1 for d in days if d["drawn"] > .005),
+                    repayments=sum(1 for d in days if d["repaid"] > .005))
         results[str(path["seed"])] = dict(path=path, rows=rows, valid=True, limits=int(limits), worst=float(draw.min()),
                                          prices=hashlib.sha256(b"".join(a.tobytes() for a in (m.bars,m.units,m.claims,m.targets))).hexdigest())
         if request.get("detail"):

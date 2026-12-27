@@ -32,9 +32,110 @@ def matrix():
     return cases, original
 
 
+# Source manifest of the reviewed 3b5c2ac M09 baseline. No general cross-version bypass.
+BASELINE = "a79dc5e8e7eb12fcfec1a4abc88bc35df9513a8d5e71a08111f039f6b757cd16"
+BASES = dict(A="0-base", B="35-base", C="70-base")
+
+
+def funding_cases():
+    from .guard_cli import funding_amount
+    old = matrix()[0]
+    return {**{key: old[name] for key, name in BASES.items()},
+            **{key: [funding_amount(key), 0, 0, 0, 0] for key in "DEFG"}}
+
+
+def baseline(source, manifest):
+    header = verified(source / "manifest.json")
+    if (any(header[k] != manifest[k] for k in ("start", "snapshot", "cost", "stage"))
+            or (header["sources"] != manifest["sources"] and digest(header["sources"]) != BASELINE)
+            or any(header["cases"].get(name) != manifest["cases"][key] for key, name in BASES.items())):
+        raise ValueError("baseline mismatch")
+    return header
+
+
+def import_bases(source, header, seed, row):
+    old = load_row(source, header, seed)
+    if not old["valid"] or any(old[k] != row[k] for k in ("path", "prices", "limits", "worst")):
+        raise ValueError("market mismatch")
+    for key, name in BASES.items():
+        candidate = old["rows"][name]
+        if candidate["success"] != (candidate["net"] >= 500000 and not candidate["blocked"]
+                                    and not candidate["settlement"]["unpaid"]):
+            raise ValueError("invalid baseline outcome")
+        if key in row["rows"] and row["rows"][key] != candidate:
+            raise ValueError("baseline result mismatch")
+        row["rows"][key] = candidate
+    return digest(old)
+
+
+def controls(amounts):
+    cases = funding_cases()
+    fixed = {cases[key][0]: key for key in BASES}
+    mapping = {}
+    if set(amounts) != set("DEFG"):
+        raise ValueError("missing calibration")
+    for key, amount in amounts.items():
+        if type(amount) is not int or not 0 <= amount <= 700000:
+            raise ValueError("invalid calibration amount")
+        name = fixed.get(amount, f"fixed-{amount}")
+        mapping[key] = name
+        cases[name] = [amount, 0, 0, 0, 0]
+    return cases, mapping
+
+
+def calibrated(folder, snapshot=None):
+    from datetime import date, timedelta
+    header = verified(folder/"manifest.json")
+    if (not header.get("funding") or header["sources"] != identity()
+            or header["stage"] != "history" or header["cost"] != "normal"
+            or header["start"] != "2024-01-02" or header["cases"] != funding_cases()
+            or (snapshot is not None and snapshot != header["snapshot"])):
+        raise ValueError("calibration mismatch")
+    record = load_row(folder, header, -1)
+    if not record["valid"]:
+        raise ValueError("invalid calibration")
+    amounts, evidence = {}, {}
+    for key in "DEFG":
+        prefix = record["rows"][key]["calibration"]
+        cursor = date(2024, 1, 2)
+        total = 0.
+        for day, length, debt in prefix:
+            if day != cursor.isoformat() or length < 1 or not 0 <= debt <= 700000:
+                raise ValueError("invalid calibration interval")
+            cursor += timedelta(days=length)
+            total += length * debt
+        if cursor != date(2025, 1, 1):
+            raise ValueError("incomplete calibration")
+        amounts[key] = int(total/365 + .5)
+        evidence[key] = digest(prefix)
+    cases, mapping = controls(amounts)
+    return cases, dict(amounts=amounts, controls=mapping, evidence=evidence,
+                       end_exclusive="2025-01-01", source=digest(header), snapshot=header["snapshot"])
+
+
+def validate_funding(header):
+    proof = header.get("calibration")
+    cases = funding_cases()
+    if proof is not None:
+        cases, mapping = controls(proof["amounts"])
+        if (not header["start"].startswith("2025-") or proof["snapshot"] != header["snapshot"]
+                or proof["end_exclusive"] != "2025-01-01" or mapping != proof["controls"]
+                or not proof["source"] or set(proof["evidence"]) != set(mapping)):
+            raise ValueError("calibration mismatch")
+    if cases != header["cases"]:
+        raise ValueError("funding case mismatch")
+
+
 def plan(args):
     cases, original = matrix()
-    return dict(cases=cases, original=original, paths=[scenario(i) for i in range(1000)])
+    if args.funding:
+        cases, original = funding_cases(), list(BASES)
+    result = dict(cases=cases, original=original, paths=[scenario(i) for i in range(1000)])
+    if args.calibration:
+        if not args.funding:
+            raise ValueError("calibration requires funding")
+        result["cases"], result["calibration"] = calibrated(args.calibration)
+    return result
 
 
 def register(commands):
@@ -44,8 +145,12 @@ def register(commands):
     cmd.add_argument("--out", type=Path, required=True)
     cmd.add_argument("--seed", type=int, action="append")
     cmd.add_argument("--sample", action="store_true")
+    cmd.add_argument("--calibration", type=Path)
     cmd.set_defaults(handler=report)
-    commands.add_parser("guard-plan").set_defaults(handler=plan)
+    cmd = commands.add_parser("guard-plan")
+    cmd.add_argument("--funding", action="store_true")
+    cmd.add_argument("--calibration", type=Path)
+    cmd.set_defaults(handler=plan)
 
     cmd = commands.add_parser("guard-batch")
     cmd.add_argument("--start", required=True)
@@ -54,6 +159,9 @@ def register(commands):
     cmd.add_argument("--workspace", type=Path, required=True)
     cmd.add_argument("--seed", action="append", type=int, required=True)
     cmd.add_argument("--case", action="append")
+    cmd.add_argument("--funding", action="store_true")
+    cmd.add_argument("--calibration", type=Path)
+    cmd.add_argument("--reuse", type=Path)
     cmd.set_defaults(handler=run)
     replay = commands.add_parser("guard-replay")
     replay.add_argument("--workspace", type=Path, required=True)
@@ -67,7 +175,7 @@ def identity():
     from hashlib import sha256
     files = code_files()[1]
     folder = Path(__file__).resolve().parent
-    files += [folder/"guard_paths.py", Path(__file__), folder/"guard_cli.py", *sorted((folder/"local_quant_research").glob("*.py"))]
+    files += [folder/"guard_paths.py", folder/"funding_report.py", folder/"guard_report.py", Path(__file__), folder/"guard_cli.py", *sorted((folder/"local_quant_research").glob("*.py"))]
     return {file.name: sha256(file.read_bytes()).hexdigest() for file in files}
 
 
@@ -88,6 +196,8 @@ def reproduce(args):
     manifest = verified(folder/"manifest.json")
     if manifest["sources"] != identity():
         raise ValueError("source mismatch")
+    if manifest.get("funding"):
+        validate_funding(manifest)
     record = load_row(folder, manifest, args.seed)
     cases = {args.case: manifest["cases"][args.case]}
     result = diagnostic(dict(manifest, cases=cases, paths=[record["path"]], detail=True),
@@ -102,7 +212,13 @@ def reproduce(args):
 def run(args):
     import time
     folder, seeds = args.workspace, args.seed
-    all_cases, _ = matrix()
+    if (args.reuse and not args.funding) or (args.funding and (args.case or max(seeds) >= 1000)):
+        raise ValueError("invalid funding selection")
+    all_cases = funding_cases() if args.funding else matrix()[0]
+    if args.calibration:
+        if not args.funding or not args.start.startswith("2025-"):
+            raise ValueError("calibration requires 2025 evaluation")
+        all_cases, proof = calibrated(args.calibration, args.snapshot)
     keys = args.case or list(all_cases)
     if len(set(seeds)) != len(seeds) or len(set(keys)) != len(keys):
         raise ValueError("duplicate seed or case")
@@ -117,6 +233,14 @@ def run(args):
     paths = [description(seed) for seed in seeds]
     manifest = dict(start=args.start, snapshot=args.snapshot, cost=args.cost,
                     sources=identity(), stage=stage, cases={k:all_cases[k] for k in keys})
+    if args.funding:
+        manifest["funding"] = True
+        if args.calibration:
+            manifest["calibration"] = proof
+    prior = None
+    if args.reuse:
+        prior = baseline(args.reuse, manifest)
+        manifest["baseline"] = digest(prior)
     folder.mkdir(parents=True, exist_ok=True)
     header = folder/"manifest.json"
     if header.exists():
@@ -128,20 +252,46 @@ def run(args):
     for path in paths:
         seed = path["seed"]
         if (folder/f"{seed}.json").exists():
-            load_row(folder, manifest, seed)
+            existing = load_row(folder, manifest, seed)
+            if prior:
+                import_bases(args.reuse, prior, seed, existing)
         else:
             todo.append(path)
     started = time.monotonic()
+    # Verify the three old policies once per workspace before importing the first row.
+    receipt = folder / "preflight.json"
+    preflight = {}
+    if prior:
+        if receipt.exists():
+            proof = verified(receipt)
+            if proof["batch"] != digest(manifest):
+                raise ValueError("baseline preflight mismatch")
+            sample = load_row(args.reuse, prior, proof["seed"])
+            if proof["sample"] != digest(sample):
+                raise ValueError("baseline result mismatch")
+        else:
+            if len(todo) != len(paths):
+                raise ValueError("missing baseline preflight")
+            preflight = {k: manifest["cases"][k] for k in BASES}
     for i in range(0, len(todo), 8):
         chunk = todo[i:i+8]
         try:
-            response = diagnostic(dict(manifest, paths=chunk), timeout=1800, worker="scripts.research.guard_batch")
+            work = {k:v for k,v in manifest["cases"].items() if not prior or k not in BASES}
+            response = diagnostic(dict(manifest, cases=work, paths=chunk, preflight=preflight), timeout=1800, worker="scripts.research.guard_batch")
             if manifest["sources"] != identity() or any(
                     manifest["sources"][k] != v for k,v in response["sources"].items()):
                 raise ValueError("source mismatch")
             for path in chunk:
                 seed = path["seed"]
                 row = response["results"][str(seed)]
+                if prior:
+                    if preflight and not set(BASES).issubset(row["rows"]):
+                        raise ValueError("missing baseline results")
+                    sample_digest = import_bases(args.reuse, prior, seed, row)
+                    if preflight:
+                        save(receipt, dict(batch=digest(manifest), seed=seed,
+                                           sample=sample_digest))
+                        preflight = {}
                 if row["path"] != path or set(row["rows"]) != set(keys):
                     raise ValueError("output mismatch")
                 save(folder/f"{seed}.json", dict(row, batch=digest(manifest)))
@@ -150,7 +300,7 @@ def run(args):
                 import json
                 log.write(json.dumps(dict(paths=chunk, error=str(exc)))+"\n")
             raise
-    return dict(completed=len(todo), reused=len(seeds)-len(todo), cases=len(keys),
+    return dict(completed=len(todo), imported=len(todo)*len(BASES) if prior else 0, reused=len(seeds)-len(todo), cases=len(keys),
                 elapsed=time.monotonic()-started)
 
 if __name__ == "__main__":
