@@ -109,6 +109,8 @@ def check_funding(data):
         until = date.fromisoformat(row["through"])
         if (day != expected or until < day or row["bank"] != 300000
                 or not -.005 <= row["broker"] <= limit+.005 or not 0 <= row["target"] <= limit
+                or abs(row["excess"] - max(0., row["broker"] - row["target"])) > .005
+                or (row["excess"] > .005) != (row["excess_reason"] in ("blocked", "rounding"))
                 or not 0 <= row["repaid"] <= previous+.005
                 or not 0 <= row["drawn"] <= row["bought"]+.005):
             raise ValueError("invalid financing balance")
@@ -139,6 +141,12 @@ def check(data):
     paid = min(liquid, broker)
     unpaid = round(max(0, bank + broker - liquid), 2)
     net = round(d["equity"] - summary["exit_cost"], 2)
+    if "funding" in data and (
+            settlement["bank_unpaid"] != round(bank - settlement["bank_paid"], 2)
+            or settlement["broker_unpaid"] != round(broker - paid, 2)
+            or summary["pending_claim"] != (d["pending"] > .005)
+            or summary["blocked"] != (summary["pending_claim"] or summary["blocked_sale"])):
+        raise ValueError("terminal balance mismatch")
     if (liquid < 0 or liquid > d["assets"] + .005
             or (not summary["blocked"] and abs(d["assets"] - summary["exit_cost"] - liquid) > .005)
             or abs(settlement["bank_due"] - bank) > .005

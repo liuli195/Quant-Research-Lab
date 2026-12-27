@@ -156,11 +156,14 @@ def close_day(view, inputs, params, state, trace, orders):
         p.delayed_clock(i, state, trace, exhausted, np.any(view.positions[:6] > 0))
 
 
+def financing_terms(funding, initial):
+    schemes = ("D", "E", "F", "G")
+    return (schemes.index(funding)+1, dynamic.CEILING) if funding in schemes else (0, initial)
+
+
 def execute(m, limit, mode, protection=(0,0,0,0), shadow=None, frozen=None, funding=None):
     initial = limit
-    code = ("D", "E", "F", "G").index(funding)+1 if funding in ("D", "E", "F", "G") else 0
-    if code:
-        limit = 700000
+    code, limit = financing_terms(funding, initial)
     bars, units, claims = m.bars, m.units, m.claims
     columns = SYMBOLS + tuple(f"claim{k}" for k in range(len(claims)))
     n = len(columns)
@@ -218,8 +221,7 @@ def evaluate(m, limit, mode, protection=(0,0,0,0), shadow=None, funding=None):
         shadow = reference(m, limit, mode)
     trace = execute(m, limit, mode, protection, shadow, funding=funding)
     initial = limit
-    if funding in ("D", "E", "F", "G"):
-        limit = 700000
+    code, limit = financing_terms(funding, initial)
     daily = []
     debt_days = 0.
     rate, minimum, slip, _, _ = costs(mode)
@@ -269,11 +271,15 @@ def evaluate(m, limit, mode, protection=(0,0,0,0), shadow=None, funding=None):
                    warning=first(1.5), risk=risk, settlement=settlement,
                    success=bool(net >= OWN and not failed and not unpaid))
     if funding:
+        summary.update(blocked_sale=bool((blocked & (shares > 0)).any()), pending_claim=bool(claim > .005))
+        settlement.update(bank_unpaid=round(bank_due-bank_paid, 2),
+                          broker_unpaid=round(broker_due-broker_paid, 2))
         for i, d in enumerate(daily):
             d.update(target=float(trace["caps"][i, 1]), sold=float(trace["flows"][i, 0]),
                      excess=float(max(0., d["broker"] - trace["caps"][i, 1])),
                      scheduled=bool(trace["caps"][i, 2]))
             d["reference"] -= limit - initial
+            d["excess_reason"] = (None, "blocked", "rounding")[int(trace["book"][i, 2])] if code else None
     return dict(kind="M09-year/1", snapshot=m.source, start=daily[0]["day"], broker=initial,
                 cost=mode, symbols=SYMBOLS, daily=daily, summary=summary,
                 **(dict(funding=funding, limit=limit) if funding else {}))

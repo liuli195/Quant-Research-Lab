@@ -5,8 +5,14 @@ import allocation
 from scripts.research.local_quant_research.contracts import SegmentView
 
 
+LIMIT, INITIAL, OWN, BANK, BANK_RATE, BROKER_RATE = 0, 7, 8, 9, 10, 11
+CODE = 6
+CEILING = 700000
+
+
 @njit
-def target(code, net, funds, own, remaining, weights, params):
+def target(config, net, funds, pending, remaining, weights, params):
+    code, own = config[CODE], config[OWN]
     profit = net - own
     if code == 1:
         amount = 2.3 * net - funds
@@ -16,29 +22,29 @@ def target(code, net, funds, own, remaining, weights, params):
         amount = 350000. + 5 * profit
     else:
         # A joint shock includes the current holdings, not just the loan.
-        low, high = 0, 700000
+        low, high = 0, CEILING
         rate, minimum, slip, stock, _ = params
         while low < high:
             b = (low + high + 1) // 2
-            exposure = funds + b
+            exposure = max(0., funds - pending) + b
             exit_cost = exposure * slip
             for j in range(6):
                 value = exposure * weights[j] * (1-slip)
                 if value > 0:
                     exit_cost += allocation.charges(value, rate, minimum, j == stock, True)
-            if profit >= exit_cost + .08 * exposure + (300000. + b) * .04 * remaining / 365:
+            if profit >= exit_cost + .08 * exposure + (config[BANK]*config[BANK_RATE] + b*config[BROKER_RATE]) * remaining / 365:
                 low = b
             else:
                 high = b-1
         amount = float(low)
-    return min(700000., max(0., np.floor(amount+1e-8)))
+    return min(float(CEILING), max(0., np.floor(amount+1e-8)))
 
 
 @njit
 def prepare(view, inputs, params, state, trace, orders):
     i = view.row
     bars, units, targets, claims = inputs
-    limit, initial = state[1][0], state[1][7]
+    limit, initial = state[1][LIMIT], state[1][INITIAL]
     debt = initial if not i else trace[2][i-1, 2]
     retry = state[2][0] > 0
     if params[4]:
@@ -59,13 +65,14 @@ def prepare(view, inputs, params, state, trace, orders):
     available = max(0., view.cash - limit + desired)
     held = np.sum(view.positions[:6] * units[i] * bars[i, :, 0])
     total = max(0., held + view.cash - limit + desired)
-    if state[1][6] == 4 and desired == 0:
+    if state[1][CODE] == 4 and desired == 0:
         total = min(total, state[1][5])
     if held + available > 0:
         targets[i] *= total / (held + available)
     adjusted = SegmentView(i, view.group, view.from_col, view.to_col, available,
                            view.value - view.cash + available, view.positions, view.valuation_prices)
-    allocation.trade(adjusted, inputs, (params[0], params[1], params[2], params[3], True),
+    force = retry or debt > desired or (scheduled and i > 0 and desired != trace[4][i-1, 1])
+    allocation.trade(adjusted, inputs, (params[0], params[1], params[2], params[3], params[4] or force),
                      state, trace, orders)
     for j in range(6):
         if orders[1][j] == 1 and (debt > desired or retry):
@@ -74,7 +81,8 @@ def prepare(view, inputs, params, state, trace, orders):
             state[2][0] = 1
 
     if debt > desired and (scheduled or retry) and not state[2][0]:
-        cover_tail(view, inputs, params, orders, limit - desired - view.cash)
+        if cover_tail(view, inputs, params, orders, limit - desired - view.cash) > .005:
+            state[2][0] = 1
 
 
 @njit
@@ -104,18 +112,26 @@ def cover_tail(view, inputs, params, orders, due):
             previous = qty*px - fee
             enabled[j], side[j], size[j] = True, -1, qty / units[i, j]
             price[j], fees[j], lot[j], priority[j] = px * units[i, j], fee, 100/units[i, j], 0
+    return due
 
 
 @njit
 def close(i, inputs, params, state, trace):
     clock = state[9]
-    limit, code, own, bank, bank_rate, broker_rate = (state[1][0], state[1][6], state[1][8],
-                                                      state[1][9], state[1][10], state[1][11])
+    config = state[1]
     flow = trace[2][i]
     book = trace[3][i]
     book[0] = trace[4][i, 1]
+    if flow[2] <= book[0]+.005:
+        state[2][0] = 0
+    else:
+        book[2] = 1. if state[2][0] else 2.
+        state[2][0] = 1
     book[1] = 0. if not i else trace[3][i-1, 1] + trace[2][i-1, 2] * (clock[i]-clock[i-1])
     if not params[4] and i+1 < len(clock)-1 and not np.isnan(state[8][i+1, 0]):
-        funds = flow[11] - limit
-        net = funds - bank - round(bank * bank_rate * clock[i]/365, 2) - round(book[1]*broker_rate/365, 2)
-        book[0] = target(code, net, funds, own, clock[-1]-clock[i], state[8][i+1], params)
+        funds = flow[11] - config[LIMIT]
+        held = np.sum(flow[5:11] * inputs[0][i, :, 1])
+        pending = max(0., flow[11] - flow[12] - held)
+        net = (funds - config[BANK] - round(config[BANK]*config[BANK_RATE]*clock[i]/365, 2)
+               - round(book[1]*config[BROKER_RATE]/365, 2))
+        book[0] = target(config, net, funds, pending, clock[-1]-clock[i], state[8][i+1], params)

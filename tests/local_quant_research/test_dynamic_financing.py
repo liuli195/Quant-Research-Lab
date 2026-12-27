@@ -61,6 +61,9 @@ def test_delay_blocked_sale(allocation):
     days = data["daily"]
     assert days[0]["held"] == 0 and days[1]["held"] > 0
     assert days[3]["target"] == 0 and days[3]["broker"] > 300000
+    assert days[3]["excess_reason"] == "blocked"
+    assert data["summary"]["settlement"]["bank_unpaid"] == 0
+    assert data["summary"]["settlement"]["broker_unpaid"] == 0
     assert days[4]["broker"] < .01 and days[4]["held"] > 0
     assert days[3]["broker_interest"] > days[2]["broker_interest"]
 
@@ -70,6 +73,13 @@ def test_equity_and_debt_evidence(allocation):
     import hashlib
     root, _ = allocation
     data = single(root, snapshot(root), "D")
+    data["daily"][2]["excess"] += 10000
+    data["digest"] = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+    out = root / "tampered.json"
+    out.write_text(json.dumps(data))
+    assert "balance" in cli(root, LOCAL, "guard-verify", "--source", out, ok=False)
+    data.pop("digest")
+    data["daily"][2]["excess"] -= 10000
     data["daily"][2]["broker_interest"] += 10
     data["daily"][2]["equity"] -= 10
     data["digest"] = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
