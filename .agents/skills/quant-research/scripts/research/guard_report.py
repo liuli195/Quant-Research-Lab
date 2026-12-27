@@ -7,6 +7,9 @@ from statistics import fmean
 from .guard_cli import digest, save, verified
 
 
+PRINCIPAL = 500000
+
+
 def average(numbers):
     data = [v for v in numbers if v is not None]
     return fmean(data) if data else None
@@ -16,11 +19,12 @@ def describe(rows, broker, line):
     nets = sorted(r["net"] for r in rows)
     failures = [r for r in rows if not r["success"]]
     exits = [r for r in rows if r["first_exit"] is not None]
-    recovered = [r for r in exits if r["restored"] is not None]
+    rounds = [episode for r in exits for episode in r["episodes"]]
+    unfinished = sum(r["episodes"][-1]["sessions"] is None for r in exits)
     return dict(paths=len(rows), protected=sum(r["success"] for r in rows)/len(rows),
-                failed=len(failures), shortfall=average(max(0,500000-r["net"]) for r in failures),
+                failed=len(failures), shortfall=average(max(0,PRINCIPAL-r["net"]) for r in failures),
                 worst_net=nets[0], bottom_one_percent=fmean(nets[:ceil(len(rows)/100)]),
-                average_net=fmean(nets), average_profit=fmean(nets)-500000,
+                average_net=fmean(nets), average_profit=fmean(nets)-PRINCIPAL,
                 worst_own_drawdown=max(r["own_loss"] for r in rows),
                 worst_drawdown=max(r["drawdown"] for r in rows),
                 overshoot=max(max(0, r["drawdown"]-line/100) for r in rows) if line else None,
@@ -32,8 +36,9 @@ def describe(rows, broker, line):
                 risks=sum(r["risk"] is not None for r in rows) if broker else None,
                 cut=sum(r["first_cut"] is not None for r in rows),
                 exits=len(exits), repeated=sum(r["exits"] > 1 for r in rows),
-                incomplete=len(exits)-len(recovered),
-                recovery_days=average(r["restored"]-r["first_exit"] for r in recovered),
+                incomplete=unfinished, exit_rounds=len(rounds),
+                unresolved_rounds=sum(e["sessions"] is None for e in rounds),
+                recovery_days=average(e["sessions"] for e in rounds),
                 first={field:dict(observed=sum(r[field] is not None for r in rows),
                                   mean_index=average(r[field] for r in rows))
                        for field in ("first_cut","first_exit","ready","cash","done","finance","restored")
@@ -94,23 +99,28 @@ def report(args):
             or any(k.split("-")[0]+"-base" not in cases for k in cases)):
         raise ValueError("incomplete or invalid case matrix")
     groups = defaultdict(list)
-    fingerprints = {}
+    fingerprints, timelines = {}, {}
     for seed in seeds:
         row = load_row(folder, header, seed)
         fingerprints[seed] = digest(row)
         for r in row["rows"].values():
-            if (not row["valid"] or r["success"] != (r["net"] >= 500000 and not r["blocked"]
+            if (not row["valid"] or r["success"] != (r["net"] >= PRINCIPAL and not r["blocked"]
                                                        and not r["settlement"]["unpaid"])):
                 raise ValueError("invalid outcome")
         groups["all"].append(row["rows"])
-        groups[row["path"]["family"]].append(row["rows"])
+        family = row["path"]["family"]
+        groups["all_six" if family == "all" else family].append(row["rows"])
+        timelines[seed] = {k:dict(cutoff=r["cutoff"], episodes=r["episodes"])
+                           for k,r in row["rows"].items() if r["episodes"]}
+    if sum(len(group) for k, group in groups.items() if k!="all") != len(seeds):
+        raise ValueError("overlapping path groups")
     comparisons = list(contrasts(cases))
     output = {}
     for family, group in groups.items():
         output[family] = dict(
             cases={k:describe([r[k] for r in group], policy[0], policy[2]) for k,policy in cases.items()},
             pairs=[compare(group, a,b,e,800000+cases[a][0]) for a,b,e in comparisons])
-    save(args.out, dict(groups=output, manifest=header, fingerprints=fingerprints,
+    save(args.out, dict(groups=output, timelines=timelines, manifest=header, fingerprints=fingerprints,
                         sample=args.sample, notice="模拟达标率不代表真实保本概率，重叠窗口非独立样本。"
                         "按假设额度、4%年息及周年清偿测算，不假设强平价。左组减右组，节息为右减左。"))
     return dict(paths=len(seeds), cases=len(cases), sample=args.sample, stage=stage)

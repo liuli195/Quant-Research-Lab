@@ -227,7 +227,7 @@ def test_pairs(allocation):
     root, _ = allocation
     source = snapshot(root)
     folder = root / "pairs"
-    args = ("--workspace", folder, "--seed", "625")
+    args = ("--workspace", folder, "--seed", "625", "--seed", "400")
     group = ["70-base", "70-1-6-20-20", "70-1-6-0-20", "70-1-6-20-0", "70-1-6-0-0",
              "0-base", "0-1-6-20-na", "0-1-6-0-na"]
     cli(root, ANALYSIS, "guard-batch", *args, "--snapshot", source, "--start", "2025-01-02",
@@ -237,7 +237,9 @@ def test_pairs(allocation):
                                "--out", out, ok=False)
     response = cli(root, ANALYSIS, "guard-report", *args, "--sample", "--out", out)
     report = json.loads(out.read_text())
-    assert response["paths"] == 1 and response["sample"]
+    assert response["paths"] == 2 and response["sample"]
+    assert report["groups"]["all"]["cases"]["70-base"]["paths"] == 2
+    assert report["groups"]["all_six"]["cases"]["70-base"]["paths"] == 1
     pairs = report["groups"]["all"]["pairs"]
     assert sum(p["effect"] == "wait" for p in pairs) == 3
     assert sum(p["effect"] == "defer" for p in pairs) == 2
@@ -258,13 +260,20 @@ def test_pairs(allocation):
         entry.update(net=net, equity=net + entry["exit_cost"], success=index == 0, blocked=index == 2)
         entry["settlement"]["unpaid"] = 0
         entry["settlement"]["liquid"] = net + entry["settlement"]["broker_due"] + entry["settlement"]["bank_due"]
+    rows[group[2]].update(exits=2, first_exit=10, restored=40, episodes=[
+        dict(sessions=30, dates=dict(exit="2025-01-16", restored="2025-03-06")),
+        dict(sessions=None, dates=dict(exit="2025-12-25", restored=None))])
     seal()
+    args = ("--workspace", folder, "--seed", "625")
     cents = root / "cents.json"
     cli(root, ANALYSIS, "guard-report", *args, "--sample", "--out", cents)
     all_rows = json.loads(cents.read_text())["groups"]["all"]
     assert all_rows["cases"][group[0]]["protected"] == 1
     assert all_rows["cases"][group[1]]["shortfall"] == pytest.approx(.01)
     assert all_rows["cases"][group[2]]["protected"] == 0
+    assert all_rows["cases"][group[2]]["incomplete"] == 1
+    assert all_rows["cases"][group[2]]["recovery_days"] == 30
+    assert all_rows["cases"][group[2]]["exit_rounds"] == 2
     assert any(p["harmed"] for p in all_rows["pairs"])
     del rows[group[2]]
     seal()

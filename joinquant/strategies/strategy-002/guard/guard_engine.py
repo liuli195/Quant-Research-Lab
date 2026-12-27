@@ -221,7 +221,7 @@ def evaluate(m, limit, mode, protection=(0,0,0,0), shadow=None):
         equity = assets - BANK - debt - bank_interest - broker_interest
         ratio = (assets-claim) / (debt+broker_interest) if debt+broker_interest else None
         s = trace["book"][i]
-        daily.append(dict(action=int(s[p.ACTION]), cap=float(trace["caps"][i, 0]),
+        daily.append(dict(bought=row[1], action=int(s[p.ACTION]), cap=float(trace["caps"][i, 0]),
                           cash_done=bool(s[p.DONE] >= 0), flat_day=int(s[p.FLAT]),
                           day=str(day.date()), through=str(until.date()), assets=assets,
                           cash=max(0., cash), pending=claim, held=held.sum(), shares=shares.tolist(),

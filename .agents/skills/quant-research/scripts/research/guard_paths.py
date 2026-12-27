@@ -125,7 +125,23 @@ def batch(request, strategy):
                 for i in exits:
                     end = next((j for j in range(i+1,len(days)) if days[j]["held"] > 0), len(days))
                     missed += max(0., baseline[end-1] - baseline[i])
-            rows[key] = dict(result["summary"], missed=missed, drawdown=float(drawdown.max()),
+            episodes = []
+            for begin, end in zip(exits, exits[1:]+[len(days)]):
+                def event(test):
+                    return next((t for t in range(begin,end) if test(days[t])), None)
+                complete = event(lambda d: d["cap"] == 1 and d["held"] >= d["reference"]*.98)
+                dates = dict(exit=begin, ready=event(lambda d: d["action"] == 1),
+                             cash=event(lambda d: d["bought"] > 0),
+                             done=event(lambda d: d["cash_done"]),
+                             loan_ready=event(lambda d: d["action"] == 2),
+                             loan=event(lambda d: d["cash_done"] and d["drawn"] > 0),
+                             restored=complete)
+                episodes.append(dict(dates={k:days[t]["day"] if t is not None else None
+                                            for k,t in dates.items() if broker or k not in ("done","loan_ready","loan")},
+                                     sessions=complete-begin if complete is not None else None,
+                                     until=days[end-1]["day"], next_exit=end < len(days)))
+            rows[key] = dict(result["summary"], episodes=episodes, cutoff=str(m.end.date()),
+                             missed=missed, drawdown=float(drawdown.max()),
                              own_loss=float(np.max(1-nav/np.maximum.accumulate(nav))),
                              exits=len(exits), first_exit=exits[0] if exits else None,
                              first_cut=first(lambda d: d["action"] < 0),
