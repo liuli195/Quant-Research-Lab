@@ -17,9 +17,9 @@ LOCAL = SCRIPTS + "research/local_quant_research/cli.py"
 pytestmark = pytest.mark.real
 
 
-def cli(root, script, *args, ok=True):
+def cli(root, script, *args, ok=True, timeout=120):
     result = subprocess.run([root / ".venv/Scripts/python.exe", script, *args],
-                            cwd=root, text=True, capture_output=True, timeout=120)
+                            cwd=root, text=True, capture_output=True, timeout=timeout)
     assert (result.returncode == 0) == ok, result.stderr + result.stdout
     return json.loads(result.stdout) if ok else result.stderr + result.stdout
 

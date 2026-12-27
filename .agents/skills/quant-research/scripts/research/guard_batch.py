@@ -132,11 +132,13 @@ def policies():
 
 
 def plan(args):
+    if args.matrix97 and not args.protected:
+        raise ValueError("matrix97 requires protected mode")
     if args.protected:
         if not args.multiyear or args.funding or args.calibration:
             raise ValueError("protected plan requires multiyear only")
         from .continuous_batch import protection_plan
-        return protection_plan()
+        return protection_plan(args.matrix97)
     if args.multiyear:
         if args.funding or args.calibration:
             raise ValueError("incompatible annual mode")
@@ -168,6 +170,7 @@ def register(commands):
     cmd.add_argument("--calibration", type=Path)
     cmd.add_argument("--multiyear", action="store_true")
     cmd.add_argument("--protected",action="store_true")
+    cmd.add_argument("--matrix97",action="store_true")
     cmd.set_defaults(handler=plan)
 
     cmd = commands.add_parser("guard-batch")
@@ -185,6 +188,8 @@ def register(commands):
     cmd.add_argument("--calibrate",action="store_true")
     cmd.add_argument("--years",type=int,choices=(0,5,10))
     cmd.add_argument("--protected",action="store_true")
+    cmd.add_argument("--matrix97",action="store_true")
+    cmd.add_argument("--five-report",type=Path)
     cmd.set_defaults(handler=run)
     replay = commands.add_parser("guard-replay")
     replay.add_argument("--workspace", type=Path, required=True)
@@ -237,6 +242,8 @@ def reproduce(args):
 
 
 def run(args):
+    if args.matrix97 != bool(args.five_report) or (args.matrix97 and not args.protected):
+        raise ValueError("matrix97 requires protected mode and five-report")
     if args.multiyear:
         from .continuous_batch import run as continuous_run
         return continuous_run(args)

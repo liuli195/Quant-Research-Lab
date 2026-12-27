@@ -313,3 +313,59 @@ def test_matrix_single(allocation):
     assert loss(first-1) < .06 <= loss(first) < .07
     assert loss(next(i for i,d in enumerate(days) if not d["guard"]["cap"])) >= .07
     assert cli(root, LOCAL, "guard-verify", "--source", out)["verified"]
+
+
+def test_matrix_plan(allocation):
+    root, _ = allocation
+    args = ("guard-plan", "--multiyear", "--protected", "--matrix97")
+    plan = cli(root, ANALYSIS, *args)
+    assert (plan["logical"], plan["references"], plan["imported"], plan["new"]) == (97000,1000,5000,92000)
+    annual = cli(root, ANALYSIS, "guard-plan")["cases"]
+    expected = {tuple(p[1:]) for p in annual.values() if p[0] == 700000}
+    assert len(plan["cases"]) == len(expected) == 97
+    assert set(map(tuple,plan["policies"].values())) == expected
+    assert plan["policies"]["D"] == [6,8,0,20]
+    assert "requires" in cli(root, ANALYSIS, "guard-plan", "--matrix97", ok=False)
+
+
+def matrix_sample(root, source, seeds):
+    from test_multiyear import report, run_paths
+    _, five, run = sample_batch(root, source, seeds)
+    run()
+    proof, folder = root/"five.json", root/"matrix97"
+    paths = [v for seed in seeds for v in ("--seed",str(seed))]
+    report(root, five, proof, "--sample", *paths)
+    def expand(*ids, ok=True):
+        selected = [v for seed in ids for v in ("--seed",str(seed))]
+        return run_paths(root, source, folder, 10, "--sample", "--protected", "--matrix97",
+                         "--reuse", five, "--five-report", proof, *selected, ok=ok)
+    return folder, five, expand
+
+
+def test_matrix_resume(allocation):
+    import json
+    from test_multiyear import replay
+    root, _ = allocation
+    folder, five, run = matrix_sample(root, snapshot(root), [1])
+    old = five/"1.json"
+    saved = old.read_bytes()
+    counts = run(1)
+    assert [counts[k] for k in ("executions","references","imported","new")] == [93,1,5,92]
+    path = folder/"1.json"
+    raw = path.read_bytes()
+    row = json.loads(raw)
+    assert len(row["rows"]) == len(row["audit"]) == 97
+    assert old.read_bytes() == saved
+    for section in ("rows","audit"):
+        for key,value in json.loads(saved)[section].items():
+            assert row[section][key] == value
+    assert run(1)["executions"] == 0
+    for key in ("70-1-5-0-0","D"):
+        assert replay(root,folder,1,key)["daily"][-1]["equity"] == row["rows"][key]["net"]
+    alter(old, lambda d:d["rows"].pop("B"))
+    assert "mismatch" in run(1,ok=False)
+    old.write_bytes(saved)
+    alter(path, lambda d:d["rows"].pop("70-1-5-0-0"))
+    assert "mismatch" in run(1,ok=False)
+    path.write_bytes(raw)
+    assert run(1)["reused"] == 1

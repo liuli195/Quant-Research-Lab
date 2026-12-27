@@ -159,7 +159,8 @@ def test_repayment(allocation):
 
 def run_paths(root, source, folder, years, *extra, ok=True):
     return cli(root, ANALYSIS, "guard-batch", "--multiyear", "--snapshot", source,
-               "--start", START, "--workspace", folder, "--years", str(years), *extra, ok=ok)
+               "--start", START, "--workspace", folder, "--years", str(years), *extra, ok=ok,
+               timeout=600 if "--matrix97" in extra else 120)
 
 
 def replay(root, folder, seed, case="fixed:C", ok=True):
