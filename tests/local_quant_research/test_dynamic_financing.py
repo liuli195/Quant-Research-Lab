@@ -102,3 +102,51 @@ def test_frozen_skips(allocation):
     delayed = single(root, source, "E", "delay")["daily"]
     assert sum(d["scheduled"] for d in delayed) < sum(d["scheduled"] for d in actual)
     assert delayed[1]["scheduled"] and not delayed[0]["scheduled"]
+
+
+def test_seven(allocation):
+    root, _ = allocation
+    plan = cli(root, ANALYSIS, "guard-plan", "--funding")
+    assert list(plan["cases"]) == list("ABCDEFG")
+    assert len(plan["paths"]) == 1000
+    assert len(cli(root, ANALYSIS, "guard-plan")["cases"]) == 243
+    source = snapshot(root)
+    args = ["--snapshot", source, "--start", "2025-01-02", "--seed", "-1"]
+    old = root / "old"
+    cli(root, ANALYSIS, "guard-batch", *args, "--workspace", old,
+        "--case", "0-base", "--case", "35-base", "--case", "70-base")
+    folder = root / "seven"
+    batch = [*args, "--workspace", folder, "--funding", "--reuse", old]
+    assert cli(root, ANALYSIS, "guard-batch", *batch)["imported"] == 3
+    assert cli(root, ANALYSIS, "guard-batch", *batch)["reused"] == 1
+    for key in ("A", "G"):
+        replay = cli(root, ANALYSIS, "guard-replay", "--workspace", folder,
+                     "--seed", "-1", "--case", key)
+        if key == "G":
+            assert replay["daily"] == single(root, source, "G")["daily"]
+        else:
+            assert replay["broker"] == 0
+    assert "mismatch" in cli(root, ANALYSIS, "guard-batch", *batch, "--cost", "delay", ok=False)
+
+
+def test_paired_stress(allocation):
+    import json
+    root, _ = allocation
+    folder = root / "stress"
+    source = snapshot(root)
+    args = ["--snapshot", source, "--workspace", folder, "--funding",
+            "--start", "2025-01-02", "--cost", "delay", "--seed", "625"]
+    assert cli(root, ANALYSIS, "guard-batch", *args)["completed"] == 1
+    result = cli(root, ANALYSIS, "guard-batch", *args, "--seed", "1")
+    assert result["reused"] == result["completed"] == 1
+    assert "duplicate" in cli(root, ANALYSIS, "guard-batch", *args, "--seed", "625", ok=False)
+    record = json.loads((folder / "625.json").read_text())
+    assert set(record["rows"]) == set("ABCDEFG")
+    replay = cli(root, ANALYSIS, "guard-replay", "--workspace", folder,
+                 "--case", "F", "--seed", "625")
+    assert replay["summary"]["net"] == record["rows"]["F"]["net"]
+    assert record["rows"]["F"]["exits"] == 0
+    assert record["rows"]["F"]["cash"] is None
+    assert record["rows"]["F"]["debt_days"] > 0
+    (folder / "625.json").write_text("{}")
+    assert "digest" in cli(root, ANALYSIS, "guard-batch", *args, ok=False)

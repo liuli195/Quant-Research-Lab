@@ -32,8 +32,45 @@ def matrix():
     return cases, original
 
 
+# Source manifest of the reviewed 3b5c2ac M09 baseline. No general cross-version bypass.
+BASELINE = "a79dc5e8e7eb12fcfec1a4abc88bc35df9513a8d5e71a08111f039f6b757cd16"
+BASES = dict(A="0-base", B="35-base", C="70-base")
+
+
+def funding_cases():
+    from .guard_cli import funding_amount
+    old = matrix()[0]
+    return {**{key: old[name] for key, name in BASES.items()},
+            **{key: [funding_amount(key), 0, 0, 0, 0] for key in "DEFG"}}
+
+
+def baseline(source, manifest):
+    header = verified(source / "manifest.json")
+    if (any(header[k] != manifest[k] for k in ("start", "snapshot", "cost", "stage"))
+            or (header["sources"] != manifest["sources"] and digest(header["sources"]) != BASELINE)
+            or any(header["cases"].get(name) != manifest["cases"][key] for key, name in BASES.items())):
+        raise ValueError("baseline mismatch")
+    return header
+
+
+def import_bases(source, header, seed, row):
+    old = load_row(source, header, seed)
+    if not old["valid"] or any(old[k] != row[k] for k in ("path", "prices", "limits", "worst")):
+        raise ValueError("market mismatch")
+    for key, name in BASES.items():
+        candidate = old["rows"][name]
+        if candidate["success"] != (candidate["net"] >= 500000 and not candidate["blocked"]
+                                    and not candidate["settlement"]["unpaid"]):
+            raise ValueError("invalid baseline outcome")
+        if key in row["rows"] and row["rows"][key] != candidate:
+            raise ValueError("baseline result mismatch")
+        row["rows"][key] = candidate
+
+
 def plan(args):
     cases, original = matrix()
+    if args.funding:
+        cases, original = funding_cases(), list(BASES)
     return dict(cases=cases, original=original, paths=[scenario(i) for i in range(1000)])
 
 
@@ -45,7 +82,9 @@ def register(commands):
     cmd.add_argument("--seed", type=int, action="append")
     cmd.add_argument("--sample", action="store_true")
     cmd.set_defaults(handler=report)
-    commands.add_parser("guard-plan").set_defaults(handler=plan)
+    cmd = commands.add_parser("guard-plan")
+    cmd.add_argument("--funding", action="store_true")
+    cmd.set_defaults(handler=plan)
 
     cmd = commands.add_parser("guard-batch")
     cmd.add_argument("--start", required=True)
@@ -54,6 +93,8 @@ def register(commands):
     cmd.add_argument("--workspace", type=Path, required=True)
     cmd.add_argument("--seed", action="append", type=int, required=True)
     cmd.add_argument("--case", action="append")
+    cmd.add_argument("--funding", action="store_true")
+    cmd.add_argument("--reuse", type=Path)
     cmd.set_defaults(handler=run)
     replay = commands.add_parser("guard-replay")
     replay.add_argument("--workspace", type=Path, required=True)
@@ -102,7 +143,9 @@ def reproduce(args):
 def run(args):
     import time
     folder, seeds = args.workspace, args.seed
-    all_cases, _ = matrix()
+    if (args.reuse and not args.funding) or (args.funding and (args.case or max(seeds) >= 1000)):
+        raise ValueError("invalid funding selection")
+    all_cases = funding_cases() if args.funding else matrix()[0]
     keys = args.case or list(all_cases)
     if len(set(seeds)) != len(seeds) or len(set(keys)) != len(keys):
         raise ValueError("duplicate seed or case")
@@ -117,6 +160,12 @@ def run(args):
     paths = [description(seed) for seed in seeds]
     manifest = dict(start=args.start, snapshot=args.snapshot, cost=args.cost,
                     sources=identity(), stage=stage, cases={k:all_cases[k] for k in keys})
+    if args.funding:
+        manifest["funding"] = True
+    prior = None
+    if args.reuse:
+        prior = baseline(args.reuse, manifest)
+        manifest["baseline"] = digest(prior)
     folder.mkdir(parents=True, exist_ok=True)
     header = folder/"manifest.json"
     if header.exists():
@@ -128,20 +177,25 @@ def run(args):
     for path in paths:
         seed = path["seed"]
         if (folder/f"{seed}.json").exists():
-            load_row(folder, manifest, seed)
+            existing = load_row(folder, manifest, seed)
+            if prior:
+                import_bases(args.reuse, prior, seed, existing)
         else:
             todo.append(path)
     started = time.monotonic()
     for i in range(0, len(todo), 8):
         chunk = todo[i:i+8]
         try:
-            response = diagnostic(dict(manifest, paths=chunk), timeout=1800, worker="scripts.research.guard_batch")
+            work = {k:v for k,v in manifest["cases"].items() if not prior or k not in BASES}
+            response = diagnostic(dict(manifest, cases=work, paths=chunk), timeout=1800, worker="scripts.research.guard_batch")
             if manifest["sources"] != identity() or any(
                     manifest["sources"][k] != v for k,v in response["sources"].items()):
                 raise ValueError("source mismatch")
             for path in chunk:
                 seed = path["seed"]
                 row = response["results"][str(seed)]
+                if prior:
+                    import_bases(args.reuse, prior, seed, row)
                 if row["path"] != path or set(row["rows"]) != set(keys):
                     raise ValueError("output mismatch")
                 save(folder/f"{seed}.json", dict(row, batch=digest(manifest)))
@@ -150,7 +204,7 @@ def run(args):
                 import json
                 log.write(json.dumps(dict(paths=chunk, error=str(exc)))+"\n")
             raise
-    return dict(completed=len(todo), reused=len(seeds)-len(todo), cases=len(keys),
+    return dict(completed=len(todo), imported=len(todo)*len(BASES) if prior else 0, reused=len(seeds)-len(todo), cases=len(keys),
                 elapsed=time.monotonic()-started)
 
 if __name__ == "__main__":

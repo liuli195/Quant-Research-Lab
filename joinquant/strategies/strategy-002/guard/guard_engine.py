@@ -275,6 +275,8 @@ def evaluate(m, limit, mode, protection=(0,0,0,0), shadow=None, funding=None):
         settlement.update(bank_unpaid=round(bank_due-bank_paid, 2),
                           broker_unpaid=round(broker_due-broker_paid, 2))
         for i, d in enumerate(daily):
+            if code:
+                d.update(flat_day=-1, cash_done=False)
             d.update(target=float(trace["caps"][i, 1]), sold=float(trace["flows"][i, 0]),
                      excess=float(max(0., d["broker"] - trace["caps"][i, 1])),
                      scheduled=bool(trace["caps"][i, 2]))
