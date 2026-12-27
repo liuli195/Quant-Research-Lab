@@ -115,15 +115,18 @@ def fully_invested(cap, held, reference):
     return cap == 1 and reference > 0 and held >= .98 * reference
 
 
-def exit_totals(episodes, triggered, closing):
+def exit_totals(episodes, first_cut, closing):
+    last = first_cut
     for e in episodes:
-        if ((e["complete"] is None)!=(e["sessions"] is None)
+        if (not last or last >= e["exit"]
+                or (e["complete"] is None)!=(e["sessions"] is None)
                 or (e["complete"] and (not e["cash"] or e["cash"]>e["complete"] or e["sessions"]<=0))
                 or (e["loan"] and (not e["cash"] or e["loan"]<=e["cash"]))
                 or (e["cash"] and e["cash"]<=e["exit"]) or e["missed"]<0):
             raise ValueError("episode mismatch")
+        last = max(e[k] for k in ("exit","cash","loan","complete") if e[k])
     return dict(exit_count=len(episodes),
-                pending_exit=triggered and not fully_invested(**closing),
+                pending_exit=first_cut is not None and not fully_invested(**closing),
                 missed=fsum(e["missed"] for e in episodes))
 
 
@@ -149,20 +152,22 @@ def protection_history(days, reference):
                              sessions=complete-begin if complete else None,missed=float(missed)))
     closing = dict(cap=days[-1].get("guard",{}).get("cap",1.),
                    held=days[-1]["held"],reference=reference[-1,0])
+    first_cut = days[cut[0]]["day"] if cut else None
     return dict(portfolio_drawdown=recoveries(values)["drawdown"],triggered=bool(cut),
-                first_cut=days[cut[0]]["day"] if cut else None,
+                first_cut=first_cut,
                 blocked_days=sum(bool(d["rejected"] or d["overdue"]>.005) for d in days),
-                closing=closing,episodes=episodes,**exit_totals(episodes,bool(cut),closing))
+                closing=closing,episodes=episodes,**exit_totals(episodes,first_cut,closing))
 
 
 def recovery_examples():
     # Show why a finished episode says nothing about a later cut.
+    full = PRINCIPAL + 1000000.
     def observe(points):
-        days = [dict(day=f"2025-01-0{i+1}",guard=dict(cap=cap,action=action,reference=1500000.),
+        days = [dict(day=f"2025-01-0{i+1}",guard=dict(cap=cap,action=action,reference=full),
                      equity=PRINCIPAL,held=held,bought=buy,drawn=0,rejected=0,overdue=0,
                      bank_interest=0,broker_interest=0)
                 for i,(cap,action,held,buy) in enumerate(points)]
-        return protection_history(days,np.full((len(days),1),1500000.))
-    cut = [(.5,-1,1500000.,0),(.5,0,750000.,0)]
-    restored = [(0,-1,1500000.,0),(0,0,0,0),(1,0,1500000.,1500000.)]
+        return protection_history(days,np.full((len(days),1),full))
+    cut = [(.5,-1,full,0),(.5,0,full/2,0)]
+    restored = [(0,-1,full,0),(0,0,0,0),(1,0,full,full)]
     return dict(partial=observe(cut),recovered=observe(restored),second_cut=observe(restored+cut))

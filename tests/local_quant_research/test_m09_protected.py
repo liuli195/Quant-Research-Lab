@@ -262,6 +262,11 @@ def test_report(allocation):
         alter(path, lambda d:change_audit(d, **change))
         assert "mismatch" in report(root,folder,root/"bad",*args,ok=False)
         path.write_bytes(original)
+    first = folder/"1.json"
+    snapshot_bytes = first.read_bytes()
+    alter(first, lambda d:change_audit(d,first_cut=d["audit"]["B"]["episodes"][0]["exit"]))
+    assert "mismatch" in report(root,folder,root/"bad",*args,ok=False)
+    first.write_bytes(snapshot_bytes)
     assert result["details"]["703"]["accounts"]["B"]["pending_exit"]
     report(root,folder,root/"second",*args)
     assert out.read_bytes()==(root/"second").read_bytes()
