@@ -34,7 +34,7 @@ def code_files():
     return base, [base/"research/allocation.py", *sorted((base/"guard").glob("*.py"))]
 
 
-def diagnostic(request, timeout=120, worker="scripts.research.guard_cli"):
+def diagnostic(request, timeout=120, worker="scripts.research.guard_cli", checkpoint=None):
     import subprocess
     import sys
     import tempfile
@@ -56,7 +56,32 @@ def diagnostic(request, timeout=120, worker="scripts.research.guard_cli"):
             sources[file.name] = hashlib.sha256(raw).hexdigest()
         env = _v2_environment(project_root(), work)
         env["PYTHONPATH"] = str(scripts.parent)
-        proc = subprocess.run([sys.executable, "-B", "-m", worker],
+        command = [sys.executable, "-B", "-m", worker]
+        if checkpoint:
+            import threading
+            with tempfile.TemporaryFile() as errors, subprocess.Popen(
+                    command,cwd=work,env=env,encoding="utf8",stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,stderr=errors) as process:
+                timer = threading.Timer(timeout,process.kill)
+                timer.start()
+                try:
+                    process.stdin.write(json.dumps(dict(request,stream=True)))
+                    process.stdin.close()
+                    for line in process.stdout:
+                        message = json.loads(line)
+                        if "checkpoint" in message:
+                            checkpoint(message["checkpoint"],sources)
+                        else:
+                            result = message
+                    if process.wait():
+                        errors.seek(0)
+                        raise ValueError(errors.read().decode(errors="replace")[-5000:])
+                    return dict(result,sources=sources,request=request)
+                finally:
+                    timer.cancel()
+                    if process.poll() is None:
+                        process.kill()
+        proc = subprocess.run(command,
                               cwd=work, input=json.dumps(request), encoding="utf8",
                               env=env, capture_output=True, timeout=timeout)
         if proc.returncode:

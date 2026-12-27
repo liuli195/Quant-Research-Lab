@@ -4,12 +4,16 @@ import hashlib
 import numpy as np
 
 
+def onset(n,length,period):
+    return (5,(n-length)//2,n-length-1)[period]
+
+
 def shock(returns, gaps, path):
     family = path["family"]
     if family == "normal":
         return
     length = {"slow":120, "fast":20, "locked":3, "repeat":90, "late":60}.get(family, 60)
-    start = (5, (len(returns)-length)//2, len(returns)-length-1)[path["period"]]
+    start = onset(len(returns),length,path["period"])
     if start < 1 or start+length > len(returns):
         raise ValueError("short stress year")
     cols = np.roll(np.arange(6), -path["rotation"])
@@ -81,7 +85,7 @@ def synthetic(m, path, strategy):
         opening[raw[i,:,0] == raw[i,:,4]] = lo[raw[i,:,0] == raw[i,:,4]]
         opening[raw[i,:,0] == raw[i,:,3]] = hi[raw[i,:,0] == raw[i,:,3]]
         if path["family"] == "locked":
-            locked = (5, (n-3)//2, n-4)[path["period"]]
+            locked = onset(n,3,path["period"])
             if locked <= i < locked+3:
                 opening = closing = lo
         opening = np.where(pause[i], base, opening)

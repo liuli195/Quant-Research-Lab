@@ -19,8 +19,13 @@ def worker(request,strategy):
             result = strategy.continuous(market,rule,env,request["cost"])
             if fingerprint(market)!=evidence:
                 raise ValueError("market changed during execution")
-            rows[key] = dict(result["summary"],market=digest(evidence),ledger=digest(result["daily"]))
+            summary = dict(result["summary"],market=digest(evidence),ledger=digest(result["daily"]),
+                           kind=result["kind"],years=path["years"],key=key)
+            rows[key] = dict(summary,proof=digest(summary))
         results[str(path["seed"])] = dict(path=path,market=evidence,rows=rows)
+        if request.get("stream"):
+            import json
+            print(json.dumps(dict(checkpoint=results.pop(str(path["seed"]))),allow_nan=False),flush=True)
     if platform=="win32":
         import ctypes
         counters = (ctypes.c_size_t*12)()
@@ -35,8 +40,8 @@ def worker(request,strategy):
                 daily=result["daily"] if request.get("detail") else None)
 
 
-def calculate(header,paths,detail=False):
-    result = diagnostic(dict(header,paths=paths,detail=detail),timeout=1800,worker="scripts.research.guard_batch")
+def calculate(header,paths,detail=False, checkpoint=None):
+    result = diagnostic(dict(header,paths=paths,detail=detail),timeout=1800,checkpoint=checkpoint,worker="scripts.research.guard_batch")
     if header["sources"]!=identity() or any(header["sources"][k]!=v for k,v in result["sources"].items()):
         raise ValueError("source mismatch")
     return result
@@ -48,6 +53,12 @@ def check(row,header,path):
             or set(row["market"])!={"dates","prices","events","units","weights","sessions"}
             or any(r["market"]!=digest(row["market"]) for r in row["rows"].values())):
         raise ValueError("continuous result mismatch")
+    for key,item in row["rows"].items():
+        if (item.get("kind")!="M09-continuous/1" or item.get("key")!=key or item.get("years")!=header["years"]
+                or not {"liquidation","net","warning","risk","min_ratio","constrained"}<=item.keys()
+                or len(item.get("ledger",""))!=64
+                or item.get("proof")!=digest({k:v for k,v in item.items() if k!="proof"})):
+            raise ValueError("continuous ledger mismatch")
 
 
 def load(folder,header,seed):
@@ -97,12 +108,17 @@ def run(args):
     started,peak = time.monotonic(),0
     for i in range(0,len(todo),8):
         chunk = todo[i:i+8]
-        response = calculate(header,chunk)
-        peak = max(peak,response["peak_bytes"])
-        for path in chunk:
-            seed = path["seed"]
-            row = dict(response["results"][str(seed)],batch=digest(header))
+        pending = iter(chunk)
+        def checkpoint(record,sources):
+            path = next(pending)
+            if header["sources"]!=identity() or any(header["sources"][k]!=v for k,v in sources.items()):
+                raise ValueError("source mismatch")
+            row = dict(record,batch=digest(header))
             check(row,header,path)
-            save(folder/f"{seed}.json",row)
+            save(folder/f"{path['seed']}.json",row)
+        response = calculate(header,chunk,checkpoint=checkpoint)
+        if next(pending,None) is not None:
+            raise ValueError("incomplete worker")
+        peak = max(peak,response["peak_bytes"])
     return dict(completed=len(todo),reused=len(paths)-len(todo),executions=len(todo)*len(set(header["cases"].values())),
                 peak_bytes=peak,elapsed=time.monotonic()-started,bytes=sum(f.stat().st_size for f in folder.glob("*.json")))

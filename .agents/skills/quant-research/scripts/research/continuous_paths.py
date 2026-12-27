@@ -5,7 +5,7 @@ from dataclasses import replace
 import numpy as np
 import pandas as pd
 
-from .guard_paths import shock
+from .guard_paths import shock, onset
 
 SOURCE = "1306b008c3115929cf57483b43a5364d8100dc818feaafc279ebc7cabd84da77"
 END = "2026-12-25"
@@ -88,7 +88,7 @@ def stages(path, dates, growth, gaps):
         else:
             shock(r,gaps[start:stop],event)
             if shape=="locked":
-                pos = start+(5,(len(r)-3)//2,len(r)-4)[event["period"]]
+                pos = start+onset(len(r),3,event["period"])
                 locked[pos:pos+3] = True
     return locked
 

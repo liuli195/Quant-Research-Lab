@@ -205,3 +205,13 @@ def test_paths(allocation):
     assert "mismatch" in replay(root,folder,1,ok=False)
     file.write_bytes(original)
     assert replay(root,folder,1)["daily"] == daily
+
+
+def test_checkpoint(allocation):
+    root, _ = allocation
+    source, folder = snapshot(root), root/"resume"
+    small = ("--sample","--case","fixed:B","--seed","-1")
+    run_paths(root,source,folder,0,*small)
+    file = folder/"-1.json"
+    alter(file,lambda data:data["rows"]["fixed:B"].pop("ledger"))
+    assert "mismatch" in run_paths(root,source,folder,0,*small,ok=False)
