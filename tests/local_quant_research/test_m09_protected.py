@@ -34,6 +34,16 @@ def test_single(allocation):
     out.write_bytes(original)
     alter(out, lambda d: d["daily"][0]["guard"].update(cap=0))
     assert "mismatch" in cli(root, LOCAL, "guard-verify", "--source", out, ok=False)
+    out.write_bytes(original)
+    def legacy(d):
+        d["request"]["guard"] = [20,20]
+        d["sources"].update({
+            "continuous.py":"cda11792a7a4e9852fe3e82457cdc89553e1148c4ef7703dd825345652b9e10d",
+            "guard_engine.py":"bdb26f2a825e7781f2dda65d42651c7d4d49853a8059b35ff2aa6e8e897d18b7"})
+    alter(out, legacy)
+    assert cli(root, LOCAL, "guard-verify", "--source", out)["verified"]
+    alter(out, lambda d:d["sources"].update({"continuous.py":"0"*64}))
+    assert "mismatch" in cli(root, LOCAL, "guard-verify", "--source", out, ok=False)
 
 
 def test_cross_year(allocation):
@@ -285,3 +295,139 @@ def test_terminal_examples(allocation):
     assert cases["second_cut"]["episodes"][0]["complete"]
     assert cases["second_cut"]["pending_exit"]
     assert not cases["recovered"]["pending_exit"]
+
+
+def test_matrix_single(allocation):
+    root, _ = allocation
+    source = snapshot(root)
+    out = root/"step.json"
+    args = ("guard-run", "--snapshot", source, "--start", START, "--until", END,
+            "--funding", "C", "--facility", "capacity", "--rule", "3", "--out", out)
+    cli(root, LOCAL, *args, ok=False)
+    cli(root, LOCAL, *args, "--line", "7")
+    days = cli(root, LOCAL, "guard-read", "--source", out)["daily"]
+    cuts = [d["guard"]["cap"] for d in days if d["guard"]["action"] == -1]
+    assert cuts[:2] == [.5, 0.]
+    first = next(i for i,d in enumerate(days) if d["guard"]["cap"] < 1)
+    loss = lambda i: 1-days[i]["guard"]["value"]/days[i]["guard"]["peak"]
+    assert loss(first-1) < .06 <= loss(first) < .07
+    assert loss(next(i for i,d in enumerate(days) if not d["guard"]["cap"])) >= .07
+    assert cli(root, LOCAL, "guard-verify", "--source", out)["verified"]
+
+
+def test_matrix_plan(allocation):
+    root, _ = allocation
+    args = ("guard-plan", "--multiyear", "--protected", "--matrix97")
+    plan = cli(root, ANALYSIS, *args)
+    assert (plan["logical"], plan["references"], plan["imported"], plan["new"]) == (97000,1000,5000,92000)
+    annual = cli(root, ANALYSIS, "guard-plan")["cases"]
+    expected = {tuple(p[1:]) for p in annual.values() if p[0] == 700000}
+    assert len(plan["cases"]) == len(expected) == 97
+    assert set(map(tuple,plan["policies"].values())) == expected
+    assert plan["policies"]["D"] == [6,8,0,20]
+    assert "requires" in cli(root, ANALYSIS, "guard-plan", "--matrix97", ok=False)
+
+
+def matrix_sample(root, source, seeds):
+    from test_multiyear import report, run_paths
+    _, five, run = sample_batch(root, source, seeds)
+    run()
+    proof, folder = root/"five.json", root/"matrix97"
+    paths = [v for seed in seeds for v in ("--seed",str(seed))]
+    report(root, five, proof, "--sample", *paths)
+    def expand(*ids, ok=True):
+        selected = [v for seed in ids for v in ("--seed",str(seed))]
+        return run_paths(root, source, folder, 10, "--sample", "--protected", "--matrix97",
+                         "--reuse", five, "--five-report", proof, *selected, ok=ok)
+    return folder, five, expand
+
+
+def test_matrix_resume(allocation):
+    import json
+    from test_multiyear import replay
+    root, _ = allocation
+    folder, five, run = matrix_sample(root, snapshot(root), [1,703])
+    old = five/"1.json"
+    saved = old.read_bytes()
+    counts = run(1,703)
+    assert [counts[k] for k in ("executions","references","imported","new")] == [186,2,10,184]
+    path = folder/"1.json"
+    raw = path.read_bytes()
+    row = json.loads(raw)
+    assert len(row["rows"]) == len(row["audit"]) == 97
+    assert old.read_bytes() == saved
+    for section in ("rows","audit"):
+        for key,value in json.loads(saved)[section].items():
+            assert row[section][key] == value
+    second = folder/"703.json"
+    previous = second.rename(root/"before-resume.json")
+    resumed = run(1,703)
+    assert [resumed[k] for k in ("completed","reused","references","new")] == [1,1,1,92]
+    assert previous.read_bytes() == second.read_bytes() and path.read_bytes() == raw
+    assert run(1,703)["executions"] == 0
+    for key in ("70-1-5-0-0","D"):
+        assert replay(root,folder,1,key)["daily"][-1]["equity"] == row["rows"][key]["net"]
+    alter(old, lambda d:d["rows"].pop("B"))
+    assert "mismatch" in run(1,ok=False)
+    old.write_bytes(saved)
+    alter(path, lambda d:d["rows"].pop("70-1-5-0-0"))
+    assert "mismatch" in run(1,ok=False)
+    path.write_bytes(raw)
+    assert run(1)["reused"] == 1
+
+
+def test_matrix_missing_seed(allocation):
+    root, _ = allocation
+    folder, _, run = matrix_sample(root, snapshot(root), [1])
+    assert "missing" in run(703,ok=False)
+    assert not (folder/"manifest.json").exists()
+
+
+def test_matrix_report(allocation):
+    import json
+    from test_multiyear import report
+    root, _ = allocation
+    folder, _, run = matrix_sample(root, snapshot(root), [1,703])
+    run(1,703)
+    out = root/"all97.json"
+    args = ("--sample","--seed","1","--seed","703")
+    report(root,folder,out,*args)
+    data = json.loads(out.read_bytes())
+    old = json.loads((root/"five.json").read_bytes())
+    for family,group in old["groups"].items():
+        for field in ("cases","pairs"):
+            for key,stats in group[field].items():
+                actual = data["groups"][family][field][key]
+                assert all(actual[k] == v for k,v in stats.items())
+    group = data["groups"]["all"]
+    assert len(group["cases"]) == 97
+    assert {"70-2-5-0-0/70-1-5-0-0","D/B","E/D","E/70-6-7-0-0"} <= group["pairs"].keys()
+    key = "70-1-5-0-0"
+    row = json.loads((folder/"703.json").read_bytes())
+    case, audit = row["rows"][key],row["audit"][key]
+    assert (key in data["details"]["703"]["rescued"]) == (not case["insolvent"])
+    assert (key in data["details"]["703"]["still_out"]) == audit["pending_exit"]
+    stats = data["groups"][row["path"]["family"]]["cases"][key]
+    assert stats["broker_interest"] == pytest.approx(case["debt_days"]*.04/365,abs=.00501)
+    assert stats["bank_interest"] == pytest.approx(case["days"]*300000*.04/365,abs=.00501)
+    anniversaries = [w for w in case["checks"]["anniversaries"] if not w["partial"]]
+    assert stats["anniversaries_original"] == all(w["end"]>=500000 for w in anniversaries)
+    assert stats["anniversaries_opening"] == all(w["end"]>=w["base"] for w in anniversaries)
+    assert stats["repeat_paths"] == (audit["exit_count"]>1)
+    assert stats["years_original"] == all(w["end"]>=500000 for w in case["checks"]["years"])
+    normal = json.loads((folder/"1.json").read_bytes())["rows"]
+    assert data["groups"]["normal"]["pairs"][key+"/A"]["opportunity_loss"] == (
+        normal["capacity:C"]["net"]-normal[key]["net"])
+    assert group["pairs"][key+"/A"]["new_failures"] == sum(
+        v[key]["minimum"]<=0 and v["capacity:C"]["minimum"]>0 for v in (normal,row["rows"]))
+    for seed in ("1","703"):
+        path = json.loads((folder/f"{seed}.json").read_bytes())
+        expected = {k for k,a in path["audit"].items() if a["first_cut"] and not a["episodes"]}
+        assert set(data["details"][seed]["triggered_without_exit"]) == expected
+    assert "duplicate" in report(root,folder,root/"bad",*args,"--seed","1",ok=False)
+    raw = (folder/"1.json").read_bytes()
+    alter(folder/"1.json",lambda d:d["rows"].pop(key))
+    assert "mismatch" in report(root,folder,root/"bad",*args,ok=False)
+    (folder/"1.json").write_bytes(raw)
+    report(root,folder,root/"again.json",*args)
+    assert out.read_bytes() == (root/"again.json").read_bytes()

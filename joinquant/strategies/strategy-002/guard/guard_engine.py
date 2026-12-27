@@ -321,8 +321,8 @@ class Financing(allocation.Allocation):
             warm = previous * (1500000 / previous[-1])
         return trend_reference(warm, values(base), 1500000)
 
-    def protected(self, market, shadow, waits):
-        return continuous.account(market,"C","capacity",costs("normal"),fill,shadow,waits)
+    def protected(self, market, shadow, policy):
+        return continuous.account(market,"C","capacity",costs("normal"),fill,shadow,policy)
 
     def diagnostic(self, request):
         if request.get("examples"):
@@ -331,7 +331,7 @@ class Financing(allocation.Allocation):
         if request.get("until"):
             if "guard" in request and (
                 (request["funding"],request["facility"],request["cost"]) != ("C","capacity","normal")
-                or request["guard"] not in ([20,20],[20,0],[0,20],[0,0])
+                or len(request["guard"]) not in (2, 4)
             ):
                 raise ValueError("continuous protection requires capacity:C normal and valid waits")
             m = history(request["snapshot"], request["start"], request["until"], "guard" in request)

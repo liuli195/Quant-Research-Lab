@@ -1,11 +1,12 @@
 """One market per path, one immutable checkpoint per completed path."""
 import time
 from datetime import date
+from pathlib import Path
 from math import floor, fsum
 from .continuous_checks import metrics, validate, protection_history, exit_totals, recovery_examples, PRINCIPAL
 
 from .guard_cli import diagnostic, digest, save, verified
-from .guard_batch import identity, policies
+from .guard_batch import identity, matrix, policies
 from .continuous_paths import END, SOURCE, fingerprint, generate, scenario
 
 
@@ -19,10 +20,30 @@ WAITS = {"B":[20,20],"C":[20,0],"D":[0,20],"E":[0,0]}
 PROTECTED = {"A":BASE, **{key:key for key in WAITS}}
 
 
-def protection_plan():
+FIVE_REPORT = "8a63041fbd1d7fc22b47157e03153202d86346a436394340aba072bbb3f233b3"
+
+
+def protection_matrix():
+    aliases = {(6,8,*waits):key for key,waits in WAITS.items()}
+    aliases[(0,0,0,0)] = "A"
+    return {aliases.get(tuple(p[1:]),name):p[1:] for name,p in matrix()[0].items() if p[0]==700000}
+
+
+MATRIX = protection_matrix()
+EXPANDED = {key:PROTECTED.get(key,key) for key in MATRIX}
+EXTRA = {key:value for key,value in EXPANDED.items() if key not in PROTECTED}
+
+
+def protection_plan(expanded=False):
     from .continuous_paths import design
     info = design()
     count = len(info["paths"]["10"])
+    if expanded:
+        return dict(logical=count*len(MATRIX), references=count, new=count*len(EXTRA),
+                    imported=count*len(PROTECTED), cases=EXPANDED, policies=MATRIX,
+                    original=ORIGINAL, five_report=FIVE_REPORT, sources=identity(),
+                    paths=info["paths"]["10"],
+                    **{k:info[k] for k in ("source","shapes","calendar","events","blocks","periods","costs")})
     return dict(logical=count*len(PROTECTED), references=count, new=count*len(WAITS), imported=count,
                 cases=PROTECTED, waits=WAITS, rule=6, line=8, original=ORIGINAL,
                 paths=info["paths"]["10"], sources=identity(), recovery_examples=recovery_examples(),
@@ -39,12 +60,57 @@ def prior_header(folder, header):
     return old
 
 
+# These pins are from the verified five-case report, never from the new run.
+FIVE_MANIFEST = "5f8641228ca22e57052511e5d87040393b109d5066c5eb36cc5cc65672fc79d0"
+FIVE_STAMPS = "15bb4105d20333597499784e6f42f8c5569fe8f5cc55ebe45d784143007a0ca0"
+
+
+def attach_five(header, args):
+    report = verified(args.five_report)
+    prior = verified(args.reuse/"manifest.json")
+    if any(str(seed) not in report["fingerprints"] for seed in args.seed):
+        raise ValueError("missing seed in five-case report")
+    original = Path(prior["prior"]).resolve()
+    dest = args.workspace.resolve()
+    if (dest.is_relative_to(original) or original.is_relative_to(dest)
+            or args.five_report.resolve().is_relative_to(dest)
+            or report["manifest"]!=prior or report["sample"]!=header["sample"]
+            or not header["sample"] and digest(report)!=FIVE_REPORT):
+        raise ValueError("five-case report mismatch")
+    header.update(protected=True, matrix97=True, cases=EXPANDED, policies=MATRIX,
+                  prior=str(args.reuse.resolve()), origin=digest(prior),
+                  five_report=digest(report), fingerprints=report["fingerprints"])
+    five_header(header)
+
+
+def five_header(header):
+    old = verified(Path(header["prior"])/"manifest.json")
+    if (not header["multiyear"] or not header["protected"] or header["calibrate"]
+            or header["sources"]!=identity() or header["cases"]!=EXPANDED or header["policies"]!=MATRIX
+            or header["origin"]!=digest(old) or not old.get("protected") or old.get("matrix97")
+            or old["cases"]!=PROTECTED or old["waits"]!=WAITS
+            or any(old[k]!=header[k] for k in ("sample","start","snapshot","years","cost"))
+            or (header["sample"] and old["sources"]!=identity())
+            or not header["sample"] and (digest(old)!=FIVE_MANIFEST or header["five_report"]!=FIVE_REPORT
+                                         or digest(header["fingerprints"])!=FIVE_STAMPS)):
+        raise ValueError("five-case source mismatch")
+    return old
+
+
+def five_record(header, seed):
+    old = five_header(header)
+    prior = load(Path(header["prior"]),old,seed)
+    if digest(prior)!=header["fingerprints"].get(str(seed)):
+        raise ValueError("five-case path mismatch")
+    return prior
+
+
 def baseline(header, seed):
-    from pathlib import Path
     folder = Path(header["prior"])
     old = prior_header(folder,header)
     if (digest(old)!=header["origin"] or header["cases"]!=PROTECTED or header["waits"]!=WAITS
-            or header["calibrate"] or header["start"]!="2024-01-02" or header["sources"]!=identity()):
+            or header["calibrate"] or header["start"]!="2024-01-02"
+            or (header["sources"]!=identity() and digest(header)!=FIVE_MANIFEST)):
         raise ValueError("protection source mismatch")
     return load(folder,old,seed)["rows"][BASE]
 
@@ -63,7 +129,8 @@ def worker(request,strategy):
             keys = [BASE] + [k for k in keys if k!=BASE]
         for key in keys:
             if protected and key!=BASE:
-                result = strategy.protected(market, shadow, WAITS[key])
+                policy = MATRIX[key] if request.get("matrix97") else WAITS[key]
+                result = strategy.protected(market, shadow, policy)
             else:
                 env, rule = key.split(":")
                 result = strategy.continuous(market,rule,env,request["cost"])
@@ -155,7 +222,12 @@ def check(row,header,path):
 def load(folder,header,seed):
     row = verified(folder/f"{seed}.json")
     check(row,header,scenario(header["years"],seed,header["calibrate"]))
-    if header.get("protected") and row["rows"][BASE]!=baseline(header,seed):
+    if header.get("matrix97"):
+        prior = five_record(header,seed)
+        for section in ("rows","audit"):
+            if any(row[section][key]!=item for key,item in prior[section].items()):
+                raise ValueError("imported five-case mismatch")
+    elif header.get("protected") and row["rows"][BASE]!=baseline(header,seed):
         raise ValueError("imported reference mismatch")
     return row
 
@@ -224,7 +296,9 @@ def run(args):
     paths = [scenario(args.years,s,args.calibrate) for s in seeds]
     header = dict(multiyear=True,calibrate=args.calibrate,start=args.start,snapshot=args.snapshot,cost=args.cost,
                   years=args.years,sample=args.sample,sources=identity(),cases={k:cases[k] for k in keys})
-    if args.protected:
+    if args.matrix97:
+        attach_five(header,args)
+    elif args.protected:
         prior = prior_header(args.reuse, header)
         header.update(protected=True,prior=str(args.reuse.resolve()),origin=digest(prior),
                       cases=PROTECTED,waits=WAITS)
@@ -254,7 +328,11 @@ def run(args):
         chunk = todo[i:i+8]
         pending = iter(chunk)
         request = header
-        if args.protected:
+        if args.matrix97:
+            imported = {p["seed"]:five_record(header,p["seed"]) for p in chunk}
+            request = dict(header,cases=EXTRA,
+                           expected={str(k):v["rows"][BASE]["proof"] for k,v in imported.items()})
+        elif args.protected:
             originals = {str(p["seed"]):baseline(header,p["seed"]) for p in chunk}
             request = dict(header,expected={k:v["proof"] for k,v in originals.items()})
         def checkpoint(record,sources):
@@ -262,8 +340,14 @@ def run(args):
             if header["sources"]!=identity() or any(header["sources"][k]!=v for k,v in sources.items()):
                 raise ValueError("source mismatch")
             row = dict(record,batch=digest(header))
+            if args.matrix97:
+                prior = imported[path["seed"]]
+                if row["market"]!=prior["market"] or any(set(row[s])!=set(EXTRA) for s in ("rows","audit")):
+                    raise ValueError("matrix result mismatch")
+                for section in ("rows","audit"):
+                    row[section].update(prior[section])
             check(row,header,path)
-            if args.protected:
+            if args.protected and not args.matrix97:
                 original = originals[str(path["seed"])]
                 if row["rows"][BASE]!=original:
                     raise ValueError("reference mismatch")
@@ -274,5 +358,8 @@ def run(args):
             raise ValueError("incomplete worker")
         peak = max(peak,response["peak_bytes"])
     counts = dict(references=len(todo),new=len(WAITS)*len(todo),imported=len(todo)) if args.protected else {}
-    return dict(**counts,completed=len(todo),reused=len(paths)-len(todo),executions=len(todo)*len(set(header["cases"].values())),
+    if args.matrix97:
+        counts.update(new=len(EXTRA)*len(todo),imported=len(PROTECTED)*len(todo))
+    executions = counts["new"]+counts["references"] if counts else len(todo)*len(set(header["cases"].values()))
+    return dict(**counts,completed=len(todo),reused=len(paths)-len(todo),executions=executions,
                 peak_bytes=peak,elapsed=time.monotonic()-started,bytes=sum(f.stat().st_size for f in folder.glob("*.json")))
