@@ -87,6 +87,11 @@ def report(args):
     from .guard_batch import identity, load_row, matrix
     folder = args.workspace
     header = verified(folder/"manifest.json")
+    if header.get("funding"):
+        from .funding_report import funding_report
+        return funding_report(args, header)
+    if args.calibration:
+        raise ValueError("calibration requires funding")
     cases = header["cases"]
     allowed, _ = matrix()
     if header["sources"] != identity() or any(allowed.get(k)!=v for k,v in cases.items()):
@@ -102,7 +107,7 @@ def report(args):
     fingerprints, timelines = {}, {}
     for seed in seeds:
         row = load_row(folder, header, seed)
-        fingerprints[seed] = digest(row)
+        fingerprints[str(seed)] = digest(row)
         for r in row["rows"].values():
             if (not row["valid"] or r["success"] != (r["net"] >= PRINCIPAL and not r["blocked"]
                                                        and not r["settlement"]["unpaid"])):
@@ -110,7 +115,7 @@ def report(args):
         groups["all"].append(row["rows"])
         family = row["path"]["family"]
         groups["all_six" if family == "all" else family].append(row["rows"])
-        timelines[seed] = {k:dict(cutoff=r["cutoff"], episodes=r["episodes"])
+        timelines[str(seed)] = {k:dict(cutoff=r["cutoff"], episodes=r["episodes"])
                            for k,r in row["rows"].items() if r["episodes"]}
     if sum(len(group) for k, group in groups.items() if k!="all") != len(seeds):
         raise ValueError("overlapping path groups")

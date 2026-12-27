@@ -161,3 +161,62 @@ def test_paired_stress(allocation):
     assert record["rows"]["F"]["debt_days"] > 0
     (folder / "625.json").write_text("{}")
     assert "digest" in cli(root, ANALYSIS, "guard-batch", *args, ok=False)
+
+
+def test_cost_control(allocation):
+    import json
+    root, _ = allocation
+    source = snapshot(root)
+    calibration, study = root / "calendar", root / "matched"
+    funding = ["--funding", "--snapshot", source]
+    cli(root, ANALYSIS, "guard-batch", *funding, "--workspace", calibration,
+        "--start", "2024-01-02", "--seed", "-1")
+    args = ["--calibration", calibration]
+    plan = cli(root, ANALYSIS, "guard-plan", "--funding", *args)
+    proof = plan["calibration"]
+    assert proof["end_exclusive"] == "2025-01-01"
+    assert set(proof["controls"]) == set("DEFG")
+    assert len(plan["cases"]) == len({*list("ABCDEFG"), *proof["controls"].values()})
+    batch = [*funding, *args, "--start", "2025-01-02", "--workspace", study,
+             "--seed", "3", "--seed", "625"]
+    cli(root, ANALYSIS, "guard-batch", *batch)
+    assert "calibration" in cli(root, ANALYSIS, "guard-batch", *batch,
+                                 "--calibration", study, ok=False)
+    replay = cli(root, ANALYSIS, "guard-replay", "--workspace", study,
+                 "--case", proof["controls"]["D"], "--seed", "3")
+    assert replay["broker"] == proof["amounts"]["D"]
+    assert json.loads((study / "manifest.json").read_text())["calibration"] == proof
+    output = root / "report.json"
+    report = ["guard-report", "--workspace", study, "--out", output, *args]
+    assert "incomplete" in cli(root, ANALYSIS, *report, ok=False)
+    result = cli(root, ANALYSIS, *report, "--sample", "--seed", "3", "--seed", "625")
+    assert result["sample"] and result["paths"] == 2
+    record = json.loads(output.read_text(encoding="utf8"))
+    assert record["groups"]["all"]["cases"]["D"]["paths"] == 2
+    assert record["groups"]["extreme"]["cases"]["D"]["paths"] == 1
+    assert set(record["fingerprints"]) == {"3", "625"}
+    match = record["paired"]["3"]["D"]["matched"]
+    assert match["equal_interest"] == pytest.approx(
+        match["net"] + match["broker_interest"] + match["bank_interest"])
+    assert match["near"] == (abs(match["broker_interest"]) <= 100)
+    assert "coverage" in record["groups"]["all"]["matched"]["D"]
+    assert record["paired"]["3"]["D"]["estimate"]["status"] in (
+        "interpolated", "endpoint", "outside", "unordered")
+    assert record["groups"]["all"]["cases"]["D"]["trading_cost"] > 0
+    assert record["groups"]["all"]["cases"]["A"]["trading_cost"] is None
+    assert "calibration" in cli(root, ANALYSIS, "guard-report", "--workspace", study,
+                                "--sample", "--seed", "3", "--out", root/"bad.json", ok=False)
+    assert cli(root, ANALYSIS, "guard-report", "--workspace", calibration,
+               "--out", root/"early.json")["stage"] == "history"
+    # Force ambiguous endpoints and ensure no synthetic return is reported.
+    import hashlib
+    path = study / "3.json"
+    row = json.loads(path.read_text())
+    row["rows"]["B"]["broker_interest"] = 0
+    row.pop("digest")
+    row["digest"] = hashlib.sha256(json.dumps(row, sort_keys=True).encode()).hexdigest()
+    path.write_text(json.dumps(row))
+    alt = root / "bounds.json"
+    cli(root, ANALYSIS, *report, "--out", alt, "--sample", "--seed", "3")
+    assert json.loads(alt.read_text(encoding="utf8"))["paired"]["3"]["E"]["estimate"] == {
+        "status": "unordered", "delta": None}

@@ -122,6 +122,8 @@ def fill(event, inputs, params, state, trace, orders):
         state[2][0] = 1
     if event.column < 6 and event.status == 1:
         cash = event.size * event.price
+        opening = inputs[0][event.row, event.column, 0] * inputs[1][event.row, event.column]
+        trace[2][event.row, 13] += event.fees + event.size * abs(event.price - opening)
         trace[2][event.row, 0 if event.side == -1 else 1] += cash - event.fees if event.side == -1 else cash + event.fees
 
 
@@ -190,7 +192,7 @@ def execute(m, limit, mode, protection=(0,0,0,0), shadow=None, frozen=None, fund
          np.zeros(1), shadow, frozen_limits, np.zeros(6), frozen_states, np.array([-1]), targets.copy(),
          np.append((m.dates-m.dates[0]).days.to_numpy(), (m.end-m.dates[0]).days)),
         dict(decision=np.zeros_like(targets, dtype=int), current=np.zeros_like(targets),
-             flows=np.zeros((len(targets), 13)), book=decisions, caps=limits, frozen=np.zeros_like(targets)), buffer)
+             flows=np.zeros((len(targets), 14)), book=decisions, caps=limits, frozen=np.zeros_like(targets)), buffer)
     run = run_vectorbt(ledger, program)
     if mode == "delay" and frozen is None:
         shifted = np.full_like(targets, np.nan)
@@ -271,6 +273,7 @@ def evaluate(m, limit, mode, protection=(0,0,0,0), shadow=None, funding=None):
                    warning=first(1.5), risk=risk, settlement=settlement,
                    success=bool(net >= OWN and not failed and not unpaid))
     if funding:
+        summary["trading_cost"] = float(trace["flows"][:, 13].sum() + exit_cost)
         summary.update(blocked_sale=bool((blocked & (shares > 0)).any()), pending_claim=bool(claim > .005))
         settlement.update(bank_unpaid=round(bank_due-bank_paid, 2),
                           broker_unpaid=round(broker_due-broker_paid, 2))

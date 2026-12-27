@@ -1,0 +1,131 @@
+"""Paired annual funding diagnostics. Estimates never change real debt or success."""
+from collections import defaultdict
+from datetime import date
+
+from .guard_batch import BASES, calibrated, identity, load_row, validate_funding
+from .guard_cli import digest, save, verified
+from .guard_report import average, describe
+
+DYNAMIC = "DEFG"
+
+
+def exposure(row, length):
+    # The old records retain only interest to cents. Mark reconstructed balances.
+    return row.get("debt_days", row["broker_interest"] * 365 / .04) / length
+
+
+def compare(left, right, length):
+    result = {k: left[k] - right[k] for k in ("net", "broker_interest", "bank_interest", "exit_cost")}
+    result["trading_cost"] = (left["trading_cost"]-right["trading_cost"]
+                              if "trading_cost" in left and "trading_cost" in right else None)
+    result.update(average_debt=exposure(left, length) - exposure(right, length),
+                  near=abs(round(result["broker_interest"], 2)) <= 100,
+                  saved=left["success"] and not right["success"],
+                  harmed=right["success"] and not left["success"],
+                  equal_interest=result["net"] + result["broker_interest"] + result["bank_interest"])
+    return result
+
+
+def estimate(row, cases):
+    points = [(cases[k]["broker_interest"], cases[k]["net"]) for k in BASES]
+    x = row["broker_interest"]
+    if not points[0][0] < points[1][0] < points[2][0]:
+        return dict(status="unordered", delta=None)
+    for interest, net in points:
+        if x == interest:
+            return dict(status="endpoint", delta=row["net"] - net)
+    for (a, low), (b, high) in zip(points, points[1:]):
+        if a < x < b:
+            value = low + (high - low) * (x - a) / (b - a)
+            return dict(status="interpolated", delta=row["net"] - value)
+    return dict(status="outside", delta=None)
+
+
+def summarize(pairs):
+    close = [p for p in pairs if p["near"]]
+    return dict(paths=len(pairs), near=len(close), coverage=len(close)/len(pairs),
+                saved=sum(p["saved"] for p in pairs), harmed=sum(p["harmed"] for p in pairs),
+                near_net=average(p["net"] for p in close),
+                **{k:average(p[k] for p in pairs)
+                   for k in ("net", "broker_interest", "bank_interest", "equal_interest",
+                             "average_debt", "exit_cost", "trading_cost")})
+
+
+def group_summary(seeds, rows, paired, header, length):
+    cases = {}
+    for key, policy in header["cases"].items():
+        values = [rows[i][key] for i in seeds]
+        summary = describe(values, policy[0] or key in DYNAMIC, 0)
+        for field in ("trading_cost", "peak_broker", "average_held", "borrowed", "repaid", "draws", "repayments"):
+            summary[field] = average(v.get(field) for v in values)
+        summary.update(average_debt=average(exposure(v, length) for v in values),
+                       debt_from_interest="debt_days" not in values[0],
+                       own_return=summary["average_profit"]/500000,
+                       below_principal=sum(v["net"] < 500000 for v in values),
+                       pre_interest=average(v["net"]+v["bank_interest"]+v["broker_interest"]-500000
+                                            for v in values))
+        cases[key] = summary
+    comparisons = {ref:{key:summarize([paired[i][key][ref] for i in seeds])
+                        for key in DYNAMIC} for ref in BASES}
+    if "calibration" in header:
+        comparisons["matched"] = {key:summarize([paired[i][key]["matched"] for i in seeds])
+                                  for key in DYNAMIC}
+    return dict(cases=cases, **comparisons)
+
+
+def funding_report(args, header):
+    if header["sources"] != identity():
+        raise ValueError("version mismatch")
+    validate_funding(header)
+    history = header["stage"] == "history"
+    expected = [-1] if history else list(range(1000))
+    selected = args.seed if args.sample else expected
+    if (not selected or (args.seed and not args.sample) or len(set(selected)) != len(selected)
+            or not set(selected).issubset(expected) or header["stage"] not in ("history", "screening")):
+        raise ValueError("incomplete or invalid sample")
+    proof = header.get("calibration")
+    if proof or args.calibration:
+        if not args.calibration or calibrated(args.calibration, header["snapshot"])[1] != proof:
+            raise ValueError("calibration mismatch")
+    if not args.sample:
+        if (not history and (header["start"] != "2025-01-02" or header["cost"] != "normal")
+                or not proof and (not history or header["start"] >= "2025-01-01")):
+            raise ValueError("incomplete funding or calibration")
+    start = date.fromisoformat(header["start"])
+    length = (date(start.year+1, start.month, start.day) - start).days if (start.month,start.day) != (2,29) else 365
+    groups, fingerprints, rows, paired = defaultdict(list), {}, {}, {}
+    for seed in selected:
+        key = str(seed)
+        if not (args.workspace / f"{seed}.json").exists():
+            raise ValueError("incomplete funding batch")
+        record = load_row(args.workspace, header, seed)
+        fingerprints[key] = digest(record)
+        cases = record["rows"]
+        if (date.fromisoformat(cases["A"]["cutoff"]) - start).days != length or not record["valid"]:
+            raise ValueError("invalid funding window")
+        for row in cases.values():
+            ok = row["net"] >= 500000 and not row["blocked"] and not row["settlement"]["unpaid"]
+            if (row["success"] != ok or row["cutoff"] != cases["A"]["cutoff"]
+                    or row["bank_interest"] != round(12000*length/365, 2)
+                    or "debt_days" in row and row["broker_interest"] != round(row["debt_days"]*.04/365, 2)):
+                raise ValueError("invalid funding outcome")
+        family = record["path"]["family"]
+        groups["all"].append(key)
+        groups["all_six" if family == "all" else family].append(key)
+        if family not in ("normal", "history"):
+            groups["extreme"].append(key)
+            groups[f'period-{record["path"]["period"]}'].append(key)
+        rows[key] = cases
+        paired[key] = {}
+        for k in DYNAMIC:
+            item = {ref:compare(cases[k], cases[ref], length) for ref in BASES}
+            item["estimate"] = estimate(cases[k], cases)
+            if proof:
+                item["matched"] = compare(cases[k], cases[proof["controls"][k]], length)
+            paired[key][k] = item
+    result = {name:group_summary(ids, rows, paired, header, length) for name, ids in groups.items()}
+    save(args.out, dict(groups=result, paired=paired, sample=args.sample, manifest=header,
+                        fingerprints=fingerprints, notice="模拟比例并非真实概率。重叠历史窗口非独立样本。"
+                        "差额为动态减固定，等息与插值仅作归因，成交费用已计入净额。"))
+    verified(args.out)
+    return dict(paths=len(rows), cases=len(header["cases"]), sample=args.sample, stage=header["stage"])

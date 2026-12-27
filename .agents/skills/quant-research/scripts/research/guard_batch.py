@@ -65,13 +65,77 @@ def import_bases(source, header, seed, row):
         if key in row["rows"] and row["rows"][key] != candidate:
             raise ValueError("baseline result mismatch")
         row["rows"][key] = candidate
+    return digest(old)
+
+
+def controls(amounts):
+    cases = funding_cases()
+    fixed = {cases[key][0]: key for key in BASES}
+    mapping = {}
+    if set(amounts) != set("DEFG"):
+        raise ValueError("missing calibration")
+    for key, amount in amounts.items():
+        if type(amount) is not int or not 0 <= amount <= 700000:
+            raise ValueError("invalid calibration amount")
+        name = fixed.get(amount, f"fixed-{amount}")
+        mapping[key] = name
+        cases[name] = [amount, 0, 0, 0, 0]
+    return cases, mapping
+
+
+def calibrated(folder, snapshot=None):
+    from datetime import date, timedelta
+    header = verified(folder/"manifest.json")
+    if (not header.get("funding") or header["sources"] != identity()
+            or header["stage"] != "history" or header["cost"] != "normal"
+            or header["start"] != "2024-01-02" or header["cases"] != funding_cases()
+            or (snapshot is not None and snapshot != header["snapshot"])):
+        raise ValueError("calibration mismatch")
+    record = load_row(folder, header, -1)
+    if not record["valid"]:
+        raise ValueError("invalid calibration")
+    amounts, evidence = {}, {}
+    for key in "DEFG":
+        prefix = record["rows"][key]["calibration"]
+        cursor = date(2024, 1, 2)
+        total = 0.
+        for day, length, debt in prefix:
+            if day != cursor.isoformat() or length < 1 or not 0 <= debt <= 700000:
+                raise ValueError("invalid calibration interval")
+            cursor += timedelta(days=length)
+            total += length * debt
+        if cursor != date(2025, 1, 1):
+            raise ValueError("incomplete calibration")
+        amounts[key] = int(total/365 + .5)
+        evidence[key] = digest(prefix)
+    cases, mapping = controls(amounts)
+    return cases, dict(amounts=amounts, controls=mapping, evidence=evidence,
+                       end_exclusive="2025-01-01", source=digest(header), snapshot=header["snapshot"])
+
+
+def validate_funding(header):
+    proof = header.get("calibration")
+    cases = funding_cases()
+    if proof is not None:
+        cases, mapping = controls(proof["amounts"])
+        if (not header["start"].startswith("2025-") or proof["snapshot"] != header["snapshot"]
+                or proof["end_exclusive"] != "2025-01-01" or mapping != proof["controls"]
+                or not proof["source"] or set(proof["evidence"]) != set(mapping)):
+            raise ValueError("calibration mismatch")
+    if cases != header["cases"]:
+        raise ValueError("funding case mismatch")
 
 
 def plan(args):
     cases, original = matrix()
     if args.funding:
         cases, original = funding_cases(), list(BASES)
-    return dict(cases=cases, original=original, paths=[scenario(i) for i in range(1000)])
+    result = dict(cases=cases, original=original, paths=[scenario(i) for i in range(1000)])
+    if args.calibration:
+        if not args.funding:
+            raise ValueError("calibration requires funding")
+        result["cases"], result["calibration"] = calibrated(args.calibration)
+    return result
 
 
 def register(commands):
@@ -81,9 +145,11 @@ def register(commands):
     cmd.add_argument("--out", type=Path, required=True)
     cmd.add_argument("--seed", type=int, action="append")
     cmd.add_argument("--sample", action="store_true")
+    cmd.add_argument("--calibration", type=Path)
     cmd.set_defaults(handler=report)
     cmd = commands.add_parser("guard-plan")
     cmd.add_argument("--funding", action="store_true")
+    cmd.add_argument("--calibration", type=Path)
     cmd.set_defaults(handler=plan)
 
     cmd = commands.add_parser("guard-batch")
@@ -94,6 +160,7 @@ def register(commands):
     cmd.add_argument("--seed", action="append", type=int, required=True)
     cmd.add_argument("--case", action="append")
     cmd.add_argument("--funding", action="store_true")
+    cmd.add_argument("--calibration", type=Path)
     cmd.add_argument("--reuse", type=Path)
     cmd.set_defaults(handler=run)
     replay = commands.add_parser("guard-replay")
@@ -108,7 +175,7 @@ def identity():
     from hashlib import sha256
     files = code_files()[1]
     folder = Path(__file__).resolve().parent
-    files += [folder/"guard_paths.py", Path(__file__), folder/"guard_cli.py", *sorted((folder/"local_quant_research").glob("*.py"))]
+    files += [folder/"guard_paths.py", folder/"funding_report.py", folder/"guard_report.py", Path(__file__), folder/"guard_cli.py", *sorted((folder/"local_quant_research").glob("*.py"))]
     return {file.name: sha256(file.read_bytes()).hexdigest() for file in files}
 
 
@@ -129,6 +196,8 @@ def reproduce(args):
     manifest = verified(folder/"manifest.json")
     if manifest["sources"] != identity():
         raise ValueError("source mismatch")
+    if manifest.get("funding"):
+        validate_funding(manifest)
     record = load_row(folder, manifest, args.seed)
     cases = {args.case: manifest["cases"][args.case]}
     result = diagnostic(dict(manifest, cases=cases, paths=[record["path"]], detail=True),
@@ -146,6 +215,10 @@ def run(args):
     if (args.reuse and not args.funding) or (args.funding and (args.case or max(seeds) >= 1000)):
         raise ValueError("invalid funding selection")
     all_cases = funding_cases() if args.funding else matrix()[0]
+    if args.calibration:
+        if not args.funding or not args.start.startswith("2025-"):
+            raise ValueError("calibration requires 2025 evaluation")
+        all_cases, proof = calibrated(args.calibration, args.snapshot)
     keys = args.case or list(all_cases)
     if len(set(seeds)) != len(seeds) or len(set(keys)) != len(keys):
         raise ValueError("duplicate seed or case")
@@ -162,6 +235,8 @@ def run(args):
                     sources=identity(), stage=stage, cases={k:all_cases[k] for k in keys})
     if args.funding:
         manifest["funding"] = True
+        if args.calibration:
+            manifest["calibration"] = proof
     prior = None
     if args.reuse:
         prior = baseline(args.reuse, manifest)
@@ -212,10 +287,10 @@ def run(args):
                 if prior:
                     if preflight and not set(BASES).issubset(row["rows"]):
                         raise ValueError("missing baseline results")
-                    import_bases(args.reuse, prior, seed, row)
+                    sample_digest = import_bases(args.reuse, prior, seed, row)
                     if preflight:
                         save(receipt, dict(batch=digest(manifest), seed=seed,
-                                           sample=digest(load_row(args.reuse, prior, seed))))
+                                           sample=sample_digest))
                         preflight = {}
                 if row["path"] != path or set(row["rows"]) != set(keys):
                     raise ValueError("output mismatch")
