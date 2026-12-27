@@ -313,7 +313,12 @@ def execute(m, config, params, fill, shadow=None, waits=None):
     if shadow is None:
         shadow = np.zeros((len(days),3))
     else:
-        policy[:] = (700000,6,.08,*waits,1500000)
+        # Two values are the original five-case request format.
+        rule, line, wait, defer = (6, 8, *waits) if len(waits) == 2 else waits
+        if (rule not in range(1, 7) or line not in range(5, 9)
+                or wait not in (0, 20) or defer not in (0, 20)):
+            raise ValueError("invalid continuous protection policy")
+        policy[:] = (700000,rule,line/100,wait,defer,1500000)
     program = OrderProgram("guard", plan, fill, close, (bars,units,targets,claims), params,
                            (np.zeros(len(claims)),config,np.zeros(1),clock,frozen,np.zeros(6),policy,shadow),
                            dict(decision=np.zeros_like(targets,dtype=int), current=np.zeros_like(targets),

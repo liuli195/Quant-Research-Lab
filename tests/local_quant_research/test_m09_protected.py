@@ -285,3 +285,17 @@ def test_terminal_examples(allocation):
     assert cases["second_cut"]["episodes"][0]["complete"]
     assert cases["second_cut"]["pending_exit"]
     assert not cases["recovered"]["pending_exit"]
+
+
+def test_matrix_single(allocation):
+    root, _ = allocation
+    source = snapshot(root)
+    out = root/"step.json"
+    args = ("guard-run", "--snapshot", source, "--start", START, "--until", END,
+            "--funding", "C", "--facility", "capacity", "--rule", "3", "--out", out)
+    cli(root, LOCAL, *args, ok=False)
+    cli(root, LOCAL, *args, "--line", "7")
+    days = cli(root, LOCAL, "guard-read", "--source", out)["daily"]
+    cuts = [d["guard"]["cap"] for d in days if d["guard"]["action"] == -1]
+    assert cuts[:2] == [.5, 0.]
+    assert cli(root, LOCAL, "guard-verify", "--source", out)["verified"]

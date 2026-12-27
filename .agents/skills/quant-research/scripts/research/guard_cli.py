@@ -109,9 +109,9 @@ def run(args):
             raise ValueError("continuous funding needs scheme and facility")
         request = {k:getattr(args,k) for k in ("snapshot","start","until","funding","facility","cost")}
         if any((args.rule, args.line, args.wait, args.defer)):
-            if (args.funding,args.facility,args.cost,args.rule,args.line) != ("C","capacity","normal",6,8):
-                raise ValueError("continuous protection requires capacity:C normal rule 6 line 8")
-            request["guard"] = [args.wait, args.defer]
+            if (args.funding,args.facility,args.cost) != ("C","capacity","normal") or not (args.rule and args.line):
+                raise ValueError("continuous protection requires capacity:C normal, rule and line")
+            request["guard"] = [args.rule, args.line, args.wait, args.defer]
             if args.seed is not None:
                 request["seed"] = args.seed
         result = diagnostic(request)
