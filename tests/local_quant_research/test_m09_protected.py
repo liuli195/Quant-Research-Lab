@@ -57,19 +57,25 @@ def test_cross_year(allocation):
     assert days[:len(short)] == short
 
 
-def test_locked_exit(allocation):
+def revise_prices(root, change):
     import csv
-    root, _ = allocation
     price = root / "prices.csv"
     with price.open() as f:
         rows = list(csv.DictReader(f))
     for r in rows:
-        if r["date"] == "2026-01-07":
-            r["low_limit"] = r["low"] = r["open"]
+        change(r)
     with price.open("w", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=rows[0])
         writer.writeheader()
         writer.writerows(rows)
+
+
+def test_locked_exit(allocation):
+    root, _ = allocation
+    def lock(r):
+        if r["date"] == "2026-01-07":
+            r["low_limit"] = r["low"] = r["open"]
+    revise_prices(root, lock)
     source = snapshot(root)
     _, days = guarded(root, source, 20, 0)
     by_date = {r["day"]:r for r in days}
@@ -87,25 +93,18 @@ def test_locked_exit(allocation):
 
 @pytest.mark.parametrize("delay", [0, 20])
 def test_restore(allocation, delay):
-    import csv
     root, _ = allocation
-    price = root / "prices.csv"
-    with price.open() as f:
-        rows = list(csv.DictReader(f))
     last = {}
-    for r in rows:
+    def rise(r):
         if r["date"] < "2026-01-07":
-            continue
+            return
         key = r["security"]
         px = last.get(key, float(r["open"]))
         r.update(pre_close=px, open=px, low=px, high=px*1.01, high_limit=px*1.1,
                  low_limit=px if key=="600900.XSHG" and not key in last else px*.9,
                  close=px*1.009)
         last[key] = r["close"]
-    with price.open("w", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=rows[0])
-        writer.writeheader()
-        writer.writerows(rows)
+    revise_prices(root, rise)
     _, days = guarded(root, snapshot(root), 0, delay)
     partial = next(r for r in days if r["day"]=="2026-01-07")
     assert partial["sold"] and partial["held"] and partial["guard"]["flat"]==-1
@@ -114,4 +113,25 @@ def test_restore(allocation, delay):
     done = next(i for i,r in enumerate(days) if i>=cash and r["guard"]["cash_done"]==i)
     draw = next(i for i,r in enumerate(days) if i>=cash and r["drawn"])
     assert not days[cash]["drawn"] and draw>done and draw>=done+delay+1
+    assert draw == done + delay + 1
     assert days[draw]["drawn"] <= 175000.01
+
+
+def test_payment_on_cut(allocation):
+    root, _ = allocation
+    def move_drop(r):
+        if r["date"] == "2025-12-30":
+            r["close"] = r["open"]
+        if r["date"] == "2025-12-31":
+            op = float(r["close"])/.93
+            r.update(pre_close=op, open=op, high=op+.01)
+    revise_prices(root, move_drop)
+    _, days = guarded(root, snapshot(root))
+    i = next(i for i,r in enumerate(days) if r["day"]=="2026-01-05")
+    prior, due, after = days[i-1:i+2]
+    assert prior["guard"]["action"] == -1 and due["interest_sale"]
+    assert 0 < due["sold"] < 20000 and not due["drawn"]
+    assert due["bank_paid"] == pytest.approx(round(300000*.04*730/365,2) -
+        sum(r["bank_paid"] for r in days[:i]), abs=.01)
+    assert due["overdue"] == pytest.approx(0,abs=.01)
+    assert after["sold"]>100000 and after["repaid"]>0 and not after["drawn"]
