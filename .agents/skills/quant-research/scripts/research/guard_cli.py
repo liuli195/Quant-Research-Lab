@@ -102,6 +102,8 @@ def funding_amount(scheme):
 
 
 def run(args):
+    if args.confirm and (not args.until or args.rule not in (2,6) or args.line!=8 or args.wait or args.defer):
+        raise ValueError("confirmation requires continuous rule 2/6 at 8 without waits")
     if args.seed is not None and (not args.rule or not args.until):
         raise ValueError("seed requires continuous protection")
     if args.until:
@@ -112,6 +114,8 @@ def run(args):
             if (args.funding,args.facility,args.cost) != ("C","capacity","normal") or not (args.rule and args.line):
                 raise ValueError("continuous protection requires capacity:C normal, rule and line")
             request["guard"] = [args.rule, args.line, args.wait, args.defer]
+            if args.confirm:
+                request["guard"].append(args.confirm)
             if args.seed is not None:
                 request["seed"] = args.seed
         result = diagnostic(request)
@@ -221,6 +225,9 @@ def inspect(args):
         if (digest(data["sources"]) == "8130e26c0e541ffce1b56b7894ebbe08ffe698b113c221d3c52a0f4490d72a96"
                 and len(data["request"].get("guard", [])) in (0, 2)):
             replay["sources"] = data["sources"]
+        if (digest(data["sources"]) == "7616e3f64d9b856c60d44daba6a3bf3db565af5c3605360c6b96ddfaa46eb1e1"
+                and len(data["request"].get("guard", [])) in (0,2,4)):
+            replay["sources"] = data["sources"]
         if digest(replay) != digest(data):
             raise ValueError("continuous replay mismatch")
         return data if args.action == "guard-read" else {"verified": True, "summary": data["summary"]}
@@ -245,6 +252,7 @@ def register_guard(commands):
     cmd.add_argument("--cost", choices=("normal", "commission", "slippage", "delay"), default="normal")
     cmd.add_argument("--rule", type=int, choices=range(7), default=0)
     cmd.add_argument("--line", type=int, choices=(5,6,7,8), default=0)
+    cmd.add_argument("--confirm",type=int,choices=(10,20))
     for flag in ("--wait", "--defer"):
         cmd.add_argument(flag, type=int, choices=(0,20), default=0)
     cmd.add_argument("--out", type=Path, required=True)

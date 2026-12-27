@@ -431,3 +431,47 @@ def test_matrix_report(allocation):
     (folder/"1.json").write_bytes(raw)
     report(root,folder,root/"again.json",*args)
     assert out.read_bytes() == (root/"again.json").read_bytes()
+
+
+@pytest.mark.parametrize("rule,confirm", [(2,10),(2,20),(6,10),(6,20)])
+def test_reentry(allocation, rule, confirm):
+    root, _ = allocation
+    last = {}
+    def rebound(r):
+        if rule==6 and "2025-12-17" <= r["date"] < "2026-01-07":
+            price = last.get(r["security"],float(r["open"]))
+            change = .93 if r["date"]<="2025-12-18" else 1.06
+            r.update(pre_close=price, open=price, low=price*.91, high=price*1.08,
+                     low_limit=price*.9, high_limit=price*1.1, close=price*change)
+            last[r["security"]] = r["close"]
+            return
+        if r["date"] < "2026-01-07":
+            return
+        price = last.get(r["security"], float(r["open"]))
+        r.update(pre_close=price, open=price, low=price, high=price*1.08,
+                 low_limit=price*.9, high_limit=price*1.1, close=price*1.06)
+        if rule==2 and confirm==10 and r["date"]=="2026-01-23":
+            r.update(high_limit=price,high=price,close=price)
+        last[r["security"]] = r["close"]
+    revise_prices(root, rebound)
+    out = root/"confirmed.json"
+    args = ("guard-run","--snapshot",snapshot(root),"--start",START,"--until",END,
+            "--funding","C","--facility","capacity","--rule",str(rule),"--line","8",
+            "--confirm",str(confirm),"--out",out)
+    cli(root, LOCAL, *args)
+    days = cli(root, LOCAL, "guard-read", "--source",out)["daily"]
+    flat = next(i for i,d in enumerate(days) if d["guard"].get("exit_index")==i)
+    assert days[flat]["guard"]["streak"] == 0
+    buy = next(i for i in range(flat+1,len(days)) if days[i]["bought"])
+    decision = next(i for i in range(flat,len(days)) if days[i]["guard"]["action"]==1)
+    assert days[decision]["guard"]["streak"] == confirm
+    if rule==6:
+        assert days[flat]["day"] < "2026" <= days[buy]["day"]
+    if rule==2 and confirm==10:
+        assert days[decision+1]["guard"]["exit_index"] == flat and buy==decision+2
+    else:
+        assert buy==decision+1
+    assert not days[buy]["drawn"]
+    assert days[buy]["guard"]["exit_index"] == -1
+    assert cli(root, LOCAL, "guard-verify","--source",out)["verified"]
+    assert "confirmation" in cli(root,LOCAL,*args,"--wait","20",ok=False)
