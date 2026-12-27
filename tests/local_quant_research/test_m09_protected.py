@@ -408,13 +408,22 @@ def test_matrix_report(allocation):
     assert (key in data["details"]["703"]["rescued"]) == (not case["insolvent"])
     assert (key in data["details"]["703"]["still_out"]) == audit["pending_exit"]
     stats = data["groups"][row["path"]["family"]]["cases"][key]
-    assert stats["broker_interest"] == case["broker_interest"]
-    assert stats["bank_interest"] == case["bank_interest"]
+    assert stats["broker_interest"] == pytest.approx(case["debt_days"]*.04/365,abs=.00501)
+    assert stats["bank_interest"] == pytest.approx(case["days"]*300000*.04/365,abs=.00501)
+    anniversaries = [w for w in case["checks"]["anniversaries"] if not w["partial"]]
+    assert stats["anniversaries_original"] == all(w["end"]>=500000 for w in anniversaries)
+    assert stats["anniversaries_opening"] == all(w["end"]>=w["base"] for w in anniversaries)
     assert stats["repeat_paths"] == (audit["exit_count"]>1)
     assert stats["years_original"] == all(w["end"]>=500000 for w in case["checks"]["years"])
     normal = json.loads((folder/"1.json").read_bytes())["rows"]
     assert data["groups"]["normal"]["pairs"][key+"/A"]["opportunity_loss"] == (
         normal["capacity:C"]["net"]-normal[key]["net"])
+    assert group["pairs"][key+"/A"]["new_failures"] == sum(
+        v[key]["minimum"]<=0 and v["capacity:C"]["minimum"]>0 for v in (normal,row["rows"]))
+    for seed in ("1","703"):
+        path = json.loads((folder/f"{seed}.json").read_bytes())
+        expected = {k for k,a in path["audit"].items() if a["first_cut"] and not a["episodes"]}
+        assert set(data["details"][seed]["triggered_without_exit"]) == expected
     assert "duplicate" in report(root,folder,root/"bad",*args,"--seed","1",ok=False)
     raw = (folder/"1.json").read_bytes()
     alter(folder/"1.json",lambda d:d["rows"].pop(key))

@@ -201,7 +201,7 @@ def group(records,keys,contrasts,bootstrap=True):
             if right=="A":
                 cuts = [r[right]["net"]-r[left]["net"] for r in records
                         if r[left]["audit"]["triggered"] and not r[left]["audit"]["exit_count"]]
-                stats.update(cut_only_paths=len(cuts),cut_only_loss=average(cuts))
+                stats.update(triggered_without_exit_paths=len(cuts),triggered_without_exit_loss=average(cuts))
         comparisons[left+"/"+right] = stats
     if bootstrap and n>=2 and comparisons:
         # Each draw selects paired whole paths, shared across all contrasts.
@@ -245,7 +245,7 @@ def compact_path(rows):
         if not audit["triggered"]:
             index["untouched"].append(key)
         elif not audit["exit_count"]:
-            index["cut_only"].append(key)
+            index["triggered_without_exit"].append(key)
         if audit["pending_exit"]:
             index["still_out"].append(key)
         if key!="A":
@@ -253,7 +253,7 @@ def compact_path(rows):
                 index["still_failed" if failed else "new_failures"].append(key)
             elif failed:
                 index["rescued"].append(key)
-    return {k:index[k] for k in ("rescued","still_failed","new_failures","untouched","cut_only","still_out")}
+    return {k:index[k] for k in ("rescued","still_failed","new_failures","untouched","triggered_without_exit","still_out")}
 
 
 def report(args,header):
@@ -354,7 +354,7 @@ def report(args,header):
     save(args.out,dict(without_shock=without_shock,sample=args.sample,manifest=header,groups=summaries,without=omissions,
                        fingerprints=stamps,details=details,
                        notice=("97组同样本筛选有偏差，不代表未来最优。样本不足不报区间或尾部。"
-                               "未触发、只减未清、未完整恢复按路径列出。逐日账可按编号重放。" if expanded else "") +
+                               "未触发、触发但未清仓、未完整恢复按路径列出。触发不代表已减仓成交。逐日账可按编号重放。" if expanded else "") +
                               ("年度只检查，不结算。模拟频率不代表真实概率。金额为元，回撤为比例。"
                                "救回按全程日末未耗尽，期末另计。错过反弹是估算，不重复扣减。"
                                "参照最佳月和年只剔除同期贡献。空值表示不可判定或未恢复。" if protected else "连续持有，年度只检查。两笔各4%，担保折算和续借为研究假设。模拟频率不代表真实概率。"
