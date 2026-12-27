@@ -1,0 +1,139 @@
+"""Isolated research diagnostics. Never promote simulated financing to archived results."""
+import hashlib
+import json
+from pathlib import Path
+
+
+def digest(data):
+    return hashlib.sha256(json.dumps(data, sort_keys=True, allow_nan=False).encode()).hexdigest()
+
+
+def save(path, data):
+    encoded = json.dumps(dict(data, digest=digest(data)), allow_nan=False)
+    import os
+    from tempfile import NamedTemporaryFile
+    with NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+        tmp = Path(stream.name)
+    try:
+        tmp.write_text(encoded, encoding="utf8")
+        os.link(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def verified(path):
+    record = json.loads(path.read_text(encoding="utf8"))
+    if record.pop("digest", None) != digest(record):
+        raise ValueError("invalid guard digest")
+    return record
+
+
+def code_files():
+    scripts = Path(__file__).resolve().parents[1]
+    base = scripts.parents[3] / "joinquant/strategies/strategy-002"
+    return base, [base/"research/allocation.py", *sorted((base/"guard").glob("*.py"))]
+
+
+def diagnostic(request, timeout=120, worker="scripts.research.guard_cli"):
+    import subprocess
+    import sys
+    import tempfile
+    from scripts.project_paths import project_root
+    from .local_quant_research.runner import _v2_environment
+
+    scripts = Path(__file__).resolve().parents[1]
+    base, files = code_files()
+    with tempfile.TemporaryDirectory() as tmp:
+        work = Path(tmp)
+        code = work / "strategy"
+        code.mkdir()
+        sources = {}
+        for file in files:
+            if file.is_symlink() or not file.resolve().is_relative_to(base.resolve()):
+                raise ValueError("unsafe guard source")
+            raw = file.read_bytes()
+            (code/file.name).write_bytes(raw)
+            sources[file.name] = hashlib.sha256(raw).hexdigest()
+        env = _v2_environment(project_root(), work)
+        env["PYTHONPATH"] = str(scripts.parent)
+        proc = subprocess.run([sys.executable, "-B", "-m", worker],
+                              cwd=work, input=json.dumps(request), encoding="utf8",
+                              env=env, capture_output=True, timeout=timeout)
+        if proc.returncode:
+            raise ValueError(proc.stderr[-5000:])
+        return dict(json.loads(proc.stdout), sources=sources, request=request)
+
+
+def run(args):
+    request = dict(snapshot=args.snapshot, start=args.start, broker=args.broker, cost=args.cost)
+    if bool(args.rule) != bool(args.line) or (not args.rule and (args.wait or args.defer)) or (not args.broker and args.defer):
+        raise ValueError("inapplicable protection settings")
+    request.update(rule=args.rule, line=args.line, wait=args.wait, defer=args.defer)
+    result = diagnostic(request)
+    save(args.out, result)
+    return result["summary"]
+
+
+def check(data):
+    previous = data["broker"]
+    for d in data["daily"]:
+        debt = d["bank"] + d["broker"] + d["bank_interest"] + d["broker_interest"]
+        if (abs(d["assets"] - d["cash"] - d["held"] - d["pending"]) > .005
+                or abs(d["assets"] - debt - d["equity"]) > .005
+                or abs(previous - d["repaid"] + d["drawn"] - d["broker"]) > .005
+                or abs(d["reference"] - data["broker"] + d["broker"] - d["assets"]) > .005):
+            raise ValueError("guard balance mismatch")
+        previous = d["broker"]
+    summary = data["summary"]
+    settlement = summary["settlement"]
+    liquid = settlement["liquid"]
+    broker = d["broker"] + d["broker_interest"]
+    bank = d["bank"] + d["bank_interest"]
+    paid = min(liquid, broker)
+    unpaid = round(max(0, bank + broker - liquid), 2)
+    net = round(d["equity"] - summary["exit_cost"], 2)
+    if (liquid < 0 or liquid > d["assets"] + .005
+            or (not summary["blocked"] and abs(d["assets"] - summary["exit_cost"] - liquid) > .005)
+            or abs(settlement["bank_due"] - bank) > .005
+            or abs(settlement["broker_due"] - broker) > .005
+            or abs(settlement["broker_paid"] - paid) > .005
+            or abs(settlement["bank_paid"] - min(bank, liquid - paid)) > .005
+            or settlement["unpaid"] != unpaid or summary["net"] != net
+            or summary["success"] is not (net >= 500000 and not summary["blocked"] and not unpaid)
+            or any(abs(d[key] - summary[key]) > .005
+                   for key in ("equity", "bank_interest", "broker_interest"))):
+        raise ValueError("terminal balance mismatch")
+
+
+def inspect(args):
+    data = verified(args.source)
+    if data.get("kind") != "M09-year/1" or not data["daily"]:
+        raise ValueError("unexpected guard result")
+    check(data)
+    if args.action == "guard-read":
+        return data
+    return {"verified": True, "summary": data["summary"]}
+
+
+def register_guard(commands):
+    cmd = commands.add_parser("guard-run")
+    cmd.add_argument("--snapshot", required=True)
+    cmd.add_argument("--start", required=True)
+    cmd.add_argument("--broker", type=int, required=True, choices=(0, 350000, 700000))
+    cmd.add_argument("--cost", choices=("normal", "commission", "slippage", "delay"), default="normal")
+    cmd.add_argument("--rule", type=int, choices=range(7), default=0)
+    cmd.add_argument("--line", type=int, choices=(5,6,7,8), default=0)
+    for flag in ("--wait", "--defer"):
+        cmd.add_argument(flag, type=int, choices=(0,20), default=0)
+    cmd.add_argument("--out", type=Path, required=True)
+    cmd.set_defaults(handler=run)
+    for name in ("guard-verify", "guard-read"):
+        cmd = commands.add_parser(name)
+        cmd.add_argument("--source", type=Path, required=True)
+        cmd.set_defaults(handler=inspect)
+
+if __name__ == "__main__":
+    import sys
+    from .local_quant_research.strategy_loader import load_strategy
+    strategy = load_strategy(Path.cwd(), dict(root="strategy", module="guard_engine", symbol="MODULE"))
+    print(json.dumps(strategy.module.diagnostic(json.load(sys.stdin)), allow_nan=False))
