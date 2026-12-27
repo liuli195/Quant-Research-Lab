@@ -126,7 +126,18 @@ def validate_funding(header):
         raise ValueError("funding case mismatch")
 
 
+def policies():
+    return {f"{cap}:{key}": "fixed:C" if key=="L" and cap=="fixed" else f"{cap}:{key}"
+            for cap in ("fixed","capacity") for key in "ABCDEFGHIJKL"}
+
+
 def plan(args):
+    if args.multiyear:
+        if args.funding or args.calibration:
+            raise ValueError("incompatible annual mode")
+        from .continuous_paths import design
+        from .continuous_report import examples
+        return dict(**design(), illustration=examples(), sources=identity(), cases=policies(), examples=diagnostic(dict(examples=True))["examples"])
     cases, original = matrix()
     if args.funding:
         cases, original = funding_cases(), list(BASES)
@@ -150,6 +161,7 @@ def register(commands):
     cmd = commands.add_parser("guard-plan")
     cmd.add_argument("--funding", action="store_true")
     cmd.add_argument("--calibration", type=Path)
+    cmd.add_argument("--multiyear", action="store_true")
     cmd.set_defaults(handler=plan)
 
     cmd = commands.add_parser("guard-batch")
@@ -162,6 +174,10 @@ def register(commands):
     cmd.add_argument("--funding", action="store_true")
     cmd.add_argument("--calibration", type=Path)
     cmd.add_argument("--reuse", type=Path)
+    cmd.add_argument("--multiyear",action="store_true")
+    cmd.add_argument("--sample",action="store_true")
+    cmd.add_argument("--calibrate",action="store_true")
+    cmd.add_argument("--years",type=int,choices=(0,5,10))
     cmd.set_defaults(handler=run)
     replay = commands.add_parser("guard-replay")
     replay.add_argument("--workspace", type=Path, required=True)
@@ -175,6 +191,7 @@ def identity():
     from hashlib import sha256
     files = code_files()[1]
     folder = Path(__file__).resolve().parent
+    files += sorted(folder.glob("continuous_*.py"))
     files += [folder/"guard_paths.py", folder/"funding_report.py", folder/"guard_report.py", Path(__file__), folder/"guard_cli.py", *sorted((folder/"local_quant_research").glob("*.py"))]
     return {file.name: sha256(file.read_bytes()).hexdigest() for file in files}
 
@@ -196,6 +213,9 @@ def reproduce(args):
     manifest = verified(folder/"manifest.json")
     if manifest["sources"] != identity():
         raise ValueError("source mismatch")
+    if manifest.get("multiyear"):
+        from .continuous_batch import reproduce as replay
+        return replay(args,manifest)
     if manifest.get("funding"):
         validate_funding(manifest)
     record = load_row(folder, manifest, args.seed)
@@ -210,6 +230,11 @@ def reproduce(args):
 
 
 def run(args):
+    if args.multiyear:
+        from .continuous_batch import run as continuous_run
+        return continuous_run(args)
+    if args.calibrate or args.sample or args.years is not None:
+        raise ValueError("missing multiyear mode")
     import time
     folder, seeds = args.workspace, args.seed
     if (args.reuse and not args.funding) or (args.funding and (args.case or max(seeds) >= 1000)):

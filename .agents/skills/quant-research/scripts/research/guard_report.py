@@ -87,6 +87,9 @@ def report(args):
     from .guard_batch import identity, load_row, matrix
     folder = args.workspace
     header = verified(folder/"manifest.json")
+    if header.get("multiyear"):
+        from .continuous_report import report as continuous_report
+        return continuous_report(args,header)
     if header.get("funding"):
         from .funding_report import funding_report
         return funding_report(args, header)

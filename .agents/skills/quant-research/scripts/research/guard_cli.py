@@ -34,7 +34,7 @@ def code_files():
     return base, [base/"research/allocation.py", *sorted((base/"guard").glob("*.py"))]
 
 
-def diagnostic(request, timeout=120, worker="scripts.research.guard_cli"):
+def diagnostic(request, timeout=120, worker="scripts.research.guard_cli", checkpoint=None):
     import subprocess
     import sys
     import tempfile
@@ -56,7 +56,32 @@ def diagnostic(request, timeout=120, worker="scripts.research.guard_cli"):
             sources[file.name] = hashlib.sha256(raw).hexdigest()
         env = _v2_environment(project_root(), work)
         env["PYTHONPATH"] = str(scripts.parent)
-        proc = subprocess.run([sys.executable, "-B", "-m", worker],
+        command = [sys.executable, "-B", "-m", worker]
+        if checkpoint:
+            import threading
+            with tempfile.TemporaryFile() as errors, subprocess.Popen(
+                    command,cwd=work,env=env,encoding="utf8",stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,stderr=errors) as process:
+                timer = threading.Timer(timeout,process.kill)
+                timer.start()
+                try:
+                    process.stdin.write(json.dumps(dict(request,stream=True)))
+                    process.stdin.close()
+                    for line in process.stdout:
+                        message = json.loads(line)
+                        if "checkpoint" in message:
+                            checkpoint(message["checkpoint"],sources)
+                        else:
+                            result = message
+                    if process.wait():
+                        errors.seek(0)
+                        raise ValueError(errors.read().decode(errors="replace")[-5000:])
+                    return dict(result,sources=sources,request=request)
+                finally:
+                    timer.cancel()
+                    if process.poll() is None:
+                        process.kill()
+        proc = subprocess.run(command,
                               cwd=work, input=json.dumps(request), encoding="utf8",
                               env=env, capture_output=True, timeout=timeout)
         if proc.returncode:
@@ -77,6 +102,14 @@ def funding_amount(scheme):
 
 
 def run(args):
+    if args.until:
+        if not args.funding or not args.facility or any((args.rule, args.line, args.wait, args.defer)):
+            raise ValueError("continuous funding needs scheme and facility only")
+        result = diagnostic({k:getattr(args,k) for k in ("snapshot","start","until","funding","facility","cost")})
+        save(args.out, result)
+        return result["summary"]
+    if args.facility:
+        raise ValueError("facility requires until")
     if args.funding:
         if args.rule or args.line or args.wait or args.defer:
             raise ValueError("funding excludes protection")
@@ -173,6 +206,10 @@ def check(data):
 
 def inspect(args):
     data = verified(args.source)
+    if data.get("kind") == "M09-continuous/1":
+        if digest(diagnostic(data["request"])) != digest(data):
+            raise ValueError("continuous replay mismatch")
+        return data if args.action == "guard-read" else {"verified": True, "summary": data["summary"]}
     if data.get("kind") != "M09-year/1" or not data["daily"]:
         raise ValueError("unexpected guard result")
     check(data)
@@ -184,6 +221,8 @@ def inspect(args):
 def register_guard(commands):
     cmd = commands.add_parser("guard-run")
     cmd.add_argument("--snapshot", required=True)
+    cmd.add_argument("--until")
+    cmd.add_argument("--facility", choices=("fixed", "capacity"))
     cmd.add_argument("--start", required=True)
     source = cmd.add_mutually_exclusive_group(required=True)
     source.add_argument("--broker", type=int)
