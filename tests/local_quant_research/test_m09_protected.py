@@ -475,3 +475,84 @@ def test_reentry(allocation, rule, confirm):
     assert days[buy]["guard"]["exit_index"] == -1
     assert cli(root, LOCAL, "guard-verify","--source",out)["verified"]
     assert "confirmation" in cli(root,LOCAL,*args,"--wait","20",ok=False)
+
+
+def recovery_days(root, source, rule, wait=0, confirm=None, end=END):
+    import json
+    out = root/f"{rule}-{wait}-{confirm}-{end}.json"
+    extra = ("--confirm",str(confirm)) if confirm else ()
+    cli(root,LOCAL,"guard-run","--snapshot",source,"--start",START,"--until",end,
+        "--funding","C","--facility","capacity","--rule",str(rule),"--line","8",
+        "--wait",str(wait),"--defer","0",*extra,"--out",out)
+    return json.loads(out.read_bytes())["daily"]
+
+
+@pytest.mark.parametrize("rule,wait", [(2,0),(2,20),(6,0),(6,20)])
+def test_prior_accounts(allocation,rule,wait):
+    import hashlib, json
+    root, _ = allocation
+    source = snapshot(root)
+    days = recovery_days(root,source,rule,wait)
+    stamp = hashlib.sha256(json.dumps(days,sort_keys=True).encode()).hexdigest()
+    # Daily ledgers from the unchanged b3d556f strategy on this fixture.
+    expected = {
+        (2, 0): "506e08fe87efdb0fa11c1f9b0b88116baf13dc0eac4e629120f374ed1356dd7e",
+        (2, 20): "51d6455844fc0706ed737cc98f654a69cc38dddf31000593bfa034ae6d637347",
+        (6, 0): "ac8dae4daa5151e97325119a4e5161868a6faf70fce80bdf6437ce084e580f1c",
+        (6, 20): "f1a5c80358ea4d855df0a10bf29e8b9663a6ec98bae135ffb2d1f5ef146ff942",
+    }
+    assert stamp == expected[rule,wait]
+    before = recovery_days(root,source,rule,confirm=10 if wait==0 else 20,end="2025-12-31")
+    assert before == days[:len(before)]
+
+
+@pytest.mark.parametrize("flat_market",[False,True,"slope"])
+def test_clock_checks(allocation,flat_market):
+    root,_ = allocation
+    last = {}
+    def change(r):
+        day = r["date"]
+        if day < "2026-01-07":
+            return
+        px = last.get(r["security"],float(r["open"]))
+        if flat_market is True and day > "2026-01-07":
+            r.update(paused=1,high=px,low=px,open=px,close=px,pre_close=px)
+            return
+        move = 1 if flat_market else (.91 if "2026-01-12"<=day<="2026-01-15" or
+                                      "2026-05-06"<=day<="2026-05-20" else (1.07 if day<"2026-01-12" else 1.024))
+        if flat_market=="slope":
+            move = .98 if day < "2026-02-02" else 1.009
+        r.update(pre_close=px,open=px,high=px*1.09,low=px*.91,low_limit=px*.9,
+                 high_limit=px*1.1,close=px*move)
+        last[r["security"]] = r["close"]
+    revise_prices(root,change)
+    source = snapshot(root)
+    days = recovery_days(root,source,6,confirm=20)
+    guards = [d["guard"] for d in days]
+    exits = [i for i,g in enumerate(guards) if g.get("exit_index")==i]
+    import pandas as pd
+    ref = pd.Series([g["reference"] for g in guards])
+    mean = ref.rolling(120).mean()
+    if flat_market=="slope":
+        assert any(g.get("streak",0)>=20 and not g["trend"] and g["action"]==0 for g in guards)
+        return
+    if flat_market:
+        equal = [i for i in range(620,len(days)) if ref[i]==mean[i]]
+        assert equal and all(not guards[i]["above"] and guards[i]["streak"]==0 for i in equal)
+        return
+    assert len(exits)==2 and all(guards[i]["streak"]==0 for i in exits)
+    assert any(g.get("streak",0)>0 and not nxt["above"] and nxt["streak"]==0
+               for g,nxt in zip(guards,guards[1:]) if g.get("exit_index",-1)>=0)
+    assert any(g.get("streak",0)>=20 and g["trend"] and g["action"]==0 and
+               g["reference"]<guards[exits[1]-1]["reference"] for g in guards)
+    for start in exits:
+        streak = 0
+        for i in range(start+1,len(days)):
+            if days[i]["bought"]:
+                break
+            streak = streak+1 if ref[i]>mean[i] else 0
+            assert guards[i]["streak"]==streak
+            if guards[i]["action"]==1:
+                assert streak>=20 and mean[i]>mean[i-20]
+    prefix = recovery_days(root,source,6,confirm=20,end="2026-05-29")
+    assert prefix==days[:len(prefix)]
