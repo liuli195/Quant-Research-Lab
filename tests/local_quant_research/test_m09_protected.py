@@ -606,6 +606,8 @@ def test_recovery_batch(allocation):
     assert not json.loads(original.read_bytes())["equivalent"]
     for first,second,old in (("03","04","01"),("07","08","05")):
         expected = replay(root,folder,13,old)["daily"]
+        if old=="05":
+            assert_partial_sale(expected)
         for key in (first,second):
             assert replay(root,folder,13,key)["daily"]==expected
     assert any(d["guard"].get("exit_index",-1)>=0 for d in replay(root,folder,405,"08")["daily"])
@@ -613,3 +615,18 @@ def test_recovery_batch(allocation):
     assert "mismatch" in run(ok=False)
     (matrix/"13.json").write_bytes(raw)
     assert run()["reused"]==2
+
+
+def assert_partial_sale(days):
+    assert any(prev["guard"]["action"]==-1 and 0<prev["guard"]["cap"]<1
+               and d["sold"]>0 and d["held"]>0 and not d["interest_sale"]
+               for prev,d in zip(days,days[1:]))
+
+
+def test_recovery_partial_fill(allocation):
+    root,_ = allocation
+    out = root/"partial.json"
+    cli(root,LOCAL,"guard-run","--snapshot",snapshot(root),"--start",START,"--until",END,
+        "--funding","C","--facility","capacity","--rule","6","--line","8",
+        "--wait","0","--defer","0","--seed","13","--out",out)
+    assert_partial_sale(cli(root,LOCAL,"guard-read","--source",out)["daily"])
