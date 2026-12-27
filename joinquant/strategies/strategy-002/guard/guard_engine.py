@@ -273,7 +273,10 @@ def evaluate(m, limit, mode, protection=(0,0,0,0), shadow=None, funding=None):
                    warning=first(1.5), risk=risk, settlement=settlement,
                    success=bool(net >= OWN and not failed and not unpaid))
     if funding:
-        summary["trading_cost"] = float(trace["flows"][:, 13].sum() + exit_cost)
+        settled_cost = sum(value*slip + allocation.charges(value*(1-slip), rate, minimum, j == STOCK, True)
+                           for j, value in enumerate(held) if value > .00001 and not blocked[j])
+        summary["trading_cost"] = float(trace["flows"][:, 13].sum() + settled_cost)
+        summary["blocked_exit_estimate"] = float(exit_cost - settled_cost)
         summary.update(blocked_sale=bool((blocked & (shares > 0)).any()), pending_claim=bool(claim > .005))
         settlement.update(bank_unpaid=round(bank_due-bank_paid, 2),
                           broker_unpaid=round(broker_due-broker_paid, 2))

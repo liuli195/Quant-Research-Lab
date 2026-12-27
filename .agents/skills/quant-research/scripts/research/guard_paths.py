@@ -115,6 +115,8 @@ def batch(request, strategy):
                 refs[broker] = strategy.reference(m, broker, cost)
             scheme = key if request.get("funding") and key in ("D", "E", "F", "G") else None
             funding = key if key.startswith("fixed-") else scheme
+            if request.get("funding") and key in ("A", "B", "C") and "baseline" not in request:
+                funding = f"fixed-{broker}"
             result = strategy.account(m, broker, cost, tuple(policy), refs.get(broker), funding=funding)
             days = result["daily"]
             nav = np.array([500000.] + [d["equity"] for d in days])

@@ -4,7 +4,15 @@ from datetime import date
 
 from .guard_batch import BASES, calibrated, identity, load_row, validate_funding
 from .guard_cli import digest, save, verified
-from .guard_report import average, describe
+from .guard_report import PRINCIPAL, average, describe
+
+STUDY_SNAPSHOT = "1306b008c3115929cf57483b43a5364d8100dc818feaafc279ebc7cabd84da77"
+WINDOWS = {
+    "2024-01-02", "2024-02-01", "2024-03-01", "2024-04-01", "2024-05-06", "2024-06-03",
+    "2024-07-01", "2024-08-01", "2024-09-02", "2024-10-08", "2024-11-01", "2024-12-02",
+    "2025-01-02", "2025-02-05", "2025-03-03", "2025-04-01", "2025-05-06", "2025-06-03",
+    "2025-07-01", "2025-08-01", "2025-09-01", "2025-10-09", "2025-11-03", "2025-12-01",
+}
 
 DYNAMIC = "DEFG"
 
@@ -14,12 +22,17 @@ def exposure(row, length):
     return row.get("debt_days", row["broker_interest"] * 365 / .04) / length
 
 
+def settled(row):
+    ledger = row["settlement"]
+    return ledger["broker_paid"] >= ledger["broker_due"] - .005
+
+
 def compare(left, right, length):
     result = {k: left[k] - right[k] for k in ("net", "broker_interest", "bank_interest", "exit_cost")}
     result["trading_cost"] = (left["trading_cost"]-right["trading_cost"]
                               if "trading_cost" in left and "trading_cost" in right else None)
     result.update(average_debt=exposure(left, length) - exposure(right, length),
-                  near=abs(round(result["broker_interest"], 2)) <= 100,
+                  near=settled(left) and settled(right) and abs(round(result["broker_interest"], 2)) <= 100,
                   saved=left["success"] and not right["success"],
                   harmed=right["success"] and not left["success"],
                   equal_interest=result["net"] + result["broker_interest"] + result["bank_interest"])
@@ -27,6 +40,8 @@ def compare(left, right, length):
 
 
 def estimate(row, cases):
+    if not settled(row) or not all(settled(cases[k]) for k in BASES):
+        return dict(status="unpaid", delta=None)
     points = [(cases[k]["broker_interest"], cases[k]["net"]) for k in BASES]
     x = row["broker_interest"]
     if not points[0][0] < points[1][0] < points[2][0]:
@@ -56,13 +71,13 @@ def group_summary(seeds, rows, paired, header, length):
     for key, policy in header["cases"].items():
         values = [rows[i][key] for i in seeds]
         summary = describe(values, policy[0] or key in DYNAMIC, 0)
-        for field in ("trading_cost", "peak_broker", "average_held", "borrowed", "repaid", "draws", "repayments"):
+        for field in ("trading_cost", "blocked_exit_estimate", "peak_broker", "average_held", "borrowed", "repaid", "draws", "repayments"):
             summary[field] = average(v.get(field) for v in values)
         summary.update(average_debt=average(exposure(v, length) for v in values),
                        debt_from_interest="debt_days" not in values[0],
-                       own_return=summary["average_profit"]/500000,
-                       below_principal=sum(v["net"] < 500000 for v in values),
-                       pre_interest=average(v["net"]+v["bank_interest"]+v["broker_interest"]-500000
+                       own_return=summary["average_profit"]/PRINCIPAL,
+                       below_principal=sum(v["net"] < PRINCIPAL for v in values),
+                       pre_interest=average(v["net"]+v["bank_interest"]+v["broker_interest"]-PRINCIPAL
                                             for v in values))
         cases[key] = summary
     comparisons = {ref:{key:summarize([paired[i][key][ref] for i in seeds])
@@ -88,6 +103,8 @@ def funding_report(args, header):
         if not args.calibration or calibrated(args.calibration, header["snapshot"])[1] != proof:
             raise ValueError("calibration mismatch")
     if not args.sample:
+        if header["snapshot"] != STUDY_SNAPSHOT or (history and header["start"] not in WINDOWS):
+            raise ValueError("incomplete study identity: use --sample for fixtures")
         if (not history and (header["start"] != "2025-01-02" or header["cost"] != "normal")
                 or not proof and (not history or header["start"] >= "2025-01-01")):
             raise ValueError("incomplete funding or calibration")
@@ -104,7 +121,7 @@ def funding_report(args, header):
         if (date.fromisoformat(cases["A"]["cutoff"]) - start).days != length or not record["valid"]:
             raise ValueError("invalid funding window")
         for row in cases.values():
-            ok = row["net"] >= 500000 and not row["blocked"] and not row["settlement"]["unpaid"]
+            ok = row["net"] >= PRINCIPAL and not row["blocked"] and not row["settlement"]["unpaid"]
             if (row["success"] != ok or row["cutoff"] != cases["A"]["cutoff"]
                     or row["bank_interest"] != round(12000*length/365, 2)
                     or "debt_days" in row and row["broker_interest"] != round(row["debt_days"]*.04/365, 2)):

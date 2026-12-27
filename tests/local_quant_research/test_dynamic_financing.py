@@ -203,16 +203,21 @@ def test_cost_control(allocation):
     assert record["paired"]["3"]["D"]["estimate"]["status"] in (
         "interpolated", "endpoint", "outside", "unordered")
     assert record["groups"]["all"]["cases"]["D"]["trading_cost"] > 0
-    assert record["groups"]["all"]["cases"]["A"]["trading_cost"] is None
+    assert record["groups"]["all"]["cases"]["A"]["trading_cost"] > 0
+    assert record["groups"]["all"]["cases"]["A"]["debt_from_interest"] is False
     assert "calibration" in cli(root, ANALYSIS, "guard-report", "--workspace", study,
                                 "--sample", "--seed", "3", "--out", root/"bad.json", ok=False)
-    assert cli(root, ANALYSIS, "guard-report", "--workspace", calibration,
-               "--out", root/"early.json")["stage"] == "history"
+    assert "incomplete" in cli(root, ANALYSIS, "guard-report", "--workspace", calibration,
+                               "--out", root/"unapproved.json", ok=False)
+    assert cli(root, ANALYSIS, "guard-report", "--workspace", calibration, "--sample",
+               "--seed", "-1", "--out", root/"early.json")["stage"] == "history"
     # Force ambiguous endpoints and ensure no synthetic return is reported.
     import hashlib
     path = study / "3.json"
-    row = json.loads(path.read_text())
+    original = path.read_text()
+    row = json.loads(original)
     row["rows"]["B"]["broker_interest"] = 0
+    row["rows"]["B"]["debt_days"] = 0
     row.pop("digest")
     row["digest"] = hashlib.sha256(json.dumps(row, sort_keys=True).encode()).hexdigest()
     path.write_text(json.dumps(row))
@@ -220,3 +225,70 @@ def test_cost_control(allocation):
     cli(root, ANALYSIS, *report, "--out", alt, "--sample", "--seed", "3")
     assert json.loads(alt.read_text(encoding="utf8"))["paired"]["3"]["E"]["estimate"] == {
         "status": "unordered", "delta": None}
+    def fixture(label, change):
+        data = json.loads(original)
+        change(data["rows"])
+        data.pop("digest")
+        data["digest"] = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+        path.write_text(json.dumps(data))
+        out = root / f"{label}.json"
+        call = [*report, "--out", out, "--sample", "--seed", "3"]
+        if label == "missing":
+            assert "mismatch" in cli(root, ANALYSIS, *call, ok=False)
+            return
+        cli(root, ANALYSIS, *call)
+        return json.loads(out.read_text(encoding="utf8"))["paired"]["3"]["D"]["estimate"]
+
+    def set_interest(rows, interest):
+        rows["D"].update(broker_interest=interest, debt_days=interest*365/.04)
+
+    fixture("missing", lambda rows: rows.pop("A"))
+    assert fixture("endpoint", lambda rows: set_interest(rows, 0))["status"] == "endpoint"
+    assert fixture("outside", lambda rows: set_interest(rows, 30000))["status"] == "outside"
+    assert fixture("unpaid", lambda rows: rows["D"]["settlement"].update(
+        broker_paid=0))["status"] == "unpaid"
+    path.write_text(original)
+    assert cli(root, ANALYSIS, *report, "--out", root/"fixed.json",
+               "--sample", "--seed", "3")["sample"]
+
+
+def test_calibration_cutoff(allocation):
+    from datetime import date
+    root, _ = allocation
+    def calibrate(name):
+        folder = root/name
+        cli(root, ANALYSIS, "guard-batch", "--funding", "--workspace", folder,
+            "--snapshot", snapshot(root), "--start", "2024-01-02", "--seed", "-1")
+        return cli(root, ANALYSIS, "guard-plan", "--funding", "--calibration", folder)["calibration"]
+
+    before = calibrate("initial")
+    daily = cli(root, ANALYSIS, "guard-replay", "--workspace", root/"initial",
+                "--seed", "-1", "--case", "D")["daily"]
+    total = sum(d["broker"] * (min(date.fromisoformat(d["through"]), date(2025,1,1))
+                               - date.fromisoformat(d["day"])).days
+                for d in daily if d["day"] < "2025-01-01")
+    assert before["amounts"]["D"] == int(total/365+.5)
+    replace_path(root, lambda i: .96 if i < 10 else 1.)
+    (root / ".local/market-data").rename(root / ".local/initial-data")
+    after = calibrate("future")
+    assert before["snapshot"] != after["snapshot"]
+    assert before["amounts"] == after["amounts"]
+    assert before["evidence"] == after["evidence"]
+
+
+
+def test_blocked_cost(allocation):
+    import pandas as pd
+    root, _ = allocation
+    file = root / "prices.csv"
+    frame = pd.read_csv(file, float_precision="round_trip")
+    last = frame.loc[frame.date <= "2026-01-02", "date"].max()
+    frame.loc[frame.date == last, "low_limit"] = frame.loc[frame.date == last, "close"]
+    frame.loc[frame.date == last, "low"] = frame.loc[frame.date == last, "close"]
+    frame.loc[frame.date == last, "open"] = frame.loc[frame.date == last, "close"]
+    frame.to_csv(file, index=False)
+    data = single(root, snapshot(root), "fixed-0")
+    summary = data["summary"]
+    assert summary["blocked_sale"] and not summary["success"]
+    assert summary["blocked_exit_estimate"] == pytest.approx(summary["exit_cost"])
+    assert summary["trading_cost"] > 0
