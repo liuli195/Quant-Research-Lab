@@ -251,5 +251,26 @@ def test_report(allocation):
     alter(path, lambda d:d["audit"]["B"].update(exit_count=99))
     assert "mismatch" in report(root,folder,root/"bad",*args,ok=False)
     path.write_bytes(original)
+    def change_audit(data, **fields):
+        import hashlib
+        audit = data["audit"]["B"]
+        audit.pop("proof")
+        audit.update(fields)
+        value = [data["rows"]["B"]["ledger"],audit]
+        audit["proof"] = hashlib.sha256(json.dumps(value,sort_keys=True).encode()).hexdigest()
+    for change in (dict(missed=999999),dict(pending_exit=False)):
+        alter(path, lambda d:change_audit(d, **change))
+        assert "mismatch" in report(root,folder,root/"bad",*args,ok=False)
+        path.write_bytes(original)
+    assert result["details"]["703"]["accounts"]["B"]["pending_exit"]
     report(root,folder,root/"second",*args)
     assert out.read_bytes()==(root/"second").read_bytes()
+
+
+def test_terminal_examples(allocation):
+    root, _ = allocation
+    cases = cli(root, ANALYSIS, "guard-plan", "--multiyear", "--protected")["recovery_examples"]
+    assert cases["partial"]["pending_exit"] and not cases["partial"]["exit_count"]
+    assert cases["second_cut"]["episodes"][0]["complete"]
+    assert cases["second_cut"]["pending_exit"]
+    assert not cases["recovered"]["pending_exit"]

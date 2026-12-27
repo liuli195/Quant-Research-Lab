@@ -1,7 +1,7 @@
 """One market per path, one immutable checkpoint per completed path."""
 import time
 from math import floor, fsum
-from .continuous_checks import metrics, validate, protection_history
+from .continuous_checks import metrics, validate, protection_history, exit_totals, recovery_examples, PRINCIPAL
 
 from .guard_cli import diagnostic, digest, save, verified
 from .guard_batch import identity, policies
@@ -24,7 +24,7 @@ def protection_plan():
     count = len(info["paths"]["10"])
     return dict(logical=count*len(PROTECTED), references=count, new=count*len(WAITS), imported=count,
                 cases=PROTECTED, waits=WAITS, rule=6, line=8, original=ORIGINAL,
-                paths=info["paths"]["10"], sources=identity(),
+                paths=info["paths"]["10"], sources=identity(), recovery_examples=recovery_examples(),
                 **{k:info[k] for k in ("source","shapes","calendar","events","blocks","periods","costs")})
 
 
@@ -130,10 +130,12 @@ def check(row,header,path):
         if header.get("protected"):
             audit = row["audit"][key]
             stats = {k:v for k,v in audit.items() if k!="proof"}
+            totals = exit_totals(stats["episodes"],stats["first_cut"] is not None,stats["closing"])
             if (audit["proof"]!=digest([item["ledger"],stats])
-                    or audit["exit_count"]!=len(audit["episodes"])
+                    or any(stats[k]!=v for k,v in totals.items())
+                    or stats["triggered"]!=(stats["first_cut"] is not None)
                     or item["insolvent"]!=(item["minimum"]<=0)
-                    or item["minimum"]>min(item["net"],500000)):
+                    or item["minimum"]>min(item["net"],PRINCIPAL)):
                 raise ValueError("protection detail mismatch")
 
 
