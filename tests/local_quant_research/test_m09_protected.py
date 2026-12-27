@@ -381,3 +381,44 @@ def test_matrix_missing_seed(allocation):
     folder, _, run = matrix_sample(root, snapshot(root), [1])
     assert "missing" in run(703,ok=False)
     assert not (folder/"manifest.json").exists()
+
+
+def test_matrix_report(allocation):
+    import json
+    from test_multiyear import report
+    root, _ = allocation
+    folder, _, run = matrix_sample(root, snapshot(root), [1,703])
+    run(1,703)
+    out = root/"all97.json"
+    args = ("--sample","--seed","1","--seed","703")
+    report(root,folder,out,*args)
+    data = json.loads(out.read_bytes())
+    old = json.loads((root/"five.json").read_bytes())
+    for family,group in old["groups"].items():
+        for field in ("cases","pairs"):
+            for key,stats in group[field].items():
+                actual = data["groups"][family][field][key]
+                assert all(actual[k] == v for k,v in stats.items())
+    group = data["groups"]["all"]
+    assert len(group["cases"]) == 97
+    assert {"70-2-5-0-0/70-1-5-0-0","D/B","E/D","E/70-6-7-0-0"} <= group["pairs"].keys()
+    key = "70-1-5-0-0"
+    row = json.loads((folder/"703.json").read_bytes())
+    case, audit = row["rows"][key],row["audit"][key]
+    assert (key in data["details"]["703"]["rescued"]) == (not case["insolvent"])
+    assert (key in data["details"]["703"]["still_out"]) == audit["pending_exit"]
+    stats = data["groups"][row["path"]["family"]]["cases"][key]
+    assert stats["broker_interest"] == case["broker_interest"]
+    assert stats["bank_interest"] == case["bank_interest"]
+    assert stats["repeat_paths"] == (audit["exit_count"]>1)
+    assert stats["years_original"] == all(w["end"]>=500000 for w in case["checks"]["years"])
+    normal = json.loads((folder/"1.json").read_bytes())["rows"]
+    assert data["groups"]["normal"]["pairs"][key+"/A"]["opportunity_loss"] == (
+        normal["capacity:C"]["net"]-normal[key]["net"])
+    assert "duplicate" in report(root,folder,root/"bad",*args,"--seed","1",ok=False)
+    raw = (folder/"1.json").read_bytes()
+    alter(folder/"1.json",lambda d:d["rows"].pop(key))
+    assert "mismatch" in report(root,folder,root/"bad",*args,ok=False)
+    (folder/"1.json").write_bytes(raw)
+    report(root,folder,root/"again.json",*args)
+    assert out.read_bytes() == (root/"again.json").read_bytes()
