@@ -563,3 +563,40 @@ def test_clock_checks(allocation,flat_market):
     assert inside_buffer
     prefix = recovery_days(root,source,6,confirm=20,end="2026-05-29")
     assert prefix==days[:len(prefix)]
+
+
+def test_recovery_plan(allocation):
+    root,_ = allocation
+    plan = cli(root, ANALYSIS, "guard-plan","--multiyear","--protected","--reentry")
+    assert (plan["logical"],plan["imported"],plan["new"],plan["references"])==(8000,4000,4000,1000)
+    assert plan["cases"]["A"]=="capacity:C" and len(plan["cases"])==9
+    assert "requires" in cli(root,ANALYSIS,"guard-plan","--reentry",ok=False)
+
+
+def test_recovery_batch(allocation):
+    import json
+    from test_multiyear import report,run_paths,replay
+    root,_ = allocation
+    source = snapshot(root)
+    matrix,_,expand = matrix_sample(root,source,[800,405])
+    expand(800,405)
+    proof,folder = root/"old97.json",root/"reentry"
+    args = ("--sample","--seed","800","--seed","405")
+    report(root,matrix,proof,*args)
+    def run(dest=folder,ok=True):
+        return run_paths(root,source,dest,10,*args,"--protected","--reentry",
+                         "--reuse",matrix,"--matrix-report",proof,ok=ok)
+    raw = (matrix/"800.json").read_bytes()
+    assert "separate" in run(matrix,False)
+    counts = run()
+    assert counts["references"]==2 and counts["imported"]==8
+    assert counts["new"]+counts["equivalent"]==8 and counts["equivalent"]>=4
+    assert run()["executions"]==0 and (matrix/"800.json").read_bytes()==raw
+    original = (folder/"405.json").rename(root/"detached.json")
+    assert run()["completed"]==1 and original.read_bytes()==(folder/"405.json").read_bytes()
+    assert replay(root,folder,800,"03")["daily"]==replay(root,folder,800,"01")["daily"]
+    assert any(d["guard"].get("exit_index",-1)>=0 for d in replay(root,folder,405,"08")["daily"])
+    alter(matrix/"800.json",lambda d:d["rows"].pop("E"))
+    assert "mismatch" in run(ok=False)
+    (matrix/"800.json").write_bytes(raw)
+    assert run()["reused"]==2
