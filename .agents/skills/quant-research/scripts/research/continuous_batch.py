@@ -1,5 +1,6 @@
 """One market per path, one immutable checkpoint per completed path."""
 import time
+from datetime import date
 from math import floor, fsum
 from .continuous_checks import metrics, validate, protection_history, exit_totals, recovery_examples, PRINCIPAL
 
@@ -130,12 +131,19 @@ def check(row,header,path):
         if header.get("protected"):
             audit = row["audit"][key]
             stats = {k:v for k,v in audit.items() if k!="proof"}
-            totals = exit_totals(stats["episodes"],stats["first_cut"],stats["closing"])
             periods = item["checks"]["years"]
             dates = [stats["first_cut"]] + [e[k] for e in stats["episodes"]
                                             for k in ("exit","cash","loan","complete")]
-            if any(not periods[0]["start"]<=d<=periods[-1]["until"] for d in dates if d is not None):
-                raise ValueError("episode date mismatch")
+            try:
+                start, end = date.fromisoformat(periods[0]["start"]), date.fromisoformat(periods[-1]["until"])
+                for value in dates:
+                    if value is not None:
+                        day = date.fromisoformat(value)
+                        if day.isoformat()!=value or not start<=day<=end:
+                            raise ValueError("invalid date")
+            except (ValueError,TypeError) as exc:
+                raise ValueError("episode date mismatch") from exc
+            totals = exit_totals(stats["episodes"],stats["first_cut"],stats["closing"])
             if (audit["proof"]!=digest([item["ledger"],stats])
                     or any(stats[k]!=v for k,v in totals.items())
                     or stats["triggered"]!=(stats["first_cut"] is not None)

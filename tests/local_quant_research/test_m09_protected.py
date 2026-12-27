@@ -264,7 +264,13 @@ def test_report(allocation):
         path.write_bytes(original)
     first = folder/"1.json"
     snapshot_bytes = first.read_bytes()
-    alter(first, lambda d:change_audit(d,first_cut=d["audit"]["B"]["episodes"][0]["exit"]))
+    episodes = json.loads(snapshot_bytes)["audit"]["B"]["episodes"]
+    for bad_date in ("2024-02-30","2023-12-31",None,episodes[0]["exit"],"2034-01-01"):
+        alter(first, lambda d:change_audit(d,first_cut=bad_date))
+        assert "mismatch" in report(root,folder,root/"bad",*args,ok=False)
+        first.write_bytes(snapshot_bytes)
+    episodes[1]["exit"] = episodes[0]["exit"]
+    alter(first, lambda d:change_audit(d,episodes=episodes))
     assert "mismatch" in report(root,folder,root/"bad",*args,ok=False)
     first.write_bytes(snapshot_bytes)
     assert result["details"]["703"]["accounts"]["B"]["pending_exit"]
