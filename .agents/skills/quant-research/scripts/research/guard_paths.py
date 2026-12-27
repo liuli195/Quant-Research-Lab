@@ -93,6 +93,9 @@ def synthetic(m, path, strategy):
 
 
 def batch(request, strategy):
+    if request.get("multiyear"):
+        from .continuous_batch import worker
+        return worker(request,strategy)
     market = strategy.market(request["snapshot"], request["start"])
     results = {}
     for path in request["paths"]:

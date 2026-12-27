@@ -302,6 +302,9 @@ class Financing(allocation.Allocation):
     reference = staticmethod(reference)
     account = staticmethod(evaluate)
 
+    def continuous(self, market, key, facility, mode):
+        return continuous.account(market,key,facility,costs(mode),fill)
+
     def weekly(self, days, prices, paused):
         return allocation.schedule(days, 100, prices, paused, "09", SYMBOLS)[0]
 
@@ -311,7 +314,7 @@ class Financing(allocation.Allocation):
                                          for k in "HIJ"} for n in (500000,800000)})
         if request.get("until"):
             m = history(request["snapshot"], request["start"], request["until"])
-            return continuous.account(m, request["funding"], request["facility"], costs(request["cost"]), fill)
+            return self.continuous(m,request["funding"],request["facility"],request["cost"])
         policy = tuple(request[k] for k in ("rule", "line", "wait", "defer"))
         return evaluate(history(request["snapshot"], request["start"]), request["broker"],
                         request["cost"], policy, funding=request.get("funding"))

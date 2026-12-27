@@ -155,3 +155,53 @@ def test_repayment(allocation):
     assert days["2024-01-24"]["repaid"] > 0 and not days["2024-01-24"]["reduction_due"]
     _, delayed = single(root,source,"F","2024-03-01",cost="delay")
     assert all(a["target"]==b["target"] for a,b in zip(regular["daily"],delayed["daily"][1:]))
+
+
+def run_paths(root, source, folder, years, *extra, ok=True):
+    return cli(root, ANALYSIS, "guard-batch", "--multiyear", "--snapshot", source,
+               "--start", START, "--workspace", folder, "--years", str(years), *extra, ok=ok)
+
+
+def replay(root, folder, seed, case="fixed:C", ok=True):
+    return cli(root, ANALYSIS, "guard-replay", "--workspace", folder,
+               "--case", case, "--seed", str(seed), ok=ok)
+
+
+def test_paths(allocation):
+    root, _ = allocation
+    source = snapshot(root)
+    plan = cli(root, ANALYSIS, "guard-plan", "--multiyear")
+    assert plan["logical"] == 48096 and plan["runs"] == 46092
+    assert len(plan["paths"]["5"]) == 1000
+    assert plan["paths"]["10"][-1]["events"][-1]["year"] == 10
+    history = root / "history"
+    small = ("--sample","--case","fixed:C","--case","fixed:L")
+    r = run_paths(root,source,history,0,*small,"--seed","-1")
+    assert r["completed"] == 1 and r["executions"] == 1
+    _, single_result = single(root,source,"C")
+    assert replay(root,history,-1,"fixed:L")["daily"] == single_result["daily"]
+    for years in (5,10):
+        folder = root / str(years)
+        result = run_paths(root,source,folder,years,*small,"--seed","1")
+        print("synthetic",years,result)
+        assert result["bytes"] and result["peak_bytes"] and result["elapsed"]
+        daily = replay(root,folder,1)["daily"]
+        if years==5:
+            prefix = daily
+        else:
+            assert daily[:len(prefix)] == prefix
+    assert "duplicate" in run_paths(root,source,folder,10,*small,"--seed","1","--seed","1",ok=False)
+    assert run_paths(root,source,folder,10,*small,"--seed","1","--seed","995")["reused"] == 1
+    assert "mismatch" in run_paths(root,source,folder,5,*small,"--seed","1",ok=False)
+    file = folder / "1.json"
+    original = file.read_bytes()
+    alter(file,lambda data:data.update(events="wrong"))
+    assert "mismatch" in replay(root,folder,1,ok=False)
+    file.write_bytes(original)
+    alter(file, lambda data:data["market"].pop("events"))
+    assert "mismatch" in run_paths(root,source,folder,10,*small,"--seed","1",ok=False)
+    file.write_bytes(original)
+    alter(file, lambda data:data["rows"]["fixed:C"].update(market="other"))
+    assert "mismatch" in replay(root,folder,1,ok=False)
+    file.write_bytes(original)
+    assert replay(root,folder,1)["daily"] == daily
