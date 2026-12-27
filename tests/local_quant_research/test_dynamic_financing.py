@@ -215,16 +215,6 @@ def test_cost_control(allocation):
     import hashlib
     path = study / "3.json"
     original = path.read_text()
-    row = json.loads(original)
-    row["rows"]["B"]["broker_interest"] = 0
-    row["rows"]["B"]["debt_days"] = 0
-    row.pop("digest")
-    row["digest"] = hashlib.sha256(json.dumps(row, sort_keys=True).encode()).hexdigest()
-    path.write_text(json.dumps(row))
-    alt = root / "bounds.json"
-    cli(root, ANALYSIS, *report, "--out", alt, "--sample", "--seed", "3")
-    assert json.loads(alt.read_text(encoding="utf8"))["paired"]["3"]["E"]["estimate"] == {
-        "status": "unordered", "delta": None}
     def fixture(label, change):
         data = json.loads(original)
         change(data["rows"])
@@ -233,20 +223,31 @@ def test_cost_control(allocation):
         path.write_text(json.dumps(data))
         out = root / f"{label}.json"
         call = [*report, "--out", out, "--sample", "--seed", "3"]
-        if label == "missing":
+        if label in ("missing", "contradiction"):
             assert "mismatch" in cli(root, ANALYSIS, *call, ok=False)
             return
         cli(root, ANALYSIS, *call)
         return json.loads(out.read_text(encoding="utf8"))["paired"]["3"]["D"]["estimate"]
 
-    def set_interest(rows, interest):
-        rows["D"].update(broker_interest=interest, debt_days=interest*365/.04)
+    def shortfall(rows, key):
+        row = rows[key]
+        ledger = row["settlement"]
+        assert ledger["broker_due"] > 0
+        ledger.update(liquid=0, broker_paid=0, bank_paid=0,
+                      broker_unpaid=round(ledger["broker_due"], 2),
+                      bank_unpaid=round(ledger["bank_due"], 2),
+                      unpaid=round(ledger["broker_due"] + ledger["bank_due"], 2))
+        row.update(success=False, blocked=True, blocked_sale=True)
 
     fixture("missing", lambda rows: rows.pop("A"))
-    assert fixture("endpoint", lambda rows: set_interest(rows, 0))["status"] == "endpoint"
-    assert fixture("outside", lambda rows: set_interest(rows, 30000))["status"] == "outside"
-    assert fixture("unpaid", lambda rows: rows["D"]["settlement"].update(
-        broker_paid=0))["status"] == "unpaid"
+    fixture("contradiction", lambda rows: rows["D"]["settlement"].update(broker_paid=0))
+    assert fixture("unordered", lambda rows: rows.update(B=rows["A"])) == {
+        "status": "unordered", "delta": None}
+    assert fixture("endpoint", lambda rows: rows.update(D=rows["A"]))["status"] == "endpoint"
+    assert fixture("outside", lambda rows: rows.update(C=rows["B"], B=rows["E"],
+                                                        D=rows["C"]))["status"] == "outside"
+    for key in ("D", "C"):
+        assert fixture("unpaid"+key, lambda rows: shortfall(rows, key))["status"] == "unpaid"
     path.write_text(original)
     assert cli(root, ANALYSIS, *report, "--out", root/"fixed.json",
                "--sample", "--seed", "3")["sample"]

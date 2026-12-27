@@ -122,6 +122,23 @@ def check_funding(data):
         expected, previous = until, row["broker"]
 
 
+def check_settlement(settlement, bank, broker, detailed):
+    liquid = settlement["liquid"]
+    paid = min(liquid, broker)
+    bank_paid = min(bank, liquid - paid)
+    unpaid = round(bank + broker - bank_paid - paid, 2)
+    if (liquid < 0 or broker < 0
+            or abs(settlement["bank_due"] - bank) > .005
+            or abs(settlement["broker_due"] - broker) > .005
+            or abs(settlement["broker_paid"] - paid) > .005
+            or abs(settlement["bank_paid"] - bank_paid) > .005
+            or settlement["unpaid"] != unpaid
+            or detailed and (settlement["bank_unpaid"] != round(bank - bank_paid, 2)
+                             or settlement["broker_unpaid"] != round(broker - paid, 2))):
+        raise ValueError("terminal balance mismatch")
+    return unpaid
+
+
 def check(data):
     if "funding" in data:
         check_funding(data)
@@ -139,22 +156,15 @@ def check(data):
     liquid = settlement["liquid"]
     broker = d["broker"] + d["broker_interest"]
     bank = d["bank"] + d["bank_interest"]
-    paid = min(liquid, broker)
-    unpaid = round(max(0, bank + broker - liquid), 2)
+    unpaid = check_settlement(settlement, bank, broker, "funding" in data)
     net = round(d["equity"] - summary["exit_cost"], 2)
     if "funding" in data and (
-            settlement["bank_unpaid"] != round(bank - settlement["bank_paid"], 2)
-            or settlement["broker_unpaid"] != round(broker - paid, 2)
-            or summary["pending_claim"] != (d["pending"] > .005)
+            summary["pending_claim"] != (d["pending"] > .005)
             or summary["blocked"] != (summary["pending_claim"] or summary["blocked_sale"])):
         raise ValueError("terminal balance mismatch")
     if (liquid < 0 or liquid > d["assets"] + .005
             or (not summary["blocked"] and abs(d["assets"] - summary["exit_cost"] - liquid) > .005)
-            or abs(settlement["bank_due"] - bank) > .005
-            or abs(settlement["broker_due"] - broker) > .005
-            or abs(settlement["broker_paid"] - paid) > .005
-            or abs(settlement["bank_paid"] - min(bank, liquid - paid)) > .005
-            or settlement["unpaid"] != unpaid or summary["net"] != net
+            or summary["net"] != net
             or summary["success"] is not (net >= 500000 and not summary["blocked"] and not unpaid)
             or any(abs(d[key] - summary[key]) > .005
                    for key in ("equity", "bank_interest", "broker_interest"))):

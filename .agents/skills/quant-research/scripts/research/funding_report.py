@@ -3,7 +3,7 @@ from collections import defaultdict
 from datetime import date
 
 from .guard_batch import BASES, calibrated, identity, load_row, validate_funding
-from .guard_cli import digest, save, verified
+from .guard_cli import check_settlement, digest, save, verified
 from .guard_report import PRINCIPAL, average, describe
 
 STUDY_SNAPSHOT = "1306b008c3115929cf57483b43a5364d8100dc818feaafc279ebc7cabd84da77"
@@ -22,7 +22,7 @@ def exposure(row, length):
     return row.get("debt_days", row["broker_interest"] * 365 / .04) / length
 
 
-def settled(row):
+def broker_settled(row):
     ledger = row["settlement"]
     return ledger["broker_paid"] >= ledger["broker_due"] - .005
 
@@ -32,7 +32,7 @@ def compare(left, right, length):
     result["trading_cost"] = (left["trading_cost"]-right["trading_cost"]
                               if "trading_cost" in left and "trading_cost" in right else None)
     result.update(average_debt=exposure(left, length) - exposure(right, length),
-                  near=settled(left) and settled(right) and abs(round(result["broker_interest"], 2)) <= 100,
+                  near=broker_settled(left) and broker_settled(right) and abs(round(result["broker_interest"], 2)) <= 100,
                   saved=left["success"] and not right["success"],
                   harmed=right["success"] and not left["success"],
                   equal_interest=result["net"] + result["broker_interest"] + result["bank_interest"])
@@ -40,7 +40,7 @@ def compare(left, right, length):
 
 
 def estimate(row, cases):
-    if not settled(row) or not all(settled(cases[k]) for k in BASES):
+    if not broker_settled(row) or not all(broker_settled(cases[k]) for k in BASES):
         return dict(status="unpaid", delta=None)
     points = [(cases[k]["broker_interest"], cases[k]["net"]) for k in BASES]
     x = row["broker_interest"]
@@ -121,7 +121,12 @@ def funding_report(args, header):
         if (date.fromisoformat(cases["A"]["cutoff"]) - start).days != length or not record["valid"]:
             raise ValueError("invalid funding window")
         for row in cases.values():
-            ok = row["net"] >= PRINCIPAL and not row["blocked"] and not row["settlement"]["unpaid"]
+            ledger = row["settlement"]
+            detailed = "debt_days" in row
+            broker = (round(row["borrowed"] - row["repaid"], 8) + row["broker_interest"]
+                      if detailed else ledger["broker_due"])
+            unpaid = check_settlement(ledger, 300000 + row["bank_interest"], broker, detailed)
+            ok = row["net"] >= PRINCIPAL and not row["blocked"] and not unpaid
             if (row["success"] != ok or row["cutoff"] != cases["A"]["cutoff"]
                     or row["bank_interest"] != round(12000*length/365, 2)
                     or "debt_days" in row and row["broker_interest"] != round(row["debt_days"]*.04/365, 2)):
