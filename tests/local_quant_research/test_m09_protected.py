@@ -522,6 +522,8 @@ def test_clock_checks(allocation,flat_market):
                                       "2026-05-06"<=day<="2026-05-20" else (1.07 if day<"2026-01-12" else 1.024))
         if flat_market=="slope":
             move = .98 if day < "2026-02-02" else 1.009
+        if not flat_market and day>"2026-06-17":
+            move=1.008
         r.update(pre_close=px,open=px,high=px*1.09,low=px*.91,low_limit=px*.9,
                  high_limit=px*1.1,close=px*move)
         last[r["security"]] = r["close"]
@@ -543,8 +545,7 @@ def test_clock_checks(allocation,flat_market):
     assert len(exits)==2 and all(guards[i]["streak"]==0 for i in exits)
     assert any(g.get("streak",0)>0 and not nxt["above"] and nxt["streak"]==0
                for g,nxt in zip(guards,guards[1:]) if g.get("exit_index",-1)>=0)
-    assert any(g.get("streak",0)>=20 and g["trend"] and g["action"]==0 and
-               g["reference"]<guards[exits[1]-1]["reference"] for g in guards)
+    inside_buffer = []
     for start in exits:
         streak = 0
         for i in range(start+1,len(days)):
@@ -552,7 +553,13 @@ def test_clock_checks(allocation,flat_market):
                 break
             streak = streak+1 if ref[i]>mean[i] else 0
             assert guards[i]["streak"]==streak
+            peak = max(1500000,ref[:start].max())
+            if streak>=20 and mean[i]>mean[i-20]:
+                if .92 <= ref[i]/peak < .93:
+                    inside_buffer.append(i)
+                    assert guards[i]["action"]==0
             if guards[i]["action"]==1:
                 assert streak>=20 and mean[i]>mean[i-20]
+    assert inside_buffer
     prefix = recovery_days(root,source,6,confirm=20,end="2026-05-29")
     assert prefix==days[:len(prefix)]
