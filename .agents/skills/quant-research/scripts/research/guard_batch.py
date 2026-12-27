@@ -126,7 +126,16 @@ def validate_funding(header):
         raise ValueError("funding case mismatch")
 
 
+def policies():
+    return {f"{cap}:{key}": "fixed:C" if key=="L" and cap=="fixed" else f"{cap}:{key}"
+            for cap in ("fixed","capacity") for key in "ABCDEFGHIJKL"}
+
+
 def plan(args):
+    if args.multiyear:
+        if args.funding or args.calibration:
+            raise ValueError("incompatible annual mode")
+        return dict(cases=policies(), examples=diagnostic(dict(examples=True))["examples"])
     cases, original = matrix()
     if args.funding:
         cases, original = funding_cases(), list(BASES)
@@ -150,6 +159,7 @@ def register(commands):
     cmd = commands.add_parser("guard-plan")
     cmd.add_argument("--funding", action="store_true")
     cmd.add_argument("--calibration", type=Path)
+    cmd.add_argument("--multiyear", action="store_true")
     cmd.set_defaults(handler=plan)
 
     cmd = commands.add_parser("guard-batch")

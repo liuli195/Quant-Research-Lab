@@ -13,7 +13,7 @@ REASONS = {0: None, BLOCKED: "blocked", ROUNDING: "rounding"}
 
 
 @njit
-def target(config, net, funds, pending, remaining, weights, params):
+def target(config, net, funds, pending, remaining, weights, params, ceiling=CEILING):
     code, own = config[CODE], config[OWN]
     profit = net - own
     if code == 1:
@@ -24,7 +24,7 @@ def target(config, net, funds, pending, remaining, weights, params):
         amount = 350000. + 5 * profit
     else:
         # A joint shock includes the current holdings, not just the loan.
-        low, high = 0, CEILING
+        low, high = 0, ceiling
         rate, minimum, slip, stock, _ = params
         while low < high:
             b = (low + high + 1) // 2
@@ -39,7 +39,7 @@ def target(config, net, funds, pending, remaining, weights, params):
             else:
                 high = b-1
         amount = float(low)
-    return min(float(CEILING), max(0., np.floor(amount+1e-8)))
+    return min(float(ceiling), max(0., np.floor(amount+1e-8)))
 
 
 @njit

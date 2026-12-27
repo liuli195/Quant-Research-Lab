@@ -11,7 +11,8 @@ from scripts.research.local_quant_research.contracts import FundLedgerInput, Ord
 
 OWN, BANK, RATE = 500000., 300000., .04
 (DAYS, BANK_INT, BROKER_INT, BANK_PAID, BROKER_PAID, BANK_DUE, BROKER_DUE,
- PAYMENT, SPECIAL, TARGET, LIMIT, REDUCE, CASH, ASSETS, NET, DEFER, RESUME) = range(17)
+ PAYMENT, SPECIAL, TARGET, LIMIT, REDUCE, CASH, ASSETS, NET, DEFER, RESUME,
+ RESET, BUY_CAP, PENDING, FORCE) = range(21)
 
 
 @njit
@@ -55,23 +56,80 @@ def sell_for_payment(view, inputs, params, orders, missing):
     return missing-remaining
 
 
+
+@njit
+def periodic(code, net, funds):
+    amount = 2.3*net-funds if code == 8 else (.4375*(net+BANK) if code == 10 else .7*net)
+    return max(0., np.floor(amount+1e-8))
+
+
+def calendar(m, code):
+    import pandas as pd
+    dates = m.dates
+    days = (dates-dates[0]).days.to_numpy()
+    reset = ~np.isnan(m.targets[:,0])
+    if 8 <= code <= 11:
+        scheduled = np.flatnonzero(reset)
+        reset[:] = False
+        step = 6 if code == 11 else 12
+        for months in range(step, 12*(dates[-1].year-dates[0].year+2), step):
+            pos = np.searchsorted(scheduled, dates.searchsorted(dates[0]+pd.DateOffset(months=months)))
+            if pos < len(scheduled):
+                reset[scheduled[pos]] = True
+    horizon = (dates + pd.DateOffset(years=1) - dates).days.to_numpy()
+    return np.column_stack((days, days-dates.day.to_numpy()+1, reset, horizon))
+
+
+@njit
+def decide(view, inputs, params, state, trace, debt, cash, due):
+    i = view.row
+    _, config, _, clock, frozen = state
+    row = trace[3][i]
+    reserve, code, initial = config[:3]
+    prev = trace[3][i-1]
+    row[TARGET] = prev[TARGET] if i else initial
+    if params[4]:
+        if i:
+            row[TARGET], row[RESET] = frozen[i-1]
+    elif i and clock[i,2]:
+        net, funds = prev[NET], prev[ASSETS]-debt
+        row[RESET] = 1.
+        if 8 <= code <= 11:
+            row[TARGET] = periodic(code, net, funds)
+        elif 4 <= code <= 7:
+            row[TARGET] = funding.target(config, net, funds, prev[PENDING], clock[i,3],
+                                         inputs[2][i], params, 1350000 if code == 7 else 1e15)
+    held = np.sum(np.rint(view.positions[:6]*inputs[1][i])*inputs[0][i,:,0])
+    accrued = row[BANK_INT]+row[BROKER_INT]-row[BANK_PAID]-row[BROKER_PAID]
+    basis = max(0., held+cash-debt-accrued)
+    liquid = min(basis,max(0.,cash-accrued))
+    row[LIMIT] = reserve if reserve == 700000 else min(reserve,np.floor(.9*basis+.1*liquid))
+    row[BUY_CAP] = reserve if reserve == 700000 else min(reserve,np.floor(.9*basis))
+    if i and prev[REDUCE] > .005:
+        row[TARGET] = min(row[TARGET], prev[TARGET])
+    row[REDUCE] = max(0., debt-row[TARGET])
+    return held, basis
+
+
 @njit
 def plan(view, inputs, params, state, trace, orders):
     i = view.row
     bars, units, targets, claims = inputs
-    rights, config, clock = state
+    rights, config, _, clock, _ = state
     flows, book = trace[2], trace[3]
     reserve = config[0]
     debt = flows[i-1,2] if i else 0.
     cash = max(0., view.cash - reserve + debt)
     accrue(i, clock, flows, book)
     row = book[i]
-    row[LIMIT] = row[TARGET] = reserve
     due = row[BANK_DUE]-row[BANK_PAID]+row[BROKER_DUE]-row[BROKER_PAID]
+    held, basis = decide(view, inputs, params, state, trace, debt, cash, due)
     if i and book[i-1,DEFER] and np.isnan(targets[i,0]):
         targets[i] = targets[i-1]
         row[RESUME] = 1.
     due = round(due, 2)
+    row[FORCE] = 1. if (i > 0 and (row[TARGET] != book[i-1,TARGET] or
+                       (row[RESUME] and book[i-1,FORCE]))) else 0.
     special = due > np.floor((cash+1e-7)*100)/100
     proceeds = 0.
     if special:
@@ -87,10 +145,49 @@ def plan(view, inputs, params, state, trace, orders):
     if special:
         allocation.settle(view, claims, rights, 6, orders)
         return
-    available = max(0., cash + row[TARGET] - debt - pay)
+    if row[REDUCE] > .005:
+        if row[REDUCE] > cash-pay:
+            sell_for_payment(view, inputs, params, orders, row[REDUCE]-cash+pay)
+        row[DEFER] = 0. if np.isnan(targets[i,0]) else 1.
+        allocation.settle(view, claims, rights, 6, orders)
+        return
+    ceiling = min(row[TARGET], row[BUY_CAP])
+    available = max(0.,cash-pay+max(0.,ceiling-debt))
+    if config[1] == 7 and not ceiling and held+available > OWN+BANK:
+        targets[i] *= (OWN+BANK)/(held+available)
+    if held+available <= 0:
+        allocation.settle(view, claims, rights, 6, orders)
+        return
     adjusted = SegmentView(i, view.group, view.from_col, view.to_col, available,
                            view.value-view.cash+available, view.positions, view.valuation_prices)
-    allocation.trade(adjusted, inputs, params, state, trace, orders)
+    execution = (params[0],params[1],params[2],params[3],params[4] or bool(row[FORCE]))
+    allocation.trade(adjusted, inputs, execution, state, trace, orders)
+    if reserve > 700000 and debt <= ceiling:
+        # Recheck collateral after slippage and fees, before submitting buys.
+        enabled, side, size, price, fees, lot, _, _ = orders
+        cost = 0.
+        for j in range(6):
+            if enabled[j]:
+                cost += fees[j]+size[j]*abs(price[j]-bars[i,j,0]*units[i,j])
+        row[BUY_CAP] = min(reserve,max(0.,np.floor(.9*(basis-cost))))
+        budget = cash-pay+min(row[TARGET],row[BUY_CAP])-debt
+        for j in range(6):
+            if enabled[j] and side[j] == -1:
+                budget += size[j]*price[j]-fees[j]
+        for j in range(6):
+            if enabled[j] and side[j] == 1:
+                while size[j] > 0 and size[j]*price[j]+fees[j] > budget:
+                    size[j] = max(0.,size[j]-lot[j])
+                    if size[j] < lot[j]/2:
+                        enabled[j] = False
+                        break
+                    fees[j] = allocation.charges(size[j]*price[j],params[0],params[1],j==params[3],False)
+                if enabled[j]:
+                    budget -= size[j]*price[j]+fees[j]
+    if debt > min(row[TARGET],row[BUY_CAP]):
+        for j in range(6):
+            if orders[1][j] == 1:
+                orders[0][j] = False
 
 
 @njit
@@ -103,11 +200,15 @@ def close(view, inputs, params, state, trace, orders):
     paid = min(debt, max(0., flow[0]))
     if row[SPECIAL]:
         paid = min(paid, max(0., view.cash-reserve+debt))
+    paid = max(paid,min(row[REDUCE],max(0.,view.cash-reserve+debt)))
+    row[REDUCE] = max(0.,row[REDUCE]-paid)
     drawn = max(0., reserve-debt+paid-view.cash)
     if drawn < 1e-7:
         drawn = 0.
     if drawn > flow[1]+.005:
         raise ValueError("borrowing without purchase")
+    if drawn and debt-paid+drawn > min(row[TARGET],row[BUY_CAP])+.005:
+        raise ValueError("draw exceeds limit")
     flow[2:5] = debt-paid+drawn, paid, drawn
     flow[5:11] = view.positions[:6]*inputs[1][i]
     bank = min(row[PAYMENT], row[BANK_DUE]-row[BANK_PAID])
@@ -115,8 +216,9 @@ def close(view, inputs, params, state, trace, orders):
     row[BROKER_PAID] = round(row[BROKER_PAID]+row[PAYMENT]-bank, 2)
     row[CASH] = view.cash-reserve+flow[2]
     row[ASSETS] = view.value-reserve+flow[2]
+    row[PENDING] = max(0.,row[ASSETS]-row[CASH]-np.sum(flow[5:11]*inputs[0][i,:,1]))
     # Accrual at this close includes today's actual end-of-day principal.
-    row[BANK_INT] = round(BANK*RATE*(state[2][i,0]+1)/365,2)
+    row[BANK_INT] = round(BANK*RATE*(state[3][i,0]+1)/365,2)
     row[BROKER_INT] = round((row[DAYS]+flow[2])*RATE/365,2)
     row[NET] = (view.value-reserve-BANK - (row[BANK_INT]-row[BANK_PAID])
                 - (row[BROKER_INT]-row[BROKER_PAID]))
@@ -134,18 +236,20 @@ def execute(m, config, params, fill):
                              np.zeros(n,dtype=int), True, "1D", units)
     orders = OrderBuffer(*(np.zeros(n,dtype=t) for t in
                            (bool,int,float,float,float,float,bool,int)))
-    days = (m.dates-m.dates[0]).days.to_numpy()
-    clock = np.column_stack((days, days-m.dates.day.to_numpy()+1))
+    days = m.dates
+    clock = calendar(m, config[1])
+    frozen = np.zeros((len(days),2))
     targets = m.targets.copy()
     if params[4]:
         base = execute(m, config, (*params[:4],False), fill)
+        frozen[:] = base["book"][:,[TARGET,RESET]]
         active = base["decision"][:-1,0] > 1
         targets[:] = np.nan
         targets[1:][active] = base["targets"][:-1][active]
     program = OrderProgram("guard", plan, fill, close, (bars,units,targets,claims), params,
-                           (np.zeros(len(claims)),config,clock),
+                           (np.zeros(len(claims)),config,np.zeros(1),clock,frozen),
                            dict(decision=np.zeros_like(targets,dtype=int), current=np.zeros_like(targets),
-                                flows=np.zeros((len(days),14)), book=np.zeros((len(days),17)), targets=targets), orders)
+                                flows=np.zeros((len(days),14)), book=np.zeros((len(days),21)), targets=targets), orders)
     return run_vectorbt(ledger, program).trace
 
 def liquidation(m, params, last):
@@ -168,9 +272,17 @@ def liquidation(m, params, last):
 
 
 def account(m, key, facility, params, fill):
-    if facility != "fixed" or key not in ("A","B","C"):
+    if facility not in ("fixed","capacity"):
+        raise ValueError("invalid facility")
+    reserve = 700000 if facility=="fixed" else 1350000
+    if key.startswith("fixed-") and key[6:].isdigit() and int(key[6:]) <= reserve:
+        code, initial = 0, int(key[6:])
+    elif len(key)==1 and key in "ABCDEFGHIJKL":
+        code = ord(key)-64
+        initial = {"A":0,"C":700000,"E":0,"G":0,"L":reserve}.get(key,350000)
+    else:
         raise ValueError("invalid continuous policy")
-    config = np.array(["ABC".index(key)*350000.])
+    config = np.array([reserve,code,initial,0,0,0,code-3,initial,OWN,BANK,RATE,RATE])
     trace = execute(m, config, params, fill)
     daily = []
     for i, (day, flow, row) in enumerate(zip(m.dates,trace["flows"],trace["book"])):
@@ -191,6 +303,16 @@ def account(m, key, facility, params, fill):
                           overdue=round(row[BANK_DUE]+row[BROKER_DUE]-row[BANK_PAID]-row[BROKER_PAID],2),
                           interest_sale=bool(row[SPECIAL]), equity=row[NET], sold=flow[0], bought=flow[1],
                           repaid=flow[3], drawn=flow[4], fee=flow[13], target=row[TARGET], limit=row[LIMIT],
+                          reset=bool(row[RESET]), purchase_limit=row[BUY_CAP],
+                          remaining=max(0.,row[BUY_CAP]-flow[2]), frozen=bool(flow[2]>row[BUY_CAP]),
+                          constrained=bool(row[TARGET]>row[BUY_CAP]), reduction_due=row[REDUCE],
+                          reason="blocked" if row[REDUCE]>.005 or row[SPECIAL] else
+                          "cap" if row[TARGET]>row[BUY_CAP] else "lot_or_skip" if row[TARGET]>flow[2] else None,
+                          rejected=int(np.sum(trace["decision"][i]==3)),
                           ratio=(row[ASSETS]-pending)/owed if owed>.005 else None))
+    ratios = [d["ratio"] for d in daily if d["ratio"] is not None]
+    def touch(level):
+        return next((d["day"] for d in daily if d["ratio"] is not None and d["ratio"]<=level),None)
     return dict(kind="M09-continuous/1", daily=daily, symbols=m.symbols,
-                summary=dict(net=daily[-1]["equity"], liquidation=liquidation(m,params,daily[-1])))
+                summary=dict(min_ratio=min(ratios,default=None), warning=touch(1.5), risk=touch(1.3),
+                             constrained=sum(d["constrained"] for d in daily), net=daily[-1]["equity"], liquidation=liquidation(m,params,daily[-1])))

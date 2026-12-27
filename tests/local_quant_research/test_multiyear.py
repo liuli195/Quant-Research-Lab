@@ -99,3 +99,52 @@ def test_delay(allocation):
     skipped = [i for i,d in enumerate(a["daily"][:-1]) if d["skipped"]]
     assert skipped and not b["daily"][0]["bought"]
     assert all(not b["daily"][i+1]["bought"] for i in skipped)
+
+
+def test_limits(allocation):
+    root, _ = allocation
+    source = snapshot(root)
+    plan = cli(root, ANALYSIS, "guard-plan", "--multiyear")
+    assert len(plan["cases"]) == 24 and plan["cases"]["fixed:L"] == "fixed:C"
+    assert plan["examples"]["800000"] == {"H":740000, "I":560000, "J":481250}
+    _, full = single(root, source, "L", cap="capacity")
+    first = full["daily"][0]
+    assert first["limit"] == 800000 and 710000 < first["broker"] <= first["purchase_limit"] < 720000
+    assert any(d["frozen"] and not d["drawn"] for d in full["daily"])
+    for key in "HIJK":
+        _, result = single(root, source, key, cap="capacity")
+        days = result["daily"]
+        assert days[0]["target"] == 350000
+        changes = [(days[i-1],d) for i,d in enumerate(days) if i and d["reset"]]
+        assert len(changes) == (5 if key == "K" else 2)
+        for prior,row in changes:
+            n = prior["equity"]
+            expected = {"H":2.3*n-prior["assets"]+prior["broker"],"J":.4375*(n+300000)}.get(key,.7*n)
+            assert row["target"] == max(0,int(expected+1e-8))
+        assert any(r["sold"] and not r["reset"] and not r["interest_sale"] for r in days)
+
+
+def test_stress_budget(allocation):
+    root, _ = allocation
+    source = snapshot(root)
+    _, small = single(root, source, "G","2024-12-31",cap="capacity")
+    _, long = single(root, source, "G",cap="capacity")
+    assert not small["daily"][0]["target"]
+    assert long["daily"][:len(small["daily"])] == small["daily"]
+
+
+def test_repayment(allocation):
+    import pandas as pd
+    root, _ = allocation
+    path = root / "prices.csv"
+    data = pd.read_csv(path, float_precision="round_trip")
+    data.loc[data.date.between("2024-01-22","2024-01-23"),"paused"] = 1
+    data.to_csv(path,index=False)
+    source = snapshot(root)
+    _, regular = single(root,source,"F","2024-03-01")
+    days = {d["day"]:d for d in regular["daily"]}
+    for day in ("2024-01-22","2024-01-23"):
+        assert days[day]["reduction_due"] > 0 and not days[day]["drawn"]
+    assert days["2024-01-24"]["repaid"] > 0 and not days["2024-01-24"]["reduction_due"]
+    _, delayed = single(root,source,"F","2024-03-01",cost="delay")
+    assert all(a["target"]==b["target"] for a,b in zip(regular["daily"],delayed["daily"][1:]))
