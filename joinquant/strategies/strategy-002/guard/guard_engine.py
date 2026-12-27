@@ -307,7 +307,7 @@ class Financing(allocation.Allocation):
 
     def diagnostic(self, request):
         if request.get("examples"):
-            return dict(examples={str(n):{k:continuous.periodic(ord(k)-64,n,n+BANK)
+            return dict(examples={str(n):{k:continuous.periodic(continuous.scheme(k),n,n+BANK)
                                          for k in "HIJ"} for n in (500000,800000)})
         if request.get("until"):
             m = history(request["snapshot"], request["start"], request["until"])

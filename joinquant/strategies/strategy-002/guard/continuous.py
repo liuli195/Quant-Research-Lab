@@ -12,7 +12,7 @@ from scripts.research.local_quant_research.contracts import FundLedgerInput, Ord
 OWN, BANK, RATE = 500000., 300000., .04
 (DAYS, BANK_INT, BROKER_INT, BANK_PAID, BROKER_PAID, BANK_DUE, BROKER_DUE,
  PAYMENT, SPECIAL, TARGET, LIMIT, REDUCE, CASH, ASSETS, NET, DEFER, RESUME,
- RESET, BUY_CAP, PENDING, FORCE) = range(21)
+ RESET, BUY_CAP, PENDING, FORCE, EFFECTIVE, LIMITED) = range(23)
 
 
 @njit
@@ -105,9 +105,10 @@ def decide(view, inputs, params, state, trace, debt, cash, due):
     liquid = min(basis,max(0.,cash-accrued))
     row[LIMIT] = reserve if reserve == 700000 else min(reserve,np.floor(.9*basis+.1*liquid))
     row[BUY_CAP] = reserve if reserve == 700000 else min(reserve,np.floor(.9*basis))
+    row[EFFECTIVE] = row[TARGET]
     if i and prev[REDUCE] > .005:
-        row[TARGET] = min(row[TARGET], prev[TARGET])
-    row[REDUCE] = max(0., debt-row[TARGET])
+        row[EFFECTIVE] = min(row[TARGET], prev[EFFECTIVE])
+    row[REDUCE] = max(0., debt-row[EFFECTIVE])
     return held, basis
 
 
@@ -153,6 +154,7 @@ def plan(view, inputs, params, state, trace, orders):
         return
     ceiling = min(row[TARGET], row[BUY_CAP])
     available = max(0.,cash-pay+max(0.,ceiling-debt))
+    original = targets[i].copy()
     if config[1] == 7 and not ceiling and held+available > OWN+BANK:
         targets[i] *= (OWN+BANK)/(held+available)
     if held+available <= 0:
@@ -161,8 +163,22 @@ def plan(view, inputs, params, state, trace, orders):
     adjusted = SegmentView(i, view.group, view.from_col, view.to_col, available,
                            view.value-view.cash+available, view.positions, view.valuation_prices)
     execution = (params[0],params[1],params[2],params[3],params[4] or bool(row[FORCE]))
+    intended = np.zeros(6)
+    compare = row[TARGET] > ceiling and not np.isnan(original[0])
+    if compare:
+        # Size the same order without the ceiling, never post it to the ledger.
+        extra = row[TARGET]-max(debt,ceiling)
+        preview = SegmentView(i,view.group,view.from_col,view.to_col,available+extra,
+                              adjusted.value+extra,view.positions,view.valuation_prices)
+        allocation.trade(preview, inputs, execution, state, trace, orders)
+        for j in range(6):
+            if orders[0][j] and orders[1][j]==1:
+                intended[j] = orders[2][j]
+            orders[0][j], orders[1][j], orders[2][j] = False, 0, 0.
+        trace[0][i] = 0
     allocation.trade(adjusted, inputs, execution, state, trace, orders)
-    if reserve > 700000 and debt <= ceiling:
+    targets[i] = original
+    if reserve > 700000:
         # Recheck collateral after slippage and fees, before submitting buys.
         enabled, side, size, price, fees, lot, _, _ = orders
         cost = 0.
@@ -170,13 +186,17 @@ def plan(view, inputs, params, state, trace, orders):
             if enabled[j]:
                 cost += fees[j]+size[j]*abs(price[j]-bars[i,j,0]*units[i,j])
         row[BUY_CAP] = min(reserve,max(0.,np.floor(.9*(basis-cost))))
-        budget = cash-pay+min(row[TARGET],row[BUY_CAP])-debt
+        sales = 0.
         for j in range(6):
             if enabled[j] and side[j] == -1:
-                budget += size[j]*price[j]-fees[j]
+                sales += size[j]*price[j]-fees[j]
+        budget = cash-pay+max(0.,sales-debt)
+        if debt <= row[BUY_CAP]:
+            budget += min(row[TARGET],row[BUY_CAP])-max(0.,debt-sales)
         for j in range(6):
             if enabled[j] and side[j] == 1:
                 while size[j] > 0 and size[j]*price[j]+fees[j] > budget:
+                    row[LIMITED] = 1.
                     size[j] = max(0.,size[j]-lot[j])
                     if size[j] < lot[j]/2:
                         enabled[j] = False
@@ -184,10 +204,10 @@ def plan(view, inputs, params, state, trace, orders):
                     fees[j] = allocation.charges(size[j]*price[j],params[0],params[1],j==params[3],False)
                 if enabled[j]:
                     budget -= size[j]*price[j]+fees[j]
-    if debt > min(row[TARGET],row[BUY_CAP]):
+    if compare:
         for j in range(6):
-            if orders[1][j] == 1:
-                orders[0][j] = False
+            if intended[j] > 0 and (not orders[0][j] or orders[1][j]!=1 or orders[2][j]<intended[j]):
+                row[LIMITED] = 1.
 
 
 @njit
@@ -249,7 +269,7 @@ def execute(m, config, params, fill):
     program = OrderProgram("guard", plan, fill, close, (bars,units,targets,claims), params,
                            (np.zeros(len(claims)),config,np.zeros(1),clock,frozen),
                            dict(decision=np.zeros_like(targets,dtype=int), current=np.zeros_like(targets),
-                                flows=np.zeros((len(days),14)), book=np.zeros((len(days),21)), targets=targets), orders)
+                                flows=np.zeros((len(days),14)), book=np.zeros((len(days),23)), targets=targets), orders)
     return run_vectorbt(ledger, program).trace
 
 def liquidation(m, params, last):
@@ -271,6 +291,10 @@ def liquidation(m, params, last):
                 bank_gap=max(0.,bank-max(0.,available-broker)), net=available-broker-bank)
 
 
+def scheme(key):
+    return ord(key)-64
+
+
 def account(m, key, facility, params, fill):
     if facility not in ("fixed","capacity"):
         raise ValueError("invalid facility")
@@ -278,7 +302,7 @@ def account(m, key, facility, params, fill):
     if key.startswith("fixed-") and key[6:].isdigit() and int(key[6:]) <= reserve:
         code, initial = 0, int(key[6:])
     elif len(key)==1 and key in "ABCDEFGHIJKL":
-        code = ord(key)-64
+        code = scheme(key)
         initial = {"A":0,"C":700000,"E":0,"G":0,"L":reserve}.get(key,350000)
     else:
         raise ValueError("invalid continuous policy")
@@ -305,9 +329,10 @@ def account(m, key, facility, params, fill):
                           repaid=flow[3], drawn=flow[4], fee=flow[13], target=row[TARGET], limit=row[LIMIT],
                           reset=bool(row[RESET]), purchase_limit=row[BUY_CAP],
                           remaining=max(0.,row[BUY_CAP]-flow[2]), frozen=bool(flow[2]>row[BUY_CAP]),
-                          constrained=bool(row[TARGET]>row[BUY_CAP]), reduction_due=row[REDUCE],
+                          scheduled=bool(not np.isnan(trace["targets"][i,0])), effective=row[EFFECTIVE],
+                          constrained=bool(row[LIMITED]), reduction_due=row[REDUCE],
                           reason="blocked" if row[REDUCE]>.005 or row[SPECIAL] else
-                          "cap" if row[TARGET]>row[BUY_CAP] else "lot_or_skip" if row[TARGET]>flow[2] else None,
+                          "cap" if row[LIMITED] else "lot_or_skip" if row[TARGET]>flow[2] else None,
                           rejected=int(np.sum(trace["decision"][i]==3)),
                           ratio=(row[ASSETS]-pending)/owed if owed>.005 else None))
     ratios = [d["ratio"] for d in daily if d["ratio"] is not None]

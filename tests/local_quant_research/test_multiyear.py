@@ -111,6 +111,9 @@ def test_limits(allocation):
     first = full["daily"][0]
     assert first["limit"] == 800000 and 710000 < first["broker"] <= first["purchase_limit"] < 720000
     assert any(d["frozen"] and not d["drawn"] for d in full["daily"])
+    assert any(d["constrained"] for d in full["daily"])
+    assert all(not d["constrained"] for d in full["daily"] if not d["scheduled"])
+    assert all(d["target"] == 1350000 for d in full["daily"])
     for key in "HIJK":
         _, result = single(root, source, key, cap="capacity")
         days = result["daily"]
