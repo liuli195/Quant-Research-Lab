@@ -33,12 +33,12 @@ def reduce(s, cap, trigger, peak):
 
 @njit
 def decide(i, book, flows, shadow, config, held, exhausted, pending):
-    limit, rule, line, wait, defer = config
+    limit, rule, line, wait, defer, initial = config
     s = book[i]
     if i:
         s[:] = book[i-1]
     else:
-        s[PEAK], s[CAP], s[CREDIT] = 800000+limit, 1., limit
+        s[PEAK], s[CAP], s[CREDIT] = initial, 1., limit
         s[FLAT], s[DONE], s[LAST] = -1, -1, -100
         s[REARM] = 1.
     value = flows[i, 11]
@@ -61,7 +61,7 @@ def decide(i, book, flows, shadow, config, held, exhausted, pending):
     if s[CAP] == 0 and not held and s[FLAT] < 0:
         s[FLAT] = i
     bought = flows[i, 1] > 0
-    if bought and i and book[i-1, ACTION] > 0:
+    if bought and i and s[FLOOR] > 0:
         s[LAST] = i
     if bought and exhausted and not pending and s[DONE] < 0 and limit > 0 and s[CREDIT] == 0:
         s[DONE], s[RESET] = i, i
@@ -73,6 +73,8 @@ def decide(i, book, flows, shadow, config, held, exhausted, pending):
         return
     if loss < s[LINE]-1e-10:
         s[REARM] = 1
+    if loss >= s[LINE] or not trend or ref < s[HIGH]*(1-s[LINE]+(0. if rule in (1,3) else .01)):
+        s[RESET] = i
     if pending or (s[CAP] == 0 and (s[FLAT] < 0 or i-s[FLAT] < wait)):
         return
     buffer = 0. if rule in (1, 3) else .01
@@ -81,7 +83,7 @@ def decide(i, book, flows, shadow, config, held, exhausted, pending):
         return
     borrowing = s[DONE] >= 0
     if borrowing:
-        if not limit or loss >= line or i-s[RESET] < defer:
+        if not limit or loss >= s[LINE] or i-s[RESET] < defer:
             return
         if s[CREDIT] > 0 and i-s[LAST] < 20:
             return
@@ -99,3 +101,70 @@ def decide(i, book, flows, shadow, config, held, exhausted, pending):
     if borrowing:
         s[CREDIT] = min(limit, s[CREDIT]+limit*.25)
     s[ACTION] = 2 if borrowing else 1
+
+@njit
+def delayed_order(i, state, trace, targets):
+    # Freeze the primary intent, but hold back its release until real fills
+    # allow it. Weekly orders cannot override a held recovery instruction.
+    frozen, queue = state[4], state[7]
+    incoming = frozen[i]
+    if incoming[2] < 0:
+        queue[0] = -1
+        return incoming
+    if not i:
+        return incoming
+    prev = trace[3][i-1]
+    last = trace[4][i-1]
+    if incoming[2] > 0 and queue[0] < 0:
+        queue[0] = i
+    if queue[0] < 0:
+        if incoming[0] > last[0] or incoming[1] > last[1]:
+            targets[i] = np.nan
+            return np.array([last[0], last[1], 0.])
+        return incoming
+    idx = int(queue[0])
+    desired = frozen[idx]
+    finance = desired[2] == 2
+    blocked = state[2][0] > 0 or (last[0] == 0 and (prev[FLAT] < 0 or i-1-prev[FLAT] < state[1][3]))
+    if finance:
+        blocked = blocked or prev[DONE] < 0 or i-1-prev[RESET] < state[1][4] or prev[READY] == 0
+    if not finance or last[1] > 0:
+        blocked = blocked or i-1-prev[LAST] < 20
+    if blocked:
+        targets[i] = np.nan
+        return np.array([last[0], last[1], 0.])
+    targets[i] = state[8][idx]
+    queue[0] = -1
+    for k in range(idx+1, i+1):
+        if frozen[k, 2] > 0:
+            queue[0] = k
+            break
+    return desired
+
+
+@njit
+def delayed_clock(i, state, trace, exhausted, held):
+    s = trace[3][i]
+    cap, credit, action = trace[4][i]
+    flow = trace[2][i]
+    if not i:
+        s[FLAT], s[DONE], s[LAST], s[PEAK] = -1, -1, -100, state[1][5]
+    else:
+        s[:] = trace[3][i-1]
+    s[PEAK] = max(s[PEAK], flow[11])
+    s[CAP], s[CREDIT], s[ACTION] = cap, credit, action
+    if action < 0:
+        s[FLAT], s[DONE], s[LAST] = -1, -1, -100
+        s[LINE], s[HIGH] = state[6][i-2, LINE], state[6][i-2, HIGH]
+    if cap == 0 and not held and s[FLAT] < 0:
+        s[FLAT] = i
+    if flow[1] > 0 and s[LINE] > 0:
+        s[LAST] = i
+        if exhausted and credit == 0 and state[1][0] and s[DONE] < 0 and not state[2][0]:
+            s[DONE], s[RESET] = i, i
+    ref, _, trend = state[3][i]
+    buffer = 0. if state[1][1] in (1, 3) else .01
+    s[READY] = 1. if (trend > 0 and ref >= s[HIGH]*(1-s[LINE]+buffer)
+                     and 1-flow[11]/s[PEAK] < s[LINE]) else 0.
+    if not s[READY]:
+        s[RESET] = i

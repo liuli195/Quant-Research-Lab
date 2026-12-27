@@ -66,19 +66,12 @@ def place(view, inputs, params, state, trace, orders):
     limit = state[1][0]
     cap, credit, action = 1., limit, 0.
     if params[4]:
-        cap, credit, action = state[4][i]
+        cap, credit, action = p.delayed_order(i, state, trace, targets)
     elif i:
         prev = trace[3][i-1]
         cap, credit, action = prev[p.CAP], prev[p.CREDIT], prev[p.ACTION]
     trace[4][i] = cap, credit, action
     retry = i > 0 and state[2][0] == 1
-    if params[4] and i and action > 0:
-        actual = trace[3][i-1]
-        if (actual[p.FLAT] < 0 and trace[2][i-1, 5:11].sum() == 0
-                or actual[p.FLAT] >= 0 and i-1-actual[p.FLAT] < state[1][3]
-                or action == 2 and (actual[p.DONE] < 0 or i-1-actual[p.DONE] < state[1][4])):
-            targets[i] = np.nan
-            trace[4][i] = trace[4][i-1]
     if not params[4]:
         if not np.isnan(targets[i, 0]):
             state[5][:] = targets[i]
@@ -143,19 +136,8 @@ def close_day(view, inputs, params, state, trace, orders):
     if not params[4]:
         p.decide(i, trace[3], trace[2], state[3], state[1], np.any(view.positions[:6] > 0),
                  exhausted, state[2][0] > 0)
-    elif i:
-        prev = trace[3][i-1]
-        current = trace[3][i]
-        current[:] = state[6][i-1]
-        current[p.FLAT], current[p.DONE] = prev[p.FLAT], prev[p.DONE]
-        if trace[4][i, 2] < 0:
-            current[p.FLAT], current[p.DONE] = -1, -1
-        if trace[4][i, 0] == 0 and not np.any(view.positions[:6]) and current[p.FLAT] < 0:
-            current[p.FLAT] = i
-        if flow[1] > 0 and exhausted and current[p.FLAT] >= 0 and current[p.DONE] < 0:
-            current[p.DONE] = i
     else:
-        trace[3][0, p.FLAT], trace[3][0, p.DONE] = -1, -1
+        p.delayed_clock(i, state, trace, exhausted, np.any(view.positions[:6] > 0))
 
 
 def execute(m, limit, mode, protection=(0,0,0,0), shadow=None, frozen=None):
@@ -180,8 +162,8 @@ def execute(m, limit, mode, protection=(0,0,0,0), shadow=None, frozen=None):
     program = OrderProgram(
         "guard", place, fill, close_day, (bars, units, targets, claims),
         costs(mode if frozen is not None else ("normal" if mode == "delay" else mode)),
-        (np.zeros(len(claims)), np.array([limit, rule, line/100, wait, defer], dtype=float),
-         np.zeros(1), shadow, frozen_limits, np.zeros(6), frozen_states),
+        (np.zeros(len(claims)), np.array([limit, rule, line/100, wait, defer, OWN+BANK+limit], dtype=float),
+         np.zeros(1), shadow, frozen_limits, np.zeros(6), frozen_states, np.array([-1]), targets.copy()),
         dict(decision=np.zeros_like(targets, dtype=int), current=np.zeros_like(targets),
              flows=np.zeros((len(targets), 13)), book=decisions, caps=limits, frozen=np.zeros_like(targets)), buffer)
     run = run_vectorbt(ledger, program)

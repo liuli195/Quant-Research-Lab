@@ -135,3 +135,29 @@ def test_locked_delay(allocation):
     assert days[12]["held"] > 0 and days[12]["broker"] > 0
     assert days[13]["held"] == days[13]["broker"] == 0
     assert days[13]["flat_day"] == 13
+
+
+@pytest.mark.parametrize("allocation", ["stock"], indirect=True)
+def test_retry_spacing(allocation):
+    import pandas as pd
+    root, _ = allocation
+    replace_path(root, lambda i: .91 if i == 110 else 1.099 if i == 111 else 1.003)
+    file = root / "prices.csv"
+    prices = pd.read_csv(file, float_precision="round_trip")
+    day = sorted(set(prices.date[prices.date >= "2025-01-02"]))[112]
+    prices.loc[prices.date == day, "paused"] = 1
+    prices.to_csv(file, index=False)
+    source = snapshot(root)
+    for cost, wait in [("normal", 0), ("delay", 20)]:
+        out = root / (cost + ".json")
+        cli(root, LOCAL, "guard-run", "--snapshot", source, "--start", "2025-01-02",
+            "--broker", "0", "--rule", "3", "--line", "7", "--wait", str(wait),
+            "--cost", cost, "--out", out)
+        days = cli(root, LOCAL, "guard-read", "--source", out)["daily"]
+        if wait:
+            assert days[113]["flat_day"] == 113
+            assert all(not d["held"] for d in days[113:134])
+        else:
+            assert days[113]["held"] > 0
+            assert all(d["cap"] <= .25 for d in days[113:134])
+        assert all(not d["broker"] for d in days)

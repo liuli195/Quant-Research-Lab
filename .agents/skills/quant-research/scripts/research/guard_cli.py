@@ -47,7 +47,7 @@ def diagnostic(request, timeout=120):
                               cwd=work, input=json.dumps(request), encoding="utf8",
                               env=env, capture_output=True, timeout=timeout)
         if proc.returncode:
-            raise ValueError(proc.stderr[-1600:])
+            raise ValueError(proc.stderr[-5000:])
         return dict(json.loads(proc.stdout), sources=sources, request=request)
 
 
