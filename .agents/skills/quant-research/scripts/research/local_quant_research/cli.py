@@ -157,6 +157,8 @@ def _parser() -> argparse.ArgumentParser:
     if (TOOL_ROOT / "scripts/research/actions.py").is_file():
         from scripts.research.actions import register
         register(subparsers)
+        from scripts.research.guard_cli import register_guard
+        register_guard(subparsers)
     return parser
 
 
