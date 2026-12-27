@@ -68,6 +68,8 @@ FIVE_STAMPS = "15bb4105d20333597499784e6f42f8c5569fe8f5cc55ebe45d784143007a0ca0"
 def attach_five(header, args):
     report = verified(args.five_report)
     prior = verified(args.reuse/"manifest.json")
+    if any(str(seed) not in report["fingerprints"] for seed in args.seed):
+        raise ValueError("missing seed in five-case report")
     original = Path(prior["prior"]).resolve()
     dest = args.workspace.resolve()
     if (dest.is_relative_to(original) or original.is_relative_to(dest)

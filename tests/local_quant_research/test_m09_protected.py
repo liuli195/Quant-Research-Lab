@@ -346,11 +346,11 @@ def test_matrix_resume(allocation):
     import json
     from test_multiyear import replay
     root, _ = allocation
-    folder, five, run = matrix_sample(root, snapshot(root), [1])
+    folder, five, run = matrix_sample(root, snapshot(root), [1,703])
     old = five/"1.json"
     saved = old.read_bytes()
-    counts = run(1)
-    assert [counts[k] for k in ("executions","references","imported","new")] == [93,1,5,92]
+    counts = run(1,703)
+    assert [counts[k] for k in ("executions","references","imported","new")] == [186,2,10,184]
     path = folder/"1.json"
     raw = path.read_bytes()
     row = json.loads(raw)
@@ -359,7 +359,12 @@ def test_matrix_resume(allocation):
     for section in ("rows","audit"):
         for key,value in json.loads(saved)[section].items():
             assert row[section][key] == value
-    assert run(1)["executions"] == 0
+    second = folder/"703.json"
+    previous = second.rename(root/"before-resume.json")
+    resumed = run(1,703)
+    assert [resumed[k] for k in ("completed","reused","references","new")] == [1,1,1,92]
+    assert previous.read_bytes() == second.read_bytes() and path.read_bytes() == raw
+    assert run(1,703)["executions"] == 0
     for key in ("70-1-5-0-0","D"):
         assert replay(root,folder,1,key)["daily"][-1]["equity"] == row["rows"][key]["net"]
     alter(old, lambda d:d["rows"].pop("B"))
@@ -369,3 +374,10 @@ def test_matrix_resume(allocation):
     assert "mismatch" in run(1,ok=False)
     path.write_bytes(raw)
     assert run(1)["reused"] == 1
+
+
+def test_matrix_missing_seed(allocation):
+    root, _ = allocation
+    folder, _, run = matrix_sample(root, snapshot(root), [1])
+    assert "missing" in run(703,ok=False)
+    assert not (folder/"manifest.json").exists()
