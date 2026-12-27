@@ -132,6 +132,11 @@ def policies():
 
 
 def plan(args):
+    if args.protected:
+        if not args.multiyear or args.funding or args.calibration:
+            raise ValueError("protected plan requires multiyear only")
+        from .continuous_batch import protection_plan
+        return protection_plan()
     if args.multiyear:
         if args.funding or args.calibration:
             raise ValueError("incompatible annual mode")
@@ -162,6 +167,7 @@ def register(commands):
     cmd.add_argument("--funding", action="store_true")
     cmd.add_argument("--calibration", type=Path)
     cmd.add_argument("--multiyear", action="store_true")
+    cmd.add_argument("--protected",action="store_true")
     cmd.set_defaults(handler=plan)
 
     cmd = commands.add_parser("guard-batch")
@@ -178,6 +184,7 @@ def register(commands):
     cmd.add_argument("--sample",action="store_true")
     cmd.add_argument("--calibrate",action="store_true")
     cmd.add_argument("--years",type=int,choices=(0,5,10))
+    cmd.add_argument("--protected",action="store_true")
     cmd.set_defaults(handler=run)
     replay = commands.add_parser("guard-replay")
     replay.add_argument("--workspace", type=Path, required=True)
@@ -233,7 +240,7 @@ def run(args):
     if args.multiyear:
         from .continuous_batch import run as continuous_run
         return continuous_run(args)
-    if args.calibrate or args.sample or args.years is not None:
+    if args.protected or args.calibrate or args.sample or args.years is not None:
         raise ValueError("missing multiyear mode")
     import time
     folder, seeds = args.workspace, args.seed

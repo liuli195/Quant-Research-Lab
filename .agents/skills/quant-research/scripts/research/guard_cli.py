@@ -102,10 +102,19 @@ def funding_amount(scheme):
 
 
 def run(args):
+    if args.seed is not None and (not args.rule or not args.until):
+        raise ValueError("seed requires continuous protection")
     if args.until:
-        if not args.funding or not args.facility or any((args.rule, args.line, args.wait, args.defer)):
-            raise ValueError("continuous funding needs scheme and facility only")
-        result = diagnostic({k:getattr(args,k) for k in ("snapshot","start","until","funding","facility","cost")})
+        if not args.funding or not args.facility:
+            raise ValueError("continuous funding needs scheme and facility")
+        request = {k:getattr(args,k) for k in ("snapshot","start","until","funding","facility","cost")}
+        if any((args.rule, args.line, args.wait, args.defer)):
+            if (args.funding,args.facility,args.cost,args.rule,args.line) != ("C","capacity","normal",6,8):
+                raise ValueError("continuous protection requires capacity:C normal rule 6 line 8")
+            request["guard"] = [args.wait, args.defer]
+            if args.seed is not None:
+                request["seed"] = args.seed
+        result = diagnostic(request)
         save(args.out, result)
         return result["summary"]
     if args.facility:
@@ -222,6 +231,7 @@ def register_guard(commands):
     cmd = commands.add_parser("guard-run")
     cmd.add_argument("--snapshot", required=True)
     cmd.add_argument("--until")
+    cmd.add_argument("--seed", type=int)
     cmd.add_argument("--facility", choices=("fixed", "capacity"))
     cmd.add_argument("--start", required=True)
     source = cmd.add_mutually_exclusive_group(required=True)

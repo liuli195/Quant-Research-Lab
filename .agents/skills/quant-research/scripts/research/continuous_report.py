@@ -6,7 +6,7 @@ import numpy as np
 from .guard_batch import identity, policies
 from .guard_cli import digest, save, verified
 from .guard_report import average, PRINCIPAL
-from .continuous_batch import FIXED, calibration, load
+from .continuous_batch import FIXED, PROTECTED, WAITS, calibration, load
 from .continuous_paths import SOURCE
 
 
@@ -111,6 +111,11 @@ def compare(a,b):
     for (k,x),(_,y) in zip(a["pass"].items(),b["pass"].items()):
         result["saved_"+k] = x and not y
         result["harmed_"+k] = y and not x
+    if "audit" in a:
+        result.update(rescued=b["insolvent"] and not a["insolvent"],
+                      new_failures=a["insolvent"] and not b["insolvent"],
+                      opportunity_loss=b["net"]-a["net"],
+                      lost_profit=b["net"]>PRINCIPAL and a["net"]<=PRINCIPAL)
     return result
 
 
@@ -150,6 +155,25 @@ def brief(rows):
         summary[k] = average(r[k] for r in rows)
     for k in rows[0]["pass"]:
         summary[k] = average(r["pass"][k] for r in rows)
+    if "audit" in rows[0]:
+        audits = [r["audit"] for r in rows]
+        episodes = [e for a in audits for e in a["episodes"]]
+        summary.update(exhausted=sum(r["insolvent"] for r in rows),
+                       terminal_nonpositive=sum(r["net"]<=0 for r in rows),
+                       lowest=min(r["minimum"] for r in rows),
+                       trigger_rate=average(a["triggered"] for a in audits),
+                       blocked=sum(a["blocked_days"]>0 for a in audits),
+                       portfolio_drawdown=average(a["portfolio_drawdown"] for a in audits),
+                       worst_portfolio=max(a["portfolio_drawdown"] for a in audits),
+                       worst_own=max(r["drawdown"] for r in rows),
+                       flat_paths=sum(a["exit_count"]>0 for a in audits),exits=len(episodes),
+                       repeat_paths=sum(a["exit_count"]>1 for a in audits),
+                       cash_returns=sum(bool(e["cash"]) for e in episodes),
+                       loan_returns=sum(bool(e["loan"]) for e in episodes),
+                       completed=sum(bool(e["complete"]) for e in episodes),
+                       still_out=sum(a["pending_exit"] for a in audits),
+                       sessions=average(e["sessions"] for e in episodes),
+                       missed=average(a["missed"] for a in audits))
     return summary
 
 
@@ -161,6 +185,9 @@ def group(records,keys,contrasts,bootstrap=True):
         values = [compare(r[left],r[right]) for r in records]
         stats = {k:average(r[k] for r in values) for k in values[0]}
         stats.update(coverage(values))
+        if "rescued" in values[0]:
+            for name in ("rescued","new_failures","lost_profit"):
+                stats[name] = sum(v[name] for v in values)
         comparisons[left+"/"+right] = stats
     if bootstrap and n>=2 and comparisons:
         # Each draw selects paired whole paths, shared across all contrasts.
@@ -180,11 +207,14 @@ def report(args,header):
             or not args.sample and header["snapshot"]!=SOURCE):
         raise ValueError("source mismatch")
     years = header["years"]
+    protected = header.get("protected",False)
+    if protected and (args.calibration or header.get("calibration") or header["cases"]!=PROTECTED):
+        raise ValueError("invalid protection matrix")
     proof = calibration(args.calibration,header) if args.calibration else None
-    if proof!=header.get("calibration") or (not args.sample and years and not proof):
+    if proof!=header.get("calibration") or (not args.sample and years and not proof and not protected):
         raise ValueError("missing calibration")
     controls = proof["controls"] if proof else {}
-    cases = dict(policies(),**{k:k for k in controls.values()})
+    cases = PROTECTED if protected else dict(policies(),**{k:k for k in controls.values()})
     keys = header["cases"]
     if (not args.sample and keys!=cases or not keys
             or any(cases.get(k)!=v for k,v in keys.items()) or not set(controls.values())<=keys.keys()):
@@ -192,7 +222,7 @@ def report(args,header):
     seeds = args.seed or (list(range(1000)) if years else [-1])
     if len(set(seeds))!=len(seeds):
         raise ValueError("duplicate seed")
-    contrasts = list(pairs(keys,controls))
+    contrasts = [(k,"A") for k in WAITS] if protected else list(pairs(keys,controls))
     stamps,details,groups = {},{},defaultdict(list)
     shocks = {}
     for seed in seeds:
@@ -204,15 +234,29 @@ def report(args,header):
             r["pass"] = dict(observations(r))
             r["checks"].pop("rolling")
             r["checks"].pop("anniversaries")
+        if protected:
+            for key,r in rows.items():
+                r["audit"] = record["audit"][keys[key]]
         groups[path["family"]].append(rows)
-        details[str(seed)] = dict(estimates=estimates(rows,controls),
+        details[str(seed)] = dict(estimates={} if protected else estimates(rows,controls),
                                   contrasts={a+"/"+b:compare(rows[a],rows[b]) for a,b in contrasts})
+        if protected:
+            details[str(seed)]["accounts"] = {key:dict(r["audit"], **{
+                k:r[k] for k in ("minimum","net","insolvent","annual","drawdown","bank_interest",
+                                 "broker_interest","recovery","borrowed","repaid","pass")})
+                for key,r in rows.items()}
         shocks[str(seed)] = {e["family"] for e in path["events"]}
         if path["events"]:
             flavor = "locked" if any(e["family"]=="locked" for e in path["events"]) else "smooth"
             groups[flavor].append(rows)
     families = [k for k in groups if k not in ("locked","smooth")]
     summaries = {k:group(records,keys,contrasts) for k,records in groups.items()}
+    if protected:
+        if not args.sample and (len(groups["normal"])!=250 or
+                sum(d["accounts"]["A"]["insolvent"] for d in details.values())!=20):
+            raise ValueError("original failure population mismatch")
+        if len(families)==1:
+            summaries["all"] = summaries[families[0]]
     if len(families)>1:
         total = [r for k in families for r in groups[k]]
         summaries["all"] = group(total,keys,contrasts,False)
@@ -242,9 +286,11 @@ def report(args,header):
             name:average(r[name]["net"] for r in remaining) for name in next(iter(details.values()))["contrasts"]})
     save(args.out,dict(without_shock=without_shock,sample=args.sample,manifest=header,groups=summaries,without=omissions,
                        fingerprints=stamps,details=details,
-                       notice="连续持有，年度只检查。两笔各4%，担保折算和续借为研究假设。模拟频率不代表真实概率。"
+                       notice=("年度只检查，不结算。模拟频率不代表真实概率。金额为元，回撤为比例。"
+                               "救回按全程日末未耗尽，期末另计。错过反弹是估算，不重复扣减。"
+                               "参照最佳月和年只剔除同期贡献。空值表示不可判定或未恢复。" if protected else "连续持有，年度只检查。两笔各4%，担保折算和续借为研究假设。模拟频率不代表真实概率。"
                        "同息估算的剩余项含费用、路径和估算误差。利息与平均借款非独立证据。"
-                       "历史无独立校准。空值表示不可判定。重放可查逐日和各窗口。"))
+                       "历史无独立校准。空值表示不可判定。重放可查逐日和各窗口。")))
     if verified(args.out)["fingerprints"]!=stamps:
         raise ValueError("report mismatch")
     return dict(paths=len(seeds),cases=len(keys),sample=args.sample)

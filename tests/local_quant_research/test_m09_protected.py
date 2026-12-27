@@ -1,0 +1,287 @@
+"""Continuous guard checks through the public commands on synthetic funds."""
+import pytest
+
+from test_allocation import allocation
+from test_gold import LOCAL, cli
+from test_guard import ANALYSIS, snapshot
+from test_multiyear import START, END, single, alter
+
+pytestmark = [pytest.mark.real, pytest.mark.parametrize("allocation", ["curve_stock"], indirect=True)]
+
+
+def guarded(root, source, wait=20, defer=20, end=END):
+    out = root / f"protected-{wait}-{defer}-{end}.json"
+    cli(root, LOCAL, "guard-run", "--snapshot", source, "--start", START, "--until", end,
+        "--funding", "C", "--facility", "capacity", "--rule", "6", "--line", "8",
+        "--wait", str(wait), "--defer", str(defer), "--out", out)
+    return out, cli(root, LOCAL, "guard-read", "--source", out)["daily"]
+
+
+def test_single(allocation):
+    root, _ = allocation
+    source = snapshot(root)
+    out, days = guarded(root, source)
+    assert days[0]["guard"]["cap"] == 1
+    assert cli(root, LOCAL, "guard-verify", "--source", out)["verified"]
+    _, base = single(root, source, "C", cap="capacity")
+    for day, ref in zip(days, base["daily"], strict=True):
+        if day["guard"]["cap"] < 1:
+            break
+        assert all(day[k] == v for k,v in ref.items())
+    original = out.read_bytes()
+    alter(out, lambda d: d["request"].update(facility="fixed"))
+    assert "requires capacity" in cli(root, LOCAL, "guard-verify", "--source", out, ok=False)
+    out.write_bytes(original)
+    alter(out, lambda d: d["daily"][0]["guard"].update(cap=0))
+    assert "mismatch" in cli(root, LOCAL, "guard-verify", "--source", out, ok=False)
+
+
+def test_cross_year(allocation):
+    root, _ = allocation
+    source = snapshot(root)
+    _, days = guarded(root, source, 0, 0)
+    cuts = [i for i,r in enumerate(days) if r["guard"]["action"] == -1]
+    assert cuts
+    for i in cuts:
+        d = days[i]["guard"]
+        assert d["cap"] == pytest.approx(max(0, (d["value"]/d["peak"]-.92)/.02))
+    assert any(r["held"] == 0 and r["broker"] == 0 for r in days[cuts[0]+1:])
+    assert all(r["guard"]["peak"] >= a["guard"]["peak"] for a,r in zip(days,days[1:]))
+    assert all(r["guard"]["value"] == pytest.approx(
+        r["equity"]+1000000+r["bank_interest"]+r["broker_interest"]) for r in days)
+    assert any(r["interest_sale"] and r["sold"] > 0 for r in days)
+    assert any(r["guard"]["action"] == 1 and days[i+1]["guard"]["action"] == -1
+               for i,r in enumerate(days[:-1]))
+    assert any(r["repaid"] and not r["drawn"] for r in days[cuts[0]+1:])
+    _, short = guarded(root, source, 0, 0, "2025-12-31")
+    assert days[:len(short)] == short
+
+
+def revise_prices(root, change):
+    import csv
+    price = root / "prices.csv"
+    with price.open() as f:
+        rows = list(csv.DictReader(f))
+    for r in rows:
+        change(r)
+    with price.open("w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=rows[0])
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def test_locked_exit(allocation):
+    root, _ = allocation
+    def lock(r):
+        if r["date"] == "2026-01-07":
+            r["low_limit"] = r["low"] = r["open"]
+    revise_prices(root, lock)
+    source = snapshot(root)
+    _, days = guarded(root, source, 20, 0)
+    by_date = {r["day"]:r for r in days}
+    blocked = by_date["2026-01-07"]
+    assert blocked["guard"]["flat"] == -1 and blocked["held"] > 0
+    sold = by_date["2026-01-08"]
+    assert not sold["held"] and sold["guard"]["flat"] == days.index(sold)
+    assert all(not r["bought"] for r in days[days.index(sold):days.index(sold)+21])
+    assert by_date["2025-12-31"]["guard"]["cap"] < 1
+    assert by_date["2026-01-05"]["broker"] == 0
+    cli(root, LOCAL, "guard-run", "--snapshot", source, "--start", START, "--until", END,
+        "--funding", "C", "--facility", "fixed", "--rule", "6", "--line", "8",
+        "--out", root / "bad.json", ok=False)
+
+
+@pytest.mark.parametrize("delay", [0, 20])
+def test_restore(allocation, delay):
+    root, _ = allocation
+    last = {}
+    def rise(r):
+        if r["date"] < "2026-01-07":
+            return
+        key = r["security"]
+        px = last.get(key, float(r["open"]))
+        r.update(pre_close=px, open=px, low=px, high=px*1.01, high_limit=px*1.1,
+                 low_limit=px if key=="600900.XSHG" and not key in last else px*.9,
+                 close=px*1.009)
+        last[key] = r["close"]
+    revise_prices(root, rise)
+    _, days = guarded(root, snapshot(root), 0, delay)
+    partial = next(r for r in days if r["day"]=="2026-01-07")
+    assert partial["sold"] and partial["held"] and partial["guard"]["flat"]==-1
+    flat = next(i for i,r in enumerate(days) if r["guard"]["flat"]==i)
+    cash = next(i for i,r in enumerate(days) if i>flat and r["bought"])
+    done = next(i for i,r in enumerate(days) if i>=cash and r["guard"]["cash_done"]==i)
+    draw = next(i for i,r in enumerate(days) if i>=cash and r["drawn"])
+    assert not days[cash]["drawn"] and draw>done and draw>=done+delay+1
+    assert draw == done + delay + 1
+    assert days[draw]["drawn"] <= 175000.01
+
+
+def test_payment_on_cut(allocation):
+    root, _ = allocation
+    def move_drop(r):
+        if r["date"] == "2025-12-30":
+            r["close"] = r["open"]
+        if r["date"] == "2025-12-31":
+            op = float(r["close"])/.93
+            r.update(pre_close=op, open=op, high=op+.01)
+    revise_prices(root, move_drop)
+    _, days = guarded(root, snapshot(root))
+    i = next(i for i,r in enumerate(days) if r["day"]=="2026-01-05")
+    prior, due, after = days[i-1:i+2]
+    assert prior["guard"]["action"] == -1 and due["interest_sale"]
+    assert 0 < due["sold"] < 20000 and not due["drawn"]
+    assert due["bank_paid"] == pytest.approx(round(300000*.04*730/365,2) -
+        sum(r["bank_paid"] for r in days[:i]), abs=.01)
+    assert due["overdue"] == pytest.approx(0,abs=.01)
+    assert after["sold"]>100000 and after["repaid"]>0 and not after["drawn"]
+
+
+def sample_batch(root, source, seeds):
+    from test_multiyear import run_paths
+    baseline, folder = root/"baseline", root/"guarded"
+    paths = [v for seed in seeds for v in ("--seed",str(seed))]
+    run_paths(root, source, baseline, 10, "--sample", "--case","capacity:C", *paths)
+    def execute(ok=True):
+        return run_paths(root, source, folder, 10, "--sample", "--protected", "--reuse",
+                         baseline, *paths, ok=ok)
+    return baseline, folder, execute
+
+
+def test_batch(allocation):
+    from test_multiyear import replay
+    root, _ = allocation
+    plan = cli(root, ANALYSIS, "guard-plan", "--multiyear", "--protected")
+    assert (plan["logical"],plan["references"],plan["new"]) == (5000,1000,4000)
+    baseline, folder, run = sample_batch(root, snapshot(root), [703])
+    old = baseline/"703.json"
+    original = old.read_bytes()
+    result = run()
+    assert result["references"] == 1 and result["new"] == 4
+    assert run()["executions"] == 0 and original == old.read_bytes()
+    a = replay(root, folder, 703, "A")
+    b = replay(root, folder, 703, "B")
+    assert len(a["daily"]) == len(b["daily"])
+    assert any(r["guard"]["action"] < 0 for r in b["daily"])
+    single_out = root/"single-seed.json"
+    import json
+    source = json.loads((folder/"manifest.json").read_text())["snapshot"]
+    cli(root, LOCAL, "guard-run", "--snapshot", source, "--start", START, "--until", END,
+        "--funding", "C", "--facility", "capacity", "--rule", "6", "--line", "8",
+        "--wait", "20", "--defer", "20", "--seed", "703", "--out", single_out)
+    assert json.loads(single_out.read_text())["daily"] == b["daily"]
+    alter(old, lambda d:d["rows"]["capacity:C"].update(ledger="0"*64))
+    assert "mismatch" in run(False)
+    old.write_bytes(original)
+    assert run()["reused"] == 1
+
+
+def test_batch_rejects_unrelated(allocation):
+    from test_multiyear import run_paths
+    root, _ = allocation
+    source = snapshot(root)
+    original = root/"other"
+    args = ("--sample","--seed","14")
+    run_paths(root, source, original, 10, *args, "--case","fixed:C")
+    def run():
+        return run_paths(root, source, root/"new", 10, *args, "--protected",
+                         "--reuse", original, ok=False)
+    assert "wrong continuous baseline" in run()
+    manifest = original/"manifest.json"
+    alter(manifest, lambda h:h.update(cases={"capacity:C":"capacity:C"},sources={}))
+    assert "wrong continuous baseline" in run()
+    assert not (root/"new"/"14.json").exists()
+
+
+def test_resume(allocation):
+    from test_multiyear import run_paths
+    root, _ = allocation
+    source = snapshot(root)
+    prior, folder, run = sample_batch(root, source, [1,703])
+    assert run()["completed"] == 2
+    files = [folder/f"{seed}.json" for seed in (1,703)]
+    expected = [f.read_bytes() for f in files]
+    files[1].rename(root/"before.json")
+    result = run()
+    assert result["references"] == result["reused"] == result["completed"] == 1
+    assert [f.read_bytes() for f in files] == expected
+
+
+def test_report(allocation):
+    import json
+    from test_multiyear import report
+    root, _ = allocation
+    _, folder, run = sample_batch(root, snapshot(root), [1,703])
+    run()
+    out = root/"protected.json"
+    args = ("--sample","--seed","1","--seed","703")
+    report(root, folder, out, *args)
+    result = json.loads(out.read_text())
+    assert result["groups"]["normal"]["cases"]["A"]["paths"]==1
+    assert result["groups"]["all"]["pairs"]["B/A"]["interval"] is None
+    raw = [json.loads((folder/f"{seed}.json").read_text()) for seed in (1,703)]
+    for key in "BCDE":
+        left = [item["rows"][key] for item in raw]
+        right = [item["rows"]["capacity:C"] for item in raw]
+        pair = result["groups"]["all"]["pairs"][key+"/A"]
+        assert pair["net"]==pytest.approx(sum(a["net"]-b["net"] for a,b in zip(left,right))/2)
+        assert pair["rescued"]==sum(a["minimum"]>0>=b["minimum"] for a,b in zip(left,right))
+        assert pair["new_failures"]==sum(b["minimum"]>0>=a["minimum"] for a,b in zip(left,right))
+        # In this fixture the simultaneous limit event can wipe out the account
+        # before liquidation. A sell signal is not evidence of a completed exit.
+        crash = result["details"]["703"]["accounts"][key]
+        assert crash["triggered"] and crash["insolvent"] and not crash["exit_count"]
+        normal = result["details"]["1"]["accounts"][key]
+        assert normal["exit_count"] == len(normal["episodes"]) > 0
+        assert all(e["cash"] is None or e["cash"]>e["exit"] for e in normal["episodes"])
+        assert normal["missed"] == pytest.approx(sum(e["missed"] for e in normal["episodes"]))
+        assert pair["opportunity_loss"] == pytest.approx(-pair["net"])
+        assert result["groups"]["all"]["cases"][key]["exhausted"] == 1
+        assert result["groups"]["all"]["cases"][key]["tail"] is None
+        assert pair["without_months"] == pytest.approx(sum(
+            a["net"]-b["net"]-a["checks"]["months"][b["checks"]["months"].index(max(b["checks"]["months"]))]
+            +max(b["checks"]["months"]) for a,b in zip(left,right))/2)
+        assert len(left[0]["checks"]["rolling"])==120
+    assert "duplicate" in report(root,folder,root/"bad",*args,"--seed","1",ok=False)
+    path = folder/"703.json"
+    original = path.read_bytes()
+    alter(path, lambda d:d["rows"].pop("B"))
+    assert "mismatch" in report(root,folder,root/"bad",*args,ok=False)
+    path.write_bytes(original)
+    alter(path, lambda d:d["audit"]["B"].update(exit_count=99))
+    assert "mismatch" in report(root,folder,root/"bad",*args,ok=False)
+    path.write_bytes(original)
+    def change_audit(data, **fields):
+        import hashlib
+        audit = data["audit"]["B"]
+        audit.pop("proof")
+        audit.update(fields)
+        value = [data["rows"]["B"]["ledger"],audit]
+        audit["proof"] = hashlib.sha256(json.dumps(value,sort_keys=True).encode()).hexdigest()
+    for change in (dict(missed=999999),dict(pending_exit=False)):
+        alter(path, lambda d:change_audit(d, **change))
+        assert "mismatch" in report(root,folder,root/"bad",*args,ok=False)
+        path.write_bytes(original)
+    first = folder/"1.json"
+    snapshot_bytes = first.read_bytes()
+    episodes = json.loads(snapshot_bytes)["audit"]["B"]["episodes"]
+    for bad_date in ("2024-02-30","2023-12-31",None,episodes[0]["exit"],"2034-01-01"):
+        alter(first, lambda d:change_audit(d,first_cut=bad_date))
+        assert "mismatch" in report(root,folder,root/"bad",*args,ok=False)
+        first.write_bytes(snapshot_bytes)
+    episodes[1]["exit"] = episodes[0]["exit"]
+    alter(first, lambda d:change_audit(d,episodes=episodes))
+    assert "mismatch" in report(root,folder,root/"bad",*args,ok=False)
+    first.write_bytes(snapshot_bytes)
+    assert result["details"]["703"]["accounts"]["B"]["pending_exit"]
+    report(root,folder,root/"second",*args)
+    assert out.read_bytes()==(root/"second").read_bytes()
+
+
+def test_terminal_examples(allocation):
+    root, _ = allocation
+    cases = cli(root, ANALYSIS, "guard-plan", "--multiyear", "--protected")["recovery_examples"]
+    assert cases["partial"]["pending_exit"] and not cases["partial"]["exit_count"]
+    assert cases["second_cut"]["episodes"][0]["complete"]
+    assert cases["second_cut"]["pending_exit"]
+    assert not cases["recovered"]["pending_exit"]
