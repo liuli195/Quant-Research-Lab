@@ -77,6 +77,14 @@ def funding_amount(scheme):
 
 
 def run(args):
+    if args.until:
+        if not args.funding or not args.facility or any((args.rule, args.line, args.wait, args.defer)):
+            raise ValueError("continuous funding needs scheme and facility only")
+        result = diagnostic({k:getattr(args,k) for k in ("snapshot","start","until","funding","facility","cost")})
+        save(args.out, result)
+        return result["summary"]
+    if args.facility:
+        raise ValueError("facility requires until")
     if args.funding:
         if args.rule or args.line or args.wait or args.defer:
             raise ValueError("funding excludes protection")
@@ -173,6 +181,10 @@ def check(data):
 
 def inspect(args):
     data = verified(args.source)
+    if data.get("kind") == "M09-continuous/1":
+        if digest(diagnostic(data["request"])) != digest(data):
+            raise ValueError("continuous replay mismatch")
+        return data if args.action == "guard-read" else {"verified": True, "summary": data["summary"]}
     if data.get("kind") != "M09-year/1" or not data["daily"]:
         raise ValueError("unexpected guard result")
     check(data)
@@ -184,6 +196,8 @@ def inspect(args):
 def register_guard(commands):
     cmd = commands.add_parser("guard-run")
     cmd.add_argument("--snapshot", required=True)
+    cmd.add_argument("--until")
+    cmd.add_argument("--facility", choices=("fixed", "capacity"))
     cmd.add_argument("--start", required=True)
     source = cmd.add_mutually_exclusive_group(required=True)
     source.add_argument("--broker", type=int)

@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 import allocation
 import funding as dynamic
+import continuous
 import protection as p
 from scripts.research.local_quant_research.contracts import SegmentView
 import numpy as np
@@ -39,10 +40,12 @@ class Market:
     symbols: tuple = SYMBOLS
 
 
-def history(snapshot, start):
+def history(snapshot, start, until=None):
     view = open_snapshot(snapshot, root=project_root() / ".local/market-data")
     dates = pd.DatetimeIndex(sorted({str(r["date"]) for r in view.rows}))
-    end = pd.Timestamp(start) + pd.DateOffset(years=1)
+    end = pd.Timestamp(until) if until else pd.Timestamp(start) + pd.DateOffset(years=1)
+    if until and (end not in dates or end <= pd.Timestamp(start)):
+        raise ValueError("invalid continuous interval")
     if dates[-1] < end or start not in dates.strftime("%Y-%m-%d"):
         raise ValueError("need a trading start and one complete year")
     first = dates.get_loc(pd.Timestamp(start))
@@ -52,7 +55,7 @@ def history(snapshot, start):
     targets, _ = allocation.schedule(days[:stop], first, prices[:stop], bars[:stop, :, 2], "09", SYMBOLS)
     claims = claims[claims[:, 1] < stop - first]
     warm = None
-    if first > 100:
+    if not until and first > 100:
         _, _, wu, wc = fund_prices(view, SYMBOLS, days, 100)
         wt, _ = allocation.schedule(days[:first], 100, prices[:first], bars[:first, :, 2], "09", SYMBOLS)
         warm = Market(snapshot, dates[100:first], dates[first], bars[100:first], wu[:first-100],
@@ -303,6 +306,9 @@ class Financing(allocation.Allocation):
         return allocation.schedule(days, 100, prices, paused, "09", SYMBOLS)[0]
 
     def diagnostic(self, request):
+        if request.get("until"):
+            m = history(request["snapshot"], request["start"], request["until"])
+            return continuous.account(m, request["funding"], request["facility"], costs(request["cost"]), fill)
         policy = tuple(request[k] for k in ("rule", "line", "wait", "defer"))
         return evaluate(history(request["snapshot"], request["start"]), request["broker"],
                         request["cost"], policy, funding=request.get("funding"))

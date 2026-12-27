@@ -1,0 +1,69 @@
+"""Only public commands, using synthetic six-security fixtures."""
+import hashlib
+import json
+
+import pytest
+
+from test_allocation import allocation
+from test_gold import LOCAL, cli
+from test_guard import ANALYSIS, snapshot
+
+pytestmark = [pytest.mark.real, pytest.mark.parametrize("allocation", ["curve_stock"], indirect=True)]
+START = "2024-01-02"
+END = "2026-12-25"
+
+
+def alter(path, fn):
+    record = json.loads(path.read_text())
+    record.pop("digest")
+    fn(record)
+    record["digest"] = hashlib.sha256(json.dumps(record, sort_keys=True).encode()).hexdigest()
+    path.write_text(json.dumps(record))
+
+
+def single(root, source, key, end=END, cap="fixed", cost="normal"):
+    out = root / f"{key}-{end}-{cap}-{cost}.json"
+    cli(root, LOCAL, "guard-run", "--snapshot", source, "--start", START, "--until", end,
+        "--funding", key, "--facility", cap, "--cost", cost, "--out", out)
+    return out, cli(root, LOCAL, "guard-read", "--source", out)
+
+
+def test_continuous(allocation):
+    root, _ = allocation
+    source = snapshot(root)
+    out, data = single(root, source, "B")
+    days = data["daily"]
+    assert len(days) == 723
+    assert all(r["bank"] == 300000 and r["cash"] >= -.005 for r in days)
+    assert len([r for r in days if r["bank_paid"] > 0]) == 35
+    assert sum(r["bank_paid"] for r in days) == pytest.approx(12000*1064/365, abs=.02)
+    assert sum(r["broker_paid"] for r in days) > 0
+    assert all(r["equity"] == pytest.approx(r["assets"] - 300000 - r["broker"]
+               - r["bank_unpaid"] - r["broker_unpaid"], abs=.01) for r in days)
+    assert any(r["pending"] > 0 for r in days)
+    _, prefix = single(root, source, "B", "2025-12-31")
+    assert prefix["daily"] == days[:len(prefix["daily"])]
+    assert days[-1]["held"] > 0 and days[-1]["broker"] > 0
+    assert data["summary"]["net"] == days[-1]["equity"]
+    before = out.read_bytes()
+    alter(out, lambda z: z["daily"][40].update(cash=0, bank_paid=100000))
+    assert "mismatch" in cli(root, LOCAL, "guard-verify", "--source", out, ok=False)
+    out.write_bytes(before)
+    assert cli(root, LOCAL, "guard-verify", "--source", out)["verified"]
+
+
+def test_blocked_interest(allocation):
+    import pandas as pd
+    root, _ = allocation
+    path = root / "prices.csv"
+    data = pd.read_csv(path, float_precision="round_trip")
+    data.loc[data.date.between("2024-02-01","2024-02-05"), "paused"] = 1
+    data.to_csv(path,index=False)
+    _, result = single(root, snapshot(root), "C", "2024-03-01")
+    days = {r["day"]:r for r in result["daily"]}
+    for day in ("2024-02-01","2024-02-05"):
+        assert days[day]["overdue"] > 0
+        assert not days[day]["drawn"] and not days[day]["bought"]
+    assert days["2024-02-06"]["overdue"] == 0
+    assert days["2024-02-06"]["sold"] > 0
+    assert days["2024-03-01"]["bank_paid"] == pytest.approx(29*12000/365,abs=.01)
