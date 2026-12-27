@@ -71,7 +71,8 @@ def plan(view, inputs, params, state, trace, orders):
     if i and book[i-1,DEFER] and np.isnan(targets[i,0]):
         targets[i] = targets[i-1]
         row[RESUME] = 1.
-    special = due > cash+.000001
+    due = round(due, 2)
+    special = due > np.floor((cash+1e-7)*100)/100
     proceeds = 0.
     if special:
         row[DEFER] = 0. if np.isnan(targets[i,0]) else 1.
