@@ -135,3 +135,52 @@ def test_payment_on_cut(allocation):
         sum(r["bank_paid"] for r in days[:i]), abs=.01)
     assert due["overdue"] == pytest.approx(0,abs=.01)
     assert after["sold"]>100000 and after["repaid"]>0 and not after["drawn"]
+
+
+def sample_batch(root, source, seeds):
+    from test_multiyear import run_paths
+    baseline, folder = root/"baseline", root/"guarded"
+    paths = [v for seed in seeds for v in ("--seed",str(seed))]
+    run_paths(root, source, baseline, 10, "--sample", "--case","capacity:C", *paths)
+    def execute(ok=True):
+        return run_paths(root, source, folder, 10, "--sample", "--protected", "--reuse",
+                         baseline, *paths, ok=ok)
+    return baseline, folder, execute
+
+
+def test_batch(allocation):
+    from test_multiyear import replay
+    root, _ = allocation
+    plan = cli(root, ANALYSIS, "guard-plan", "--multiyear", "--protected")
+    assert (plan["logical"],plan["references"],plan["new"]) == (5000,1000,4000)
+    baseline, folder, run = sample_batch(root, snapshot(root), [703])
+    old = baseline/"703.json"
+    original = old.read_bytes()
+    result = run()
+    assert result["references"] == 1 and result["new"] == 4
+    assert run()["executions"] == 0 and original == old.read_bytes()
+    a = replay(root, folder, 703, "A")
+    b = replay(root, folder, 703, "B")
+    assert len(a["daily"]) == len(b["daily"])
+    assert any(r["guard"]["action"] < 0 for r in b["daily"])
+    alter(old, lambda d:d["rows"]["capacity:C"].update(ledger="0"*64))
+    assert "mismatch" in run(False)
+    old.write_bytes(original)
+    assert run()["reused"] == 1
+
+
+def test_batch_rejects_unrelated(allocation):
+    from test_multiyear import run_paths
+    root, _ = allocation
+    source = snapshot(root)
+    original = root/"other"
+    args = ("--sample","--seed","14")
+    run_paths(root, source, original, 10, *args, "--case","fixed:C")
+    def run():
+        return run_paths(root, source, root/"new", 10, *args, "--protected",
+                         "--reuse", original, ok=False)
+    assert "wrong continuous baseline" in run()
+    manifest = original/"manifest.json"
+    alter(manifest, lambda h:h.update(cases={"capacity:C":"capacity:C"},sources={}))
+    assert "wrong continuous baseline" in run()
+    assert not (root/"new"/"14.json").exists()

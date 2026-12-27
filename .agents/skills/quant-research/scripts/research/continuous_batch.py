@@ -11,23 +11,73 @@ from .continuous_paths import END, SOURCE, fingerprint, generate, scenario
 FIXED = {0:"A",350000:"B",700000:"C"}
 
 
+# The original ten-year manifest binds the old sources, price snapshot and full case map.
+ORIGINAL = "017d01a4015e0d8248a40c7347a72d7434059e89d1a34d2664451061d3695694"
+BASE = "capacity:C"
+WAITS = {"B":[20,20],"C":[20,0],"D":[0,20],"E":[0,0]}
+PROTECTED = {"A":BASE, **{key:key for key in WAITS}}
+
+
+def protection_plan():
+    from .continuous_paths import design
+    info = design()
+    return dict(logical=5000, references=1000, new=4000, imported=1000,
+                cases=PROTECTED, waits=WAITS, rule=6, line=8, original=ORIGINAL,
+                paths=info["paths"]["10"], sources=identity(),
+                **{k:info[k] for k in ("source","shapes","calendar","events","blocks","periods","costs")})
+
+
+def prior_header(folder, header):
+    old = verified(folder/"manifest.json")
+    if (not old.get("multiyear") or old.get("protected") or old["calibrate"]
+            or old["cases"].get(BASE)!=BASE or old["years"]!=10 or old["cost"]!="normal"
+            or any(old[k]!=header[k] for k in ("sample","start","snapshot","years","cost"))
+            or (old["sources"]!=identity() if old["sample"] else digest(old)!=ORIGINAL)):
+        raise ValueError("wrong continuous baseline")
+    return old
+
+
+def baseline(header, seed):
+    from pathlib import Path
+    folder = Path(header["prior"])
+    old = prior_header(folder,header)
+    if (digest(old)!=header["origin"] or header["cases"]!=PROTECTED or header["waits"]!=WAITS
+            or header["calibrate"] or header["start"]!="2024-01-02" or header["sources"]!=identity()):
+        raise ValueError("protection source mismatch")
+    return load(folder,old,seed)["rows"][BASE]
+
+
 def worker(request,strategy):
     from sys import platform
-    source = strategy.market(request["snapshot"],request["start"],END)
+    protected = request.get("protected",False)
+    source = strategy.market(request["snapshot"],request["start"],END,protected)
     results = {}
     for path in request["paths"]:
         market = generate(source,path,strategy)
         evidence = fingerprint(market)
         rows = {}
-        for key in sorted(set(request["cases"].values())):
-            env, rule = key.split(":")
-            result = strategy.continuous(market,rule,env,request["cost"])
+        keys = sorted(set(request["cases"].values()))
+        if protected:
+            keys = [BASE] + [k for k in keys if k!=BASE]
+        for key in keys:
+            if protected and key!=BASE:
+                result = strategy.protected(market, shadow, WAITS[key])
+            else:
+                env, rule = key.split(":")
+                result = strategy.continuous(market,rule,env,request["cost"])
             if fingerprint(market)!=evidence:
                 raise ValueError("market changed during execution")
             summary = dict(result["summary"],market=digest(evidence),ledger=digest(result["daily"]),
                            kind=result["kind"],years=path["years"],key=key)
             summary.update(metrics(result,not path["years"],request["calibrate"]))
-            rows[key] = dict(summary,proof=digest(summary))
+            item = dict(summary,proof=digest(summary))
+            if protected and key==BASE:
+                if item["proof"]!=request["expected"][str(path["seed"])]:
+                    raise ValueError("reference market or ledger mismatch")
+                shadow = strategy.shadow(market,result)
+                if BASE not in request["cases"].values():
+                    continue
+            rows[key] = item
         results[str(path["seed"])] = dict(path=path,market=evidence,rows=rows)
         if request.get("stream"):
             import json
@@ -71,13 +121,18 @@ def check(row,header,path):
 def load(folder,header,seed):
     row = verified(folder/f"{seed}.json")
     check(row,header,scenario(header["years"],seed,header["calibrate"]))
+    if header.get("protected") and row["rows"][BASE]!=baseline(header,seed):
+        raise ValueError("imported reference mismatch")
     return row
 
 
 def reproduce(args,header):
     record = load(args.workspace,header,args.seed)
     key = header["cases"][args.case]
-    result = calculate(dict(header,cases={args.case:key}),[record["path"]],True)
+    request = dict(header,cases={args.case:key})
+    if header.get("protected"):
+        request["expected"] = {str(args.seed):record["rows"][BASE]["proof"]}
+    result = calculate(request,[record["path"]],True)
     expected = dict(record,rows={key:record["rows"][key]})
     del expected["batch"]
     if result["results"][str(args.seed)]!=expected:
@@ -116,7 +171,11 @@ def calibration(folder,header):
 
 def run(args):
     seeds, folder = args.seed,args.workspace
-    if (args.funding or args.reuse or (args.calibrate and (not args.years or args.calibration)) or args.start!="2024-01-02"
+    if args.protected and (not args.reuse or args.years!=10 or args.case or args.calibrate
+                           or args.calibration or folder.resolve().is_relative_to(args.reuse.resolve())
+                           or args.reuse.resolve().is_relative_to(folder.resolve())):
+        raise ValueError("protected mode needs separate ten-year baseline")
+    if (args.funding or (args.reuse and not args.protected) or (args.calibrate and (not args.years or args.calibration)) or args.start!="2024-01-02"
             or args.years is None or (args.years and args.cost!="normal")
             or not args.sample and (args.snapshot!=SOURCE or args.case)):
         raise ValueError("invalid continuous mode")
@@ -129,7 +188,11 @@ def run(args):
     paths = [scenario(args.years,s,args.calibrate) for s in seeds]
     header = dict(multiyear=True,calibrate=args.calibrate,start=args.start,snapshot=args.snapshot,cost=args.cost,
                   years=args.years,sample=args.sample,sources=identity(),cases={k:cases[k] for k in keys})
-    if args.calibration:
+    if args.protected:
+        prior = prior_header(args.reuse, header)
+        header.update(protected=True,prior=str(args.reuse.resolve()),origin=digest(prior),
+                      cases=PROTECTED,waits=WAITS)
+    elif args.calibration:
         proof = calibration(args.calibration,header)
         header["calibration"] = proof
         for key in proof["controls"].values():
@@ -154,16 +217,26 @@ def run(args):
     for i in range(0,len(todo),8):
         chunk = todo[i:i+8]
         pending = iter(chunk)
+        request = header
+        if args.protected:
+            originals = {str(p["seed"]):baseline(header,p["seed"]) for p in chunk}
+            request = dict(header,expected={k:v["proof"] for k,v in originals.items()})
         def checkpoint(record,sources):
             path = next(pending)
             if header["sources"]!=identity() or any(header["sources"][k]!=v for k,v in sources.items()):
                 raise ValueError("source mismatch")
             row = dict(record,batch=digest(header))
             check(row,header,path)
+            if args.protected:
+                original = originals[str(path["seed"])]
+                if row["rows"][BASE]!=original:
+                    raise ValueError("reference mismatch")
+                row["rows"][BASE] = original
             save(folder/f"{path['seed']}.json",row)
-        response = calculate(header,chunk,checkpoint=checkpoint)
+        response = calculate(request,chunk,checkpoint=checkpoint)
         if next(pending,None) is not None:
             raise ValueError("incomplete worker")
         peak = max(peak,response["peak_bytes"])
-    return dict(completed=len(todo),reused=len(paths)-len(todo),executions=len(todo)*len(set(header["cases"].values())),
+    counts = dict(references=len(todo),new=4*len(todo),imported=len(todo)) if args.protected else {}
+    return dict(**counts,completed=len(todo),reused=len(paths)-len(todo),executions=len(todo)*len(set(header["cases"].values())),
                 peak_bytes=peak,elapsed=time.monotonic()-started,bytes=sum(f.stat().st_size for f in folder.glob("*.json")))
