@@ -287,7 +287,7 @@ def close(view, inputs, params, state, trace, orders):
                  exhausted, bool(state[2][0]) or bool(row[DEFER]))
 
 
-def execute(m, config, params, fill, shadow=None, waits=None):
+def execute(m, config, params, fill, shadow=None, guard_policy=None):
     bars, units, claims = m.bars, m.units, m.claims
     columns = m.symbols + tuple(f"claim{k}" for k in range(len(claims))) + ("interest",)
     n = len(columns)
@@ -314,7 +314,7 @@ def execute(m, config, params, fill, shadow=None, waits=None):
         shadow = np.zeros((len(days),3))
     else:
         # Two values are the original five-case request format.
-        rule, line, wait, defer = (6, 8, *waits) if len(waits) == 2 else waits
+        rule, line, wait, defer = (6, 8, *guard_policy) if len(guard_policy) == 2 else guard_policy
         if (rule not in range(1, 7) or line not in range(5, 9)
                 or wait not in (0, 20) or defer not in (0, 20)):
             raise ValueError("invalid continuous protection policy")
@@ -353,7 +353,7 @@ def reference_value(day):
     return day["equity"] + day["bank_interest"] + day["broker_interest"] + 1000000
 
 
-def account(m, key, facility, params, fill, shadow=None, waits=None):
+def account(m, key, facility, params, fill, shadow=None, guard_policy=None):
     if facility not in ("fixed","capacity"):
         raise ValueError("invalid facility")
     reserve = 700000 if facility=="fixed" else 1350000
@@ -365,7 +365,7 @@ def account(m, key, facility, params, fill, shadow=None, waits=None):
     else:
         raise ValueError("invalid continuous policy")
     config = np.array([reserve,code,initial,0,0,0,code-3,initial,OWN,BANK,RATE,RATE])
-    trace = execute(m, config, params, fill, shadow, waits)
+    trace = execute(m, config, params, fill, shadow, guard_policy)
     daily = []
     for i, (day, flow, row) in enumerate(zip(m.dates,trace["flows"],trace["book"])):
         held = np.sum(flow[5:11]*m.bars[i,:,1])

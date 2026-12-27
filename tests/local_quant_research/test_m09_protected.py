@@ -34,6 +34,16 @@ def test_single(allocation):
     out.write_bytes(original)
     alter(out, lambda d: d["daily"][0]["guard"].update(cap=0))
     assert "mismatch" in cli(root, LOCAL, "guard-verify", "--source", out, ok=False)
+    out.write_bytes(original)
+    def legacy(d):
+        d["request"]["guard"] = [20,20]
+        d["sources"].update({
+            "continuous.py":"cda11792a7a4e9852fe3e82457cdc89553e1148c4ef7703dd825345652b9e10d",
+            "guard_engine.py":"bdb26f2a825e7781f2dda65d42651c7d4d49853a8059b35ff2aa6e8e897d18b7"})
+    alter(out, legacy)
+    assert cli(root, LOCAL, "guard-verify", "--source", out)["verified"]
+    alter(out, lambda d:d["sources"].update({"continuous.py":"0"*64}))
+    assert "mismatch" in cli(root, LOCAL, "guard-verify", "--source", out, ok=False)
 
 
 def test_cross_year(allocation):
@@ -298,4 +308,8 @@ def test_matrix_single(allocation):
     days = cli(root, LOCAL, "guard-read", "--source", out)["daily"]
     cuts = [d["guard"]["cap"] for d in days if d["guard"]["action"] == -1]
     assert cuts[:2] == [.5, 0.]
+    first = next(i for i,d in enumerate(days) if d["guard"]["cap"] < 1)
+    loss = lambda i: 1-days[i]["guard"]["value"]/days[i]["guard"]["peak"]
+    assert loss(first-1) < .06 <= loss(first) < .07
+    assert loss(next(i for i,d in enumerate(days) if not d["guard"]["cap"])) >= .07
     assert cli(root, LOCAL, "guard-verify", "--source", out)["verified"]
