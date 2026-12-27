@@ -21,7 +21,8 @@ PROTECTED = {"A":BASE, **{key:key for key in WAITS}}
 def protection_plan():
     from .continuous_paths import design
     info = design()
-    return dict(logical=5000, references=1000, new=4000, imported=1000,
+    count = len(info["paths"]["10"])
+    return dict(logical=count*len(PROTECTED), references=count, new=count*len(WAITS), imported=count,
                 cases=PROTECTED, waits=WAITS, rule=6, line=8, original=ORIGINAL,
                 paths=info["paths"]["10"], sources=identity(),
                 **{k:info[k] for k in ("source","shapes","calendar","events","blocks","periods","costs")})
@@ -237,6 +238,6 @@ def run(args):
         if next(pending,None) is not None:
             raise ValueError("incomplete worker")
         peak = max(peak,response["peak_bytes"])
-    counts = dict(references=len(todo),new=4*len(todo),imported=len(todo)) if args.protected else {}
+    counts = dict(references=len(todo),new=len(WAITS)*len(todo),imported=len(todo)) if args.protected else {}
     return dict(**counts,completed=len(todo),reused=len(paths)-len(todo),executions=len(todo)*len(set(header["cases"].values())),
                 peak_bytes=peak,elapsed=time.monotonic()-started,bytes=sum(f.stat().st_size for f in folder.glob("*.json")))

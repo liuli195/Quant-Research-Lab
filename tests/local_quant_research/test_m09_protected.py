@@ -163,6 +163,13 @@ def test_batch(allocation):
     b = replay(root, folder, 703, "B")
     assert len(a["daily"]) == len(b["daily"])
     assert any(r["guard"]["action"] < 0 for r in b["daily"])
+    single_out = root/"single-seed.json"
+    import json
+    source = json.loads((folder/"manifest.json").read_text())["snapshot"]
+    cli(root, LOCAL, "guard-run", "--snapshot", source, "--start", START, "--until", END,
+        "--funding", "C", "--facility", "capacity", "--rule", "6", "--line", "8",
+        "--wait", "20", "--defer", "20", "--seed", "703", "--out", single_out)
+    assert json.loads(single_out.read_text())["daily"] == b["daily"]
     alter(old, lambda d:d["rows"]["capacity:C"].update(ledger="0"*64))
     assert "mismatch" in run(False)
     old.write_bytes(original)
@@ -184,3 +191,17 @@ def test_batch_rejects_unrelated(allocation):
     alter(manifest, lambda h:h.update(cases={"capacity:C":"capacity:C"},sources={}))
     assert "wrong continuous baseline" in run()
     assert not (root/"new"/"14.json").exists()
+
+
+def test_resume(allocation):
+    from test_multiyear import run_paths
+    root, _ = allocation
+    source = snapshot(root)
+    prior, folder, run = sample_batch(root, source, [1,703])
+    assert run()["completed"] == 2
+    files = [folder/f"{seed}.json" for seed in (1,703)]
+    expected = [f.read_bytes() for f in files]
+    files[1].rename(root/"before.json")
+    result = run()
+    assert result["references"] == result["reused"] == result["completed"] == 1
+    assert [f.read_bytes() for f in files] == expected

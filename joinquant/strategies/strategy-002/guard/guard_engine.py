@@ -336,6 +336,11 @@ class Financing(allocation.Allocation):
                 raise ValueError("continuous protection requires capacity:C normal and valid waits")
             m = history(request["snapshot"], request["start"], request["until"], "guard" in request)
             if "guard" in request:
+                if "seed" in request:
+                    from scripts.research.continuous_paths import END, generate, scenario
+                    if request["start"]!="2024-01-02" or request["until"]!=END:
+                        raise ValueError("seed needs complete continuous source interval")
+                    m = generate(m,scenario(10,request["seed"]),self)
                 base = self.continuous(m, "C", "capacity", "normal")
                 return self.protected(m, self.shadow(m, base), request["guard"])
             return self.continuous(m,request["funding"],request["facility"],request["cost"])
