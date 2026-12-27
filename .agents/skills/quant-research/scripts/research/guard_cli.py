@@ -110,6 +110,7 @@ def check_funding(data):
         if (day != expected or until < day or row["bank"] != 300000
                 or not -.005 <= row["broker"] <= limit+.005 or not 0 <= row["target"] <= limit
                 or abs(row["excess"] - max(0., row["broker"] - row["target"])) > .005
+                or row["excess_reason"] not in (None, "blocked", "rounding")
                 or (row["excess"] > .005) != (row["excess_reason"] in ("blocked", "rounding"))
                 or not 0 <= row["repaid"] <= previous+.005
                 or not 0 <= row["drawn"] <= row["bought"]+.005):

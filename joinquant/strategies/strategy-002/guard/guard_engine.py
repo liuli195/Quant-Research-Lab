@@ -196,7 +196,7 @@ def execute(m, limit, mode, protection=(0,0,0,0), shadow=None, frozen=None, fund
         shifted = np.full_like(targets, np.nan)
         active = run.trace["decision"][:-1, 0] > 1
         if code:
-            active = limits[:-1, 2] > 0
+            active = (limits[:-1, 2] > 0) & (run.trace["decision"][:-1, 0] != 1)
         shifted[1:][active] = run.trace["frozen"][:-1][active]
         shifted_limits = np.vstack(([1., initial, 0.], limits[:-1]))
         return execute(m, initial, mode, protection, shadow, (shifted, shifted_limits, decisions), funding)
@@ -279,7 +279,7 @@ def evaluate(m, limit, mode, protection=(0,0,0,0), shadow=None, funding=None):
                      excess=float(max(0., d["broker"] - trace["caps"][i, 1])),
                      scheduled=bool(trace["caps"][i, 2]))
             d["reference"] -= limit - initial
-            d["excess_reason"] = (None, "blocked", "rounding")[int(trace["book"][i, 2])] if code else None
+            d["excess_reason"] = dynamic.REASONS[int(trace["book"][i, 2])] if code else None
     return dict(kind="M09-year/1", snapshot=m.source, start=daily[0]["day"], broker=initial,
                 cost=mode, symbols=SYMBOLS, daily=daily, summary=summary,
                 **(dict(funding=funding, limit=limit) if funding else {}))

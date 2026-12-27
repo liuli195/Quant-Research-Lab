@@ -80,9 +80,25 @@ def test_equity_and_debt_evidence(allocation):
     assert "balance" in cli(root, LOCAL, "guard-verify", "--source", out, ok=False)
     data.pop("digest")
     data["daily"][2]["excess"] -= 10000
+    data["daily"][0]["excess_reason"] = "other"
+    data["digest"] = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+    out.write_text(json.dumps(data))
+    assert "balance" in cli(root, LOCAL, "guard-verify", "--source", out, ok=False)
+    data.pop("digest")
+    data["daily"][0]["excess_reason"] = None
     data["daily"][2]["broker_interest"] += 10
     data["daily"][2]["equity"] -= 10
     data["digest"] = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
     out = root / "tampered.json"
     out.write_text(json.dumps(data))
     assert "interest" in cli(root, LOCAL, "guard-verify", "--source", out, ok=False)
+
+
+def test_frozen_skips(allocation):
+    root, _ = allocation
+    replace_path(root, lambda i: .999)
+    source = snapshot(root)
+    actual = single(root, source, "E")["daily"]
+    delayed = single(root, source, "E", "delay")["daily"]
+    assert sum(d["scheduled"] for d in delayed) < sum(d["scheduled"] for d in actual)
+    assert delayed[1]["scheduled"] and not delayed[0]["scheduled"]

@@ -8,6 +8,8 @@ from scripts.research.local_quant_research.contracts import SegmentView
 LIMIT, INITIAL, OWN, BANK, BANK_RATE, BROKER_RATE = 0, 7, 8, 9, 10, 11
 CODE = 6
 CEILING = 700000
+BLOCKED, ROUNDING = 1, 2
+REASONS = {0: None, BLOCKED: "blocked", ROUNDING: "rounding"}
 
 
 @njit
@@ -72,7 +74,10 @@ def prepare(view, inputs, params, state, trace, orders):
     adjusted = SegmentView(i, view.group, view.from_col, view.to_col, available,
                            view.value - view.cash + available, view.positions, view.valuation_prices)
     force = retry or debt > desired or (scheduled and i > 0 and desired != trace[4][i-1, 1])
-    allocation.trade(adjusted, inputs, (params[0], params[1], params[2], params[3], params[4] or force),
+    # Post entitlements once, but do not size trades against unsettled claims.
+    allocation.settle(view, claims, state[0], 6, orders)
+    trade_inputs = (bars, units, targets, claims[:0])
+    allocation.trade(adjusted, trade_inputs, (params[0], params[1], params[2], params[3], params[4] or force),
                      state, trace, orders)
     for j in range(6):
         if orders[1][j] == 1 and (debt > desired or retry):
@@ -125,7 +130,7 @@ def close(i, inputs, params, state, trace):
     if flow[2] <= book[0]+.005:
         state[2][0] = 0
     else:
-        book[2] = 1. if state[2][0] else 2.
+        book[2] = BLOCKED if state[2][0] else ROUNDING
         state[2][0] = 1
     book[1] = 0. if not i else trace[3][i-1, 1] + trace[2][i-1, 2] * (clock[i]-clock[i-1])
     if not params[4] and i+1 < len(clock)-1 and not np.isnan(state[8][i+1, 0]):
