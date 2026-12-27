@@ -1,6 +1,8 @@
 """M09 financing diagnostics on the shared order runtime. All money in yuan."""
 from dataclasses import dataclass
 import allocation
+import protection as p
+from scripts.research.local_quant_research.contracts import SegmentView
 import numpy as np
 import pandas as pd
 from numba import njit
@@ -28,6 +30,7 @@ class Market:
     units: np.ndarray
     claims: np.ndarray
     targets: np.ndarray
+    warm: object = None
 
 
 def history(snapshot, start):
@@ -42,7 +45,13 @@ def history(snapshot, start):
     bars, prices, units, claims = fund_prices(view, SYMBOLS, days, first)
     targets, _ = allocation.schedule(days[:stop], first, prices[:stop], bars[:stop, :, 2], "09", SYMBOLS)
     claims = claims[claims[:, 1] < stop - first]
-    return Market(snapshot, dates[first:stop], end, bars[first:stop], units[:stop-first], claims, targets)
+    warm = None
+    if first > 100:
+        _, _, wu, wc = fund_prices(view, SYMBOLS, days, 100)
+        wt, _ = allocation.schedule(days[:first], 100, prices[:first], bars[:first, :, 2], "09", SYMBOLS)
+        warm = Market(snapshot, dates[100:first], dates[first], bars[100:first], wu[:first-100],
+                      wc[wc[:, 1] < first-100], wt)
+    return Market(snapshot, dates[first:stop], end, bars[first:stop], units[:stop-first], claims, targets, warm)
 
 
 def costs(mode):
@@ -54,13 +63,51 @@ def costs(mode):
 def place(view, inputs, params, state, trace, orders):
     i = view.row
     targets = inputs[2]
+    limit = state[1][0]
+    cap, credit, action = 1., limit, 0.
+    if params[4]:
+        cap, credit, action = state[4][i]
+    elif i:
+        prev = trace[3][i-1]
+        cap, credit, action = prev[p.CAP], prev[p.CREDIT], prev[p.ACTION]
+    trace[4][i] = cap, credit, action
     retry = i > 0 and state[2][0] == 1
-    if retry and np.isnan(targets[i, 0]):
-        targets[i] = targets[i-1]
+    if params[4] and i and action > 0:
+        actual = trace[3][i-1]
+        if (actual[p.FLAT] < 0 and trace[2][i-1, 5:11].sum() == 0
+                or actual[p.FLAT] >= 0 and i-1-actual[p.FLAT] < state[1][3]
+                or action == 2 and (actual[p.DONE] < 0 or i-1-actual[p.DONE] < state[1][4])):
+            targets[i] = np.nan
+            trace[4][i] = trace[4][i-1]
+    if not params[4]:
+        if not np.isnan(targets[i, 0]):
+            state[5][:] = targets[i]
+        if retry or action or not np.isnan(targets[i, 0]):
+            targets[i] = state[5] * cap
+    elif retry and np.isnan(targets[i, 0]):
+        targets[i] = trace[5][i-1]
+        cap, credit, action = trace[4][i-1]
+        trace[4][i] = cap, credit, action
+    # Never turn the repaid portion of the facility into spending cash.
+    trace[5][i] = targets[i]
+    debt = limit if not i else trace[2][i-1, 2]
+    blocked = max(0., limit-max(debt, credit))
+    adjusted = view
+    if blocked > 0:
+        held = np.sum(view.positions[:6]*inputs[1][i]*inputs[0][i, :, 0])
+        available = max(0., view.cash-blocked)
+        if held+available > 0:
+            targets[i] *= (held+view.cash)/(held+available)
+        adjusted = SegmentView(i, view.group, view.from_col, view.to_col,
+                               available, view.value-blocked, view.positions, view.valuation_prices)
     state[2][0] = 0
-    allocation.trade(view, inputs, (params[0], params[1], params[2], params[3],
-                                   params[4] or retry), state, trace, orders)
+    allocation.trade(adjusted, inputs, (params[0], params[1], params[2], params[3],
+                                   params[4] or retry or action != 0), state, trace, orders)
     for j in range(6):
+        if action > 0 and trace[0][i, j] == 3:
+            state[2][0] = 1
+        if orders[1][j] == 1 and (action < 0 or (credit == 0 and debt > 0)):
+            orders[0][j] = False
         if trace[0][i, j] == 3 and trace[1][i, j] > targets[i, j]:
             state[2][0] = 1
 
@@ -91,9 +138,27 @@ def close_day(view, inputs, params, state, trace, orders):
     flow[5:11] = view.positions[:6] * inputs[1][i]
     flow[11] = view.value
     flow[12] = view.cash
+    cash = view.cash - limit + flow[2]
+    exhausted = cash < 100*np.min(inputs[0][i, :, 0]) + params[1]
+    if not params[4]:
+        p.decide(i, trace[3], trace[2], state[3], state[1], np.any(view.positions[:6] > 0),
+                 exhausted, state[2][0] > 0)
+    elif i:
+        prev = trace[3][i-1]
+        current = trace[3][i]
+        current[:] = state[6][i-1]
+        current[p.FLAT], current[p.DONE] = prev[p.FLAT], prev[p.DONE]
+        if trace[4][i, 2] < 0:
+            current[p.FLAT], current[p.DONE] = -1, -1
+        if trace[4][i, 0] == 0 and not np.any(view.positions[:6]) and current[p.FLAT] < 0:
+            current[p.FLAT] = i
+        if flow[1] > 0 and exhausted and current[p.FLAT] >= 0 and current[p.DONE] < 0:
+            current[p.DONE] = i
+    else:
+        trace[3][0, p.FLAT], trace[3][0, p.DONE] = -1, -1
 
 
-def execute(m, limit, mode, frozen=None):
+def execute(m, limit, mode, protection=(0,0,0,0), shadow=None, frozen=None):
     bars, units, claims = m.bars, m.units, m.claims
     columns = SYMBOLS + tuple(f"claim{k}" for k in range(len(claims)))
     n = len(columns)
@@ -105,24 +170,47 @@ def execute(m, limit, mode, frozen=None):
                              np.zeros(n, dtype=int), True, "1D", units)
     buffer = OrderBuffer(*(np.zeros(n, dtype=t) for t in
                            (bool, int, float, float, float, float, bool, int)))
-    targets = m.targets.copy() if frozen is None else frozen
+    targets = m.targets.copy() if frozen is None else frozen[0].copy()
+    if shadow is None:
+        shadow = np.zeros((len(targets), 3))
+    rule, line, wait, defer = protection
+    decisions = np.zeros((len(targets), 16))
+    limits = np.zeros((len(targets), 3))
+    frozen_limits, frozen_states = (limits.copy(), decisions.copy()) if frozen is None else frozen[1:]
     program = OrderProgram(
         "guard", place, fill, close_day, (bars, units, targets, claims),
         costs(mode if frozen is not None else ("normal" if mode == "delay" else mode)),
-        (np.zeros(len(claims)), np.array([float(limit)]), np.zeros(1)),
+        (np.zeros(len(claims)), np.array([limit, rule, line/100, wait, defer], dtype=float),
+         np.zeros(1), shadow, frozen_limits, np.zeros(6), frozen_states),
         dict(decision=np.zeros_like(targets, dtype=int), current=np.zeros_like(targets),
-             flows=np.zeros((len(targets), 13))), buffer)
+             flows=np.zeros((len(targets), 13)), book=decisions, caps=limits, frozen=np.zeros_like(targets)), buffer)
     run = run_vectorbt(ledger, program)
     if mode == "delay" and frozen is None:
         shifted = np.full_like(targets, np.nan)
         active = run.trace["decision"][:-1, 0] > 1
-        shifted[1:][active] = targets[:-1][active]
-        return execute(m, limit, mode, shifted)
+        shifted[1:][active] = run.trace["frozen"][:-1][active]
+        shifted_limits = np.vstack(([1., limit, 0.], limits[:-1]))
+        return execute(m, limit, mode, protection, shadow, (shifted, shifted_limits, decisions))
     return run.trace
 
 
-def evaluate(m, limit, mode):
-    trace = execute(m, limit, mode)
+def reference(m, limit, mode):
+    values = execute(m, limit, mode)["flows"][:, 11]
+    warm = np.array([])
+    if m.warm is not None:
+        prev = execute(m.warm, limit, mode)["flows"][:, 11]
+        warm = prev * ((OWN + BANK + limit) / prev[-1])
+    prices = pd.Series(np.concatenate((warm, values)))
+    mean = prices.rolling(120).mean()
+    trend = ((prices > mean).rolling(10).sum() == 10) & (mean > mean.shift(20))
+    return np.column_stack((values, np.maximum.accumulate(np.maximum(values, OWN+BANK+limit)),
+                            trend.to_numpy()[-len(values):]))
+
+
+def evaluate(m, limit, mode, protection=(0,0,0,0), shadow=None):
+    if protection[0] and shadow is None:
+        shadow = reference(m, limit, mode)
+    trace = execute(m, limit, mode, protection, shadow)
     daily = []
     debt_days = 0.
     rate, minimum, slip, _, _ = costs(mode)
@@ -143,7 +231,10 @@ def evaluate(m, limit, mode):
         broker_interest = round(debt_days * BROKER_RATE / 365, 2)
         equity = assets - BANK - debt - bank_interest - broker_interest
         ratio = (assets-claim) / (debt+broker_interest) if debt+broker_interest else None
-        daily.append(dict(day=str(day.date()), through=str(until.date()), assets=assets,
+        s = trace["book"][i]
+        daily.append(dict(action=int(s[p.ACTION]), cap=float(trace["caps"][i, 0]),
+                          cash_done=bool(s[p.DONE] >= 0), flat_day=int(s[p.FLAT]),
+                          day=str(day.date()), through=str(until.date()), assets=assets,
                           cash=max(0., cash), pending=claim, held=held.sum(), shares=shares.tolist(),
                           bank=BANK, broker=debt, repaid=paid, drawn=drawn,
                           bank_interest=bank_interest, broker_interest=broker_interest,
@@ -175,7 +266,9 @@ class Financing(allocation.Allocation):
     descriptor = allocation.StrategyDescriptor("strategy-002", "guard/1", ("guard",), {"frequency": "1d"})
 
     def diagnostic(self, request):
-        return evaluate(history(request["snapshot"], request["start"]), request["broker"], request["cost"])
+        policy = tuple(request[k] for k in ("rule", "line", "wait", "defer"))
+        return evaluate(history(request["snapshot"], request["start"]), request["broker"],
+                        request["cost"], policy)
 
 
 MODULE = Financing()

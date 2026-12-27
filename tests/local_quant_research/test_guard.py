@@ -96,3 +96,42 @@ def test_deficit(allocation):
     assert result["net"] < 0 and not result["success"]
     assert result["settlement"]["unpaid"] == pytest.approx(-result["net"], abs=.01)
     assert result["settlement"]["broker_paid"] > 0
+
+
+@pytest.mark.parametrize("allocation", ["stock"], indirect=True)
+def test_recovery(allocation):
+    root, _ = allocation
+    replace_path(root, lambda i: .92 if i == 110 else 1.09 if i == 111 else 1.003)
+    source = snapshot(root)
+    for wait, defer in [(0, 0), (20, 0), (0, 20), (20, 20)]:
+        out = root / f"p{wait}-{defer}.json"
+        cli(root, LOCAL, "guard-run", "--snapshot", source, "--start", "2025-01-02",
+            "--broker", "700000", "--rule", "1", "--line", "6",
+            "--wait", str(wait), "--defer", str(defer), "--out", out)
+        days = cli(root, LOCAL, "guard-read", "--source", out)["daily"]
+        assert days[111]["held"] == days[111]["broker"] == 0
+        first = next(i for i in range(112, len(days)) if days[i]["held"] > 0)
+        assert first == 112 + wait
+        done = next(i for i in range(first, len(days)) if days[i]["cash_done"])
+        assert all(d["broker"] == 0 for d in days[111:done+1])
+        assert next(i for i in range(done, len(days)) if days[i]["drawn"] > 0) == done + defer + 1
+
+
+@pytest.mark.parametrize("allocation", ["stock"], indirect=True)
+def test_locked_delay(allocation):
+    import pandas as pd
+    root, _ = allocation
+    replace_path(root, lambda i: .91 if i == 10 else 1.)
+    file = root / "prices.csv"
+    prices = pd.read_csv(file, float_precision="round_trip")
+    day = sorted(set(prices.date[prices.date >= "2025-01-02"]))[12]
+    prices.loc[prices.date == day, "low_limit"] = prices.loc[prices.date == day, "open"]
+    prices.to_csv(file, index=False)
+    out = root / "locked.json"
+    cli(root, LOCAL, "guard-run", "--snapshot", snapshot(root), "--start", "2025-01-02",
+        "--broker", "350000", "--rule", "5", "--line", "8",
+        "--cost", "delay", "--out", out)
+    days = cli(root, LOCAL, "guard-read", "--source", out)["daily"]
+    assert days[12]["held"] > 0 and days[12]["broker"] > 0
+    assert days[13]["held"] == days[13]["broker"] == 0
+    assert days[13]["flat_day"] == 13

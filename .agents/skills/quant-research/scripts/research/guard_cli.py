@@ -53,6 +53,9 @@ def diagnostic(request, timeout=120):
 
 def run(args):
     request = dict(snapshot=args.snapshot, start=args.start, broker=args.broker, cost=args.cost)
+    if bool(args.rule) != bool(args.line) or (not args.rule and (args.wait or args.defer)) or (not args.broker and args.defer):
+        raise ValueError("inapplicable protection settings")
+    request.update(rule=args.rule, line=args.line, wait=args.wait, defer=args.defer)
     result = diagnostic(request)
     save(args.out, result)
     return result["summary"]
@@ -105,6 +108,10 @@ def register_guard(commands):
     cmd.add_argument("--start", required=True)
     cmd.add_argument("--broker", type=int, required=True, choices=(0, 350000, 700000))
     cmd.add_argument("--cost", choices=("normal", "commission", "slippage", "delay"), default="normal")
+    cmd.add_argument("--rule", type=int, choices=range(7), default=0)
+    cmd.add_argument("--line", type=int, choices=(5,6,7,8), default=0)
+    for flag in ("--wait", "--defer"):
+        cmd.add_argument(flag, type=int, choices=(0,20), default=0)
     cmd.add_argument("--out", type=Path, required=True)
     cmd.set_defaults(handler=run)
     for name in ("guard-verify", "guard-read"):
