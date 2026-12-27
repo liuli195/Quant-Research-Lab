@@ -59,6 +59,9 @@ def test_continuous(allocation):
     assert lookup["2024-12-31"]["pending"] > 0
     assert lookup["2025-01-02"]["pending"] == pytest.approx(lookup["2024-12-31"]["pending"])
     assert lookup["2025-01-03"]["pending"] < .005
+    payment = lookup["2025-01-03"]
+    assert payment["cash"] == pytest.approx(lookup["2025-01-02"]["cash"] + lookup["2025-01-02"]["pending"], abs=.01)
+    assert any(r["resumed"] and (r["skipped"] or r["bought"] or r["sold"]) for r in days)
     _, prefix = single(root, source, "B", "2025-12-31")
     assert prefix["daily"] == days[:len(prefix["daily"])]
     assert days[-1]["held"] > 0 and days[-1]["broker"] > 0
@@ -92,6 +95,7 @@ def test_delay(allocation):
     source = snapshot(root)
     _, a = single(root, source, "A", "2024-12-31")
     _, b = single(root, source, "A", "2024-12-31", cost="delay")
+    assert b["daily"][1]["bought"] > 0
     skipped = [i for i,d in enumerate(a["daily"][:-1]) if d["skipped"]]
     assert skipped and not b["daily"][0]["bought"]
     assert all(not b["daily"][i+1]["bought"] for i in skipped)

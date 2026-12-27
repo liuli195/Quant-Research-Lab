@@ -51,7 +51,7 @@ def sell_for_payment(view, inputs, params, orders, missing):
             continue
         enabled[j], side[j], size[j] = True, -1, qty/units[i,j]
         price[j], fees[j], lot[j], priority[j] = px*units[i,j], charge, 100/units[i,j], 0
-    remaining = funding.cover_tail(view, inputs, params, orders, missing)
+    remaining = funding.cover_tail(view, inputs, params, orders, missing, 1e-8)
     return missing-remaining
 
 

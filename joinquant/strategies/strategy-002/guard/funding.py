@@ -91,7 +91,7 @@ def prepare(view, inputs, params, state, trace, orders):
 
 
 @njit
-def cover_tail(view, inputs, params, orders, due):
+def cover_tail(view, inputs, params, orders, due, tolerance=.005):
     # Rounding all six sales down can leave a repayable balance indefinitely.
     bars, units, _, _ = inputs
     rate, minimum, slip, stock, _ = params
@@ -101,7 +101,7 @@ def cover_tail(view, inputs, params, orders, due):
         if enabled[j] and side[j] == -1:
             due -= size[j] * price[j] - fees[j]
     for j in np.argsort(bars[i, :, 0]):
-        if due <= .005:
+        if due <= tolerance:
             break
         opening = bars[i, j, 0]
         if bars[i, j, 2] or opening <= bars[i, j, 4]:
@@ -110,7 +110,7 @@ def cover_tail(view, inputs, params, orders, due):
         held = round(view.positions[j] * units[i, j])
         qty = round(size[j] * units[i, j]) if enabled[j] and side[j] == -1 else 0
         previous = qty * px - (fees[j] if qty else 0.)
-        while qty + 100 <= held and due > .005:
+        while qty + 100 <= held and due > tolerance:
             qty += 100
             fee = allocation.charges(qty * px, rate, minimum, stock == j, True)
             due -= qty*px - fee - previous
