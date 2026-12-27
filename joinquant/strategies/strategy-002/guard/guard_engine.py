@@ -55,7 +55,7 @@ def history(snapshot, start, until=None):
     targets, _ = allocation.schedule(days[:stop], first, prices[:stop], bars[:stop, :, 2], "09", SYMBOLS)
     claims = claims[claims[:, 1] < stop - first]
     warm = None
-    if not until and first > 100:
+    if first > 100:
         _, _, wu, wc = fund_prices(view, SYMBOLS, days, 100)
         wt, _ = allocation.schedule(days[:first], 100, prices[:first], bars[:first, :, 2], "09", SYMBOLS)
         warm = Market(snapshot, dates[100:first], dates[first], bars[100:first], wu[:first-100],
@@ -214,10 +214,14 @@ def reference(m, limit, mode):
     if m.warm is not None:
         prev = execute(m.warm, limit, mode)["flows"][:, 11]
         warm = prev * ((OWN + BANK + limit) / prev[-1])
+    return trend_reference(warm, values, OWN+BANK+limit)
+
+
+def trend_reference(warm, values, initial):
     prices = pd.Series(np.concatenate((warm, values)))
     mean = prices.rolling(120).mean()
     trend = ((prices > mean).rolling(10).sum() == 10) & (mean > mean.shift(20))
-    return np.column_stack((values, np.maximum.accumulate(np.maximum(values, OWN+BANK+limit)),
+    return np.column_stack((values, np.maximum.accumulate(np.maximum(values, initial)),
                             trend.to_numpy()[-len(values):]))
 
 
@@ -308,12 +312,27 @@ class Financing(allocation.Allocation):
     def weekly(self, days, prices, paused):
         return allocation.schedule(days, 100, prices, paused, "09", SYMBOLS)[0]
 
+    def shadow(self, market, base):
+        def values(result):
+            return np.array([continuous.reference_value(d) for d in result["daily"]])
+        warm = np.array([])
+        if market.warm is not None:
+            previous = values(self.continuous(market.warm, "C", "capacity", "normal"))
+            warm = previous * (1500000 / previous[-1])
+        return trend_reference(warm, values(base), 1500000)
+
+    def protected(self, market, shadow, waits):
+        return continuous.account(market,"C","capacity",costs("normal"),fill,shadow,waits)
+
     def diagnostic(self, request):
         if request.get("examples"):
             return dict(examples={str(n):{k:continuous.periodic(continuous.scheme(k),n,n+BANK)
                                          for k in "HIJ"} for n in (500000,800000)})
         if request.get("until"):
             m = history(request["snapshot"], request["start"], request["until"])
+            if "guard" in request:
+                base = self.continuous(m, "C", "capacity", "normal")
+                return self.protected(m, self.shadow(m, base), request["guard"])
             return self.continuous(m,request["funding"],request["facility"],request["cost"])
         policy = tuple(request[k] for k in ("rule", "line", "wait", "defer"))
         return evaluate(history(request["snapshot"], request["start"]), request["broker"],

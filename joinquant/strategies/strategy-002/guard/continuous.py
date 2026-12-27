@@ -4,6 +4,7 @@ from numba import njit
 
 import allocation
 import funding
+import protection as p
 from scripts.research.local_quant_research.contracts import SegmentView
 from scripts.research.local_quant_research.fund_actions import lock_rights
 from scripts.research.local_quant_research.vectorbt_runtime import run_vectorbt
@@ -83,7 +84,7 @@ def calendar(m, code):
 @njit
 def decide(view, inputs, params, state, trace, debt, cash, due):
     i = view.row
-    _, config, _, clock, frozen = state
+    _, config, _, clock, frozen = state[:5]
     row = trace[3][i]
     reserve, code, initial = config[:3]
     prev = trace[3][i-1]
@@ -116,7 +117,7 @@ def decide(view, inputs, params, state, trace, debt, cash, due):
 def plan(view, inputs, params, state, trace, orders):
     i = view.row
     bars, units, targets, claims = inputs
-    rights, config, _, clock, _ = state
+    rights, config, _, clock, _ = state[:5]
     flows, book = trace[2], trace[3]
     reserve = config[0]
     debt = flows[i-1,2] if i else 0.
@@ -131,6 +132,23 @@ def plan(view, inputs, params, state, trace, orders):
     due = round(due, 2)
     row[FORCE] = 1. if (i > 0 and (row[TARGET] != book[i-1,TARGET] or
                        (row[RESUME] and book[i-1,FORCE]))) else 0.
+    # Use the last scheduled weights on non-weekly protection and retry days.
+    guard, weights = trace[5], state[5]
+    active = state[6][1] > 0
+    action = 0.
+    cap = 1.
+    if active:
+        if not np.isnan(targets[i,0]):
+            weights[:] = targets[i]
+        if i:
+            prior = guard[i-1]
+            cap, action = prior[p.CAP], prior[p.ACTION]
+            if prior[p.LINE] and state[2][0] and not action:
+                action = state[2][0]
+            if action:
+                targets[i] = weights
+                row[FORCE] = 1.
+            state[2][0] = action
     special = due > np.floor((cash+1e-7)*100)/100
     proceeds = 0.
     if special:
@@ -153,6 +171,9 @@ def plan(view, inputs, params, state, trace, orders):
         allocation.settle(view, claims, rights, 6, orders)
         return
     ceiling = min(row[TARGET], row[BUY_CAP])
+    full = max(0.,cash-pay+max(0.,ceiling-debt))
+    if active and i:
+        ceiling = min(ceiling,guard[i-1,p.CREDIT])
     available = max(0.,cash-pay+max(0.,ceiling-debt))
     original = targets[i].copy()
     if config[1] == 7 and not ceiling and held+available > OWN+BANK:
@@ -160,11 +181,14 @@ def plan(view, inputs, params, state, trace, orders):
     if held+available <= 0:
         allocation.settle(view, claims, rights, 6, orders)
         return
+    if active and i and guard[i-1,p.LINE]:
+        # Scale against full M09 buying power, not the already reduced portfolio.
+        targets[i] *= cap * (held+full)/(held+available)
     adjusted = SegmentView(i, view.group, view.from_col, view.to_col, available,
                            view.value-view.cash+available, view.positions, view.valuation_prices)
     execution = (params[0],params[1],params[2],params[3],params[4] or bool(row[FORCE]))
     intended = np.zeros(6)
-    compare = row[TARGET] > ceiling and not np.isnan(original[0])
+    compare = not (active and i and guard[i-1,p.LINE]) and row[TARGET] > ceiling and not np.isnan(original[0])
     if compare:
         # Size the same order without the ceiling, never post it to the ledger.
         extra = row[TARGET]-max(debt,ceiling)
@@ -177,6 +201,17 @@ def plan(view, inputs, params, state, trace, orders):
             orders[0][j], orders[1][j], orders[2][j] = False, 0, 0.
         trace[0][i] = 0
     allocation.trade(adjusted, inputs, execution, state, trace, orders)
+    if active and i and guard[i-1,p.LINE]:
+        state[2][0] = 0.
+        for j in range(6):
+            if trace[0][i,j] == 3:
+                if trace[1][i,j] > targets[i,j]:
+                    state[2][0] = -1.
+                elif action > 0 and not state[2][0]:
+                    state[2][0] = action
+            if action < 0 or (ceiling == 0 and debt > 0):
+                if orders[1][j] == 1:
+                    orders[0][j] = False
     targets[i] = original
     if reserve > 700000:
         # Recheck collateral after slippage and fees, before submitting buys.
@@ -192,7 +227,7 @@ def plan(view, inputs, params, state, trace, orders):
                 sales += size[j]*price[j]-fees[j]
         budget = cash-pay+max(0.,sales-debt)
         after_sales = max(0.,debt-sales)
-        budget += max(0.,min(row[TARGET],row[BUY_CAP])-after_sales)
+        budget += max(0.,min(ceiling,row[BUY_CAP])-after_sales)
         for j in range(6):
             if enabled[j] and side[j] == 1:
                 while size[j] > 0 and size[j]*price[j]+fees[j] > budget:
@@ -242,9 +277,16 @@ def close(view, inputs, params, state, trace, orders):
     row[BROKER_INT] = round((row[DAYS]+flow[2])*RATE/365,2)
     row[NET] = (view.value-reserve-BANK - (row[BANK_INT]-row[BANK_PAID])
                 - (row[BROKER_INT]-row[BROKER_PAID]))
+    if state[6][1]:
+        if not i or not trace[5][i-1,p.LINE]:
+            state[2][0] = 0.
+        flow[11] = row[NET]+row[BANK_INT]+row[BROKER_INT]+1000000.
+        exhausted = row[CASH] < 100*np.min(inputs[0][i,:,0]) + params[1]
+        p.decide(i,trace[5],trace[2],state[7],state[6],np.any(view.positions[:6]>0),
+                 exhausted, bool(state[2][0]) or bool(row[DEFER]))
 
 
-def execute(m, config, params, fill):
+def execute(m, config, params, fill, shadow=None, waits=None):
     bars, units, claims = m.bars, m.units, m.claims
     columns = m.symbols + tuple(f"claim{k}" for k in range(len(claims))) + ("interest",)
     n = len(columns)
@@ -266,10 +308,16 @@ def execute(m, config, params, fill):
         active = base["decision"][:-1,0] > 1
         targets[:] = np.nan
         targets[1:][active] = base["targets"][:-1][active]
+    policy = np.zeros(6)
+    if shadow is None:
+        shadow = np.zeros((len(days),3))
+    else:
+        policy[:] = (700000,6,.08,*waits,1500000)
     program = OrderProgram("guard", plan, fill, close, (bars,units,targets,claims), params,
-                           (np.zeros(len(claims)),config,np.zeros(1),clock,frozen),
+                           (np.zeros(len(claims)),config,np.zeros(1),clock,frozen,np.zeros(6),policy,shadow),
                            dict(decision=np.zeros_like(targets,dtype=int), current=np.zeros_like(targets),
-                                flows=np.zeros((len(days),14)), book=np.zeros((len(days),23)), targets=targets), orders)
+                                flows=np.zeros((len(days),14)), book=np.zeros((len(days),23)), targets=targets,
+                                protection=np.zeros((len(days),16))), orders)
     return run_vectorbt(ledger, program).trace
 
 def liquidation(m, params, last):
@@ -295,7 +343,11 @@ def scheme(key):
     return ord(key)-64
 
 
-def account(m, key, facility, params, fill):
+def reference_value(day):
+    return day["equity"] + day["bank_interest"] + day["broker_interest"] + 1000000
+
+
+def account(m, key, facility, params, fill, shadow=None, waits=None):
     if facility not in ("fixed","capacity"):
         raise ValueError("invalid facility")
     reserve = 700000 if facility=="fixed" else 1350000
@@ -307,7 +359,7 @@ def account(m, key, facility, params, fill):
     else:
         raise ValueError("invalid continuous policy")
     config = np.array([reserve,code,initial,0,0,0,code-3,initial,OWN,BANK,RATE,RATE])
-    trace = execute(m, config, params, fill)
+    trace = execute(m, config, params, fill, shadow, waits)
     daily = []
     for i, (day, flow, row) in enumerate(zip(m.dates,trace["flows"],trace["book"])):
         held = np.sum(flow[5:11]*m.bars[i,:,1])
@@ -335,6 +387,12 @@ def account(m, key, facility, params, fill):
                           "cap" if row[LIMITED] else "lot_or_skip" if row[TARGET]>flow[2] else None,
                           rejected=int(np.sum(trace["decision"][i]==3)),
                           ratio=(row[ASSETS]-pending)/owed if owed>.005 else None))
+        if shadow is not None:
+            signal = trace["protection"][i]
+            daily[-1]["guard"] = dict(cap=signal[p.CAP], credit=signal[p.CREDIT],
+                action=int(signal[p.ACTION]), peak=signal[p.PEAK], value=flow[11],
+                flat=int(signal[p.FLAT]), cash_done=int(signal[p.DONE]), trend=bool(shadow[i,2]),
+                reference=shadow[i,0], waiting=bool(signal[p.LINE]))
     ratios = [d["ratio"] for d in daily if d["ratio"] is not None]
     def touch(level):
         return next((d["day"] for d in daily if d["ratio"] is not None and d["ratio"]<=level),None)

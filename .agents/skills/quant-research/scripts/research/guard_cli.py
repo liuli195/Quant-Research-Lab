@@ -103,9 +103,14 @@ def funding_amount(scheme):
 
 def run(args):
     if args.until:
-        if not args.funding or not args.facility or any((args.rule, args.line, args.wait, args.defer)):
-            raise ValueError("continuous funding needs scheme and facility only")
-        result = diagnostic({k:getattr(args,k) for k in ("snapshot","start","until","funding","facility","cost")})
+        if not args.funding or not args.facility:
+            raise ValueError("continuous funding needs scheme and facility")
+        request = {k:getattr(args,k) for k in ("snapshot","start","until","funding","facility","cost")}
+        if any((args.rule, args.line, args.wait, args.defer)):
+            if (args.funding,args.facility,args.cost,args.rule,args.line) != ("C","capacity","normal",6,8):
+                raise ValueError("continuous protection requires capacity:C normal rule 6 line 8")
+            request["guard"] = [args.wait, args.defer]
+        result = diagnostic(request)
         save(args.out, result)
         return result["summary"]
     if args.facility:
