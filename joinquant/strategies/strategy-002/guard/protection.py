@@ -62,6 +62,8 @@ def decide(i, book, flows, shadow, config, held, exhausted, pending, first_only=
     if first_only:
         if cap < s[CAP]-1e-10:
             reduce(s, cap, trigger, peak)
+        elif s[CAP] == 0 and not held and s[FLAT] < 0 and i and np.any(flows[i-1,5:11]>0):
+            s[FLAT] = i
         return
     if cap >= 1.:
         s[REARM] = 1

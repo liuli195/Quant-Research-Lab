@@ -38,7 +38,56 @@ def test_first_only(allocation, case):
         assert .5 < caps[first] < 1
     assert all(not d["held"] for d in days[caps.index(0)+1:])
     assert all(d["guard"]["action"] <= 0 for d in days)
-    if case != "D":
-        return
     assert cli(root, LOCAL, "guard-verify", "--source", out)["verified"]
     assert "first-cut" in cli(root, LOCAL, *args, "--wait", "20", ok=False)
+
+def test_blocked_exit(allocation):
+    from test_m09_protected import revise_prices
+    root, _ = allocation
+    def lock(row):
+        if row["date"] == "2026-01-07":
+            row["low_limit"] = row["low"] = row["open"]
+    revise_prices(root, lock)
+    source = snapshot(root)
+    def account(end):
+        out = root / (end+".json")
+        cli(root, LOCAL, "guard-run", "--snapshot", source, "--start", START, "--until", end,
+            "--funding", "C", "--facility", "capacity", "--first-cut", "D", "--out", out)
+        return cli(root, LOCAL, "guard-read", "--source", out)["daily"]
+    days = account(END)
+    i = next(i for i,d in enumerate(days) if d["day"]=="2026-01-07")
+    assert days[i]["held"] and days[i]["guard"]["flat"] == -1
+    assert not days[i+1]["held"] and days[i+1]["guard"]["flat"] == i+1
+    assert any(d["bank_paid"] for d in days[i:])
+    prefix = account("2025-12-31")
+    assert days[:len(prefix)] == prefix
+
+
+@pytest.mark.parametrize("case,loss,limit", [
+    ("D",.06,.8), ("D",.065,.6), ("D",.07,.4), ("D",.075,.2), ("D",.08,0),
+    ("E",.06,1), ("B",.07,.5),
+])
+def test_at_boundary(allocation,case,loss,limit):
+    import json
+    from test_m09_protected import revise_prices
+    root, _ = allocation
+    def run(label):
+        out = root / (label+".json")
+        cli(root, LOCAL, "guard-run", "--snapshot", snapshot(root), "--start", START,
+            "--until", END, "--funding", "C", "--facility", "capacity",
+            "--first-cut", case, "--out", out)
+        return next(d for d in json.loads(out.read_bytes())["daily"] if d["day"]=="2025-12-30")
+    base = run("before")
+    (root/".local/market-data").rename(root/".local/pre-adjustment")
+    # Change only the closing marks, keeping the already executed open identical.
+    delta = base["guard"]["peak"]*(1-loss)-base["guard"]["value"]
+    def at_line(r):
+        if r["date"]=="2025-12-31":
+            r["pre_close"] = float(r["pre_close"])*(1+delta/base["held"])
+        if r["date"]=="2025-12-30":
+            price = float(r["close"])*(1+delta/base["held"])
+            r.update(close=price,low=min(price,float(r["low"])),high=max(price,float(r["high"])))
+    revise_prices(root, at_line)
+    guard = run("boundary")["guard"]
+    assert 1-guard["value"]/guard["peak"] == pytest.approx(loss,abs=1e-12)
+    assert guard["cap"] == pytest.approx(limit,abs=1e-10)

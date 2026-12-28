@@ -11,6 +11,7 @@ from scripts.research.local_quant_research.vectorbt_runtime import run_vectorbt
 from scripts.research.local_quant_research.contracts import FundLedgerInput, OrderBuffer, OrderProgram
 
 EXIT_INDEX, STREAK = 16, 17
+FIRST_ONLY = 7
 OWN, BANK, RATE = 500000., 300000., .04
 (DAYS, BANK_INT, BROKER_INT, BANK_PAID, BROKER_PAID, BANK_DUE, BROKER_DUE,
  PAYMENT, SPECIAL, TARGET, LIMIT, REDUCE, CASH, ASSETS, NET, DEFER, RESUME,
@@ -300,7 +301,7 @@ def close(view, inputs, params, state, trace, orders):
             if start >= 0 and streak < state[6][6]:
                 shadow[i,2] = 0.
         p.decide(i,clock,trace[2],shadow[:,:3],state[6][:6],held,
-                 exhausted, bool(state[2][0]) or bool(row[DEFER]), state[6][7])
+                 exhausted, bool(state[2][0]) or bool(row[DEFER]), state[6][FIRST_ONLY])
         if state[6][6]:
             clock[i,EXIT_INDEX], clock[i,STREAK] = start, streak
 
@@ -333,7 +334,7 @@ def execute(m, config, params, fill, shadow=None, guard_policy=None):
     else:
         if len(guard_policy) == 1:
             rule, line = p.FIRST_CUT[guard_policy[0]]
-            policy[7] = 1.
+            policy[FIRST_ONLY] = 1.
             guard_policy = (rule, line, 0, 0)
         # Two values are the original five-case request format.
         rule, line, wait, defer = (6, 8, *guard_policy) if len(guard_policy) == 2 else guard_policy[:4]
@@ -342,7 +343,7 @@ def execute(m, config, params, fill, shadow=None, guard_policy=None):
                 raise ValueError("invalid confirmation")
             policy[6] = guard_policy[4]
             shadow = shadow.copy()
-        if (not policy[7] and rule not in range(1, 7) or line not in range(5, 9)
+        if (not policy[FIRST_ONLY] and rule not in range(1, 7) or line not in range(5, 9)
                 or wait not in (0, 20) or defer not in (0, 20)):
             raise ValueError("invalid continuous protection policy")
         policy[:6] = (700000,rule,line/100,wait,defer,1500000)

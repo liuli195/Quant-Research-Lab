@@ -231,15 +231,13 @@ def inspect(args):
     data = verified(args.source)
     if data.get("kind") == "M09-continuous/1":
         replay = diagnostic(data["request"])
-        # Only the reviewed pre-matrix strategy set can use the legacy layout.
-        if (digest(data["sources"]) == "8130e26c0e541ffce1b56b7894ebbe08ffe698b113c221d3c52a0f4490d72a96"
-                and len(data["request"].get("guard", [])) in (0, 2)):
-            replay["sources"] = data["sources"]
-        if (digest(data["sources"]) == "7616e3f64d9b856c60d44daba6a3bf3db565af5c3605360c6b96ddfaa46eb1e1"
-                and len(data["request"].get("guard", [])) in (0,2,4)):
-            replay["sources"] = data["sources"]
-        if (digest(data["sources"]) == "eb1b2fbdaeef0bf5aaf941205879ff580193c43d8c9109ef737ab574f9c06266"
-                and len(data["request"].get("guard", [])) in (0,2,4,5)):
+        # Only reviewed source versions with their original request layouts.
+        previous = {
+            "8130e26c0e541ffce1b56b7894ebbe08ffe698b113c221d3c52a0f4490d72a96": (0,2),
+            "7616e3f64d9b856c60d44daba6a3bf3db565af5c3605360c6b96ddfaa46eb1e1": (0,2,4),
+            "eb1b2fbdaeef0bf5aaf941205879ff580193c43d8c9109ef737ab574f9c06266": (0,2,4,5),
+        }
+        if len(data["request"].get("guard", [])) in previous.get(digest(data["sources"]), ()):
             replay["sources"] = data["sources"]
         if digest(replay) != digest(data):
             raise ValueError("continuous replay mismatch")
