@@ -109,12 +109,17 @@ def funding_amount(scheme):
 
 
 def run(args):
+    if args.ordinary is not None and args.m09 != "accounts":
+        raise ValueError("ordinary needs m09")
     if args.m09:
         if (not args.until or args.ma or args.facility or args.seed is not None or args.first_cut
                 or args.rule or args.line or args.confirm or args.wait is not None
                 or args.defer is not None or args.cost != "normal"):
             raise ValueError("m09 needs dates only")
-        result = diagnostic(dict(m09=args.m09, snapshot=args.snapshot, start=args.start, until=args.until))
+        request = dict(m09=args.m09, snapshot=args.snapshot, start=args.start, until=args.until)
+        if args.m09 == "accounts":
+            request["ordinary"] = args.ordinary or 0
+        result = diagnostic(request)
         save(args.out, result)
         return result["summary"]
     if args.ma:
@@ -267,7 +272,7 @@ def replay_single(data):
 
 def inspect(args):
     data = verified(args.source)
-    if data.get("kind") in ("M09-index/1", "M09-signals/1"):
+    if data.get("kind") in ("M09-index/1", "M09-signals/1", "M09-accounts/1"):
         if digest(replay_single(data)) != digest(data):
             raise ValueError("index replay mismatch")
         return data if args.action == "guard-read" else {"verified": True, "summary": data["summary"]}
@@ -302,6 +307,8 @@ def register_guard(commands):
     cmd.add_argument("--start", required=True)
     source = cmd.add_mutually_exclusive_group(required=True)
     source.add_argument("--broker", type=int)
+    source.add_argument("--m09", dest="m09", action="store_const", const="accounts")
+    cmd.add_argument("--ordinary", type=int)
     source.add_argument("--m09-signals", dest="m09", action="store_const", const="signals")
     source.add_argument("--pure-index", action="store_true")
     source.add_argument("--funding")

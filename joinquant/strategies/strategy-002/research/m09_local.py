@@ -36,10 +36,16 @@ def observations(market):
 
 
 def run(request):
-    if set(request) != {"m09", "snapshot", "start", "until"} or request["m09"] != "signals":
+    accounts = request["m09"] == "accounts"
+    fields = {"m09", "snapshot", "start", "until"}
+    if accounts:
+        fields.add("ordinary")
+    if set(request) != fields or request["m09"] not in ("signals", "accounts"):
         raise ValueError("invalid m09 request")
     market = guard_engine.history(request["snapshot"], request["start"], request["until"])
     rows = list(observations(market))
+    if accounts:
+        return execute(market, rows, request["ordinary"])
     # Cross-check the portable state machine against the original continuous ledger.
     signals = np.zeros((len(rows), 4))
     for i, row in enumerate(rows):
@@ -57,3 +63,54 @@ def run(request):
             raise ValueError("protection action mismatch")
         row.update(action=action, peak=protection.peak, protection_value=guard["value"])
     return dict(kind="M09-signals/1", daily=rows, summary=dict(days=len(rows)))
+
+
+def execute(market, rows, ordinary):
+    """Use vectorbt's flexible order callback for multiple funding legs per symbol."""
+    from scripts.research.local_quant_research.vectorbt_runtime import vbt, nb, OrderStatus
+    book = m09.Accounts(ordinary)
+    events = {}
+    for j, rec, ex, pay, amount in market.claims:
+        payment = str(market.dates[int(pay)].date()) if pay < len(rows) else "9999-12-31"
+        events.setdefault(int(ex), []).append((int(j), payment, float(amount)))
+    units = market.units
+
+    def order(c):
+        i = c.i
+        row = rows[i]
+        if not c.call_idx:
+            split = units[i]/units[i-1] if i else np.ones(6)
+            book.begin(row["day"], split, events.get(i, []))
+            row["plan"] = m09.plan(book, market.bars[i].tolist(), row["scheduled"])
+            row["orders"] = []
+        orders = row["plan"]["orders"]
+        if c.call_idx >= len(orders):
+            return -1, nb.NoOrder
+        leg = orders[c.call_idx]
+        j = leg["j"]
+        return j + 6*leg["owner"], nb.order_nb(
+            size=leg["qty"]/units[i,j], price=leg["price"]*units[i,j],
+            fixed_fees=leg["fee"], allow_partial=False, raise_reject=True)
+
+    def fill(c):
+        row = rows[c.i]
+        leg = row["plan"]["orders"][len(row["orders"])]
+        if c.order_result.status != OrderStatus.Filled:
+            raise ValueError("unfilled simulated order")
+        book.fill(leg)
+        row["orders"].append(leg)
+
+    def close(c):
+        i = c.i
+        if not np.allclose(c.last_position.reshape(2,6)*units[i], book.pos, atol=.0001, rtol=0):
+            raise ValueError("position mismatch")
+        rows[i]["account"] = book.finish(market.bars[i,:,1].tolist(), rows[i])
+
+    # Cash and credit are constrained by the virtual subaccounts before order submission.
+    vbt.Portfolio.from_order_func(
+        np.tile(market.bars[:,:,1]*units, (1,2)), order, flexible=True,
+        post_order_func_nb=fill, post_segment_func_nb=close, call_post_segment=True,
+        group_by=True, cash_sharing=True, init_cash=np.inf, use_numba=False,
+        max_orders=len(rows)*24)
+    return dict(kind="M09-accounts/1", daily=rows,
+                summary=dict(days=len(rows), equity=rows[-1]["account"]["equity"]))

@@ -67,3 +67,20 @@ def test_pause_in_history(allocation):
     assert any(d["action"] == "exit" for d in days)
     assert any(d["action"] == "restore" for d in days)
     assert all(d["peak"] >= d["protection_value"] for d in days)
+
+
+@pytest.mark.parametrize("allocation", ["curve_stock"], indirect=True)
+def test_accounts(market):
+    root, source = market
+    rows = run(root, source, "--m09", "--ordinary", "100000", end="2026-05-29")["daily"]
+    first = rows[0]["account"]
+    assert sum(first["positions"][0]) > 0
+    assert 0 < first["debt"] < 700000
+    assert rows[-1]["account"]["paid"][0] > 24000
+    assert rows[-1]["account"]["paid"][1] > 0
+    assert any(row["account"]["action"] == "exit" for row in rows)
+    for row in rows:
+        book = row["account"]
+        assert min(book["cash"]) >= -.005 and 0 <= book["debt"] <= 700000
+        assert book["equity"] == pytest.approx(book["assets"]-300000-book["debt"]-sum(book["interest"])+sum(book["paid"]))
+        assert all(x["symbol"] != "159985.XSHE" for x in row["orders"] if x["method"] == "finance")
