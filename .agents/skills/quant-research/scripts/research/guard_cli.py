@@ -107,6 +107,13 @@ def funding_amount(scheme):
 
 
 def run(args):
+    if args.pure_index:
+        if (not args.until or args.facility or args.seed is not None or args.cost != "normal"
+                or args.rule or args.line or args.first_cut or args.confirm or args.wait or args.defer):
+            raise ValueError("pure index needs dates only")
+        result = diagnostic(dict(pure_index=True, snapshot=args.snapshot, start=args.start, until=args.until))
+        save(args.out, result)
+        return result["summary"]
     if args.first_cut and (not args.until or args.rule or args.line or args.confirm or args.wait or args.defer
                            or (args.funding,args.facility,args.cost)!=("C","capacity","normal")):
         raise ValueError("first-cut requires continuous capacity:C normal without recovery options")
@@ -229,11 +236,16 @@ def check(data):
 
 def inspect(args):
     data = verified(args.source)
+    if data.get("kind") == "M09-index/1":
+        if digest(diagnostic(data["request"])) != digest(data):
+            raise ValueError("index replay mismatch")
+        return data if args.action == "guard-read" else {"verified": True, "summary": data["summary"]}
     if data.get("kind") == "M09-continuous/1":
         replay = diagnostic(data["request"])
         # Only reviewed source versions with their original request layouts.
         previous = {
             "8130e26c0e541ffce1b56b7894ebbe08ffe698b113c221d3c52a0f4490d72a96": (0,2),
+            "164a3dca5fc2d92df4c5c5ea6fdbc19d58dc744df9704ed9d8adaefa726989c1": (0,2,4,5,1),
             "7616e3f64d9b856c60d44daba6a3bf3db565af5c3605360c6b96ddfaa46eb1e1": (0,2,4),
             "eb1b2fbdaeef0bf5aaf941205879ff580193c43d8c9109ef737ab574f9c06266": (0,2,4,5),
         }
@@ -259,6 +271,7 @@ def register_guard(commands):
     cmd.add_argument("--start", required=True)
     source = cmd.add_mutually_exclusive_group(required=True)
     source.add_argument("--broker", type=int)
+    source.add_argument("--pure-index", action="store_true")
     source.add_argument("--funding")
     cmd.add_argument("--cost", choices=("normal", "commission", "slippage", "delay"), default="normal")
     cmd.add_argument("--rule", type=int, choices=range(7), default=0)

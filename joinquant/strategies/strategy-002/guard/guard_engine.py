@@ -61,8 +61,53 @@ def history(snapshot, start, until=None, protected=False):
         warm = Market(snapshot, dates[100:first], dates[first], bars[100:first], wu[:first-100],
                       wc[wc[:, 1] < first-100], wt)
     raw = pd.DataFrame([dict(r) for r in view.rows]).pivot(index="date", columns="security", values="pre_close")
+    if warm is not None:
+        warm.previous = raw.loc[:,list(SYMBOLS)].to_numpy(dtype=float)[100:first]
     return Market(snapshot, dates[first:stop], end, bars[first:stop], units[:stop-first], claims, targets, warm, prices[first-100:stop], days[first-100:stop],
                   raw.loc[:,list(SYMBOLS)].to_numpy(dtype=float)[first:stop], bars[first-100:first,:,2])
+
+
+def index_segment(m, weights, level):
+    """Carry closing exposures through the gap before trading at the open."""
+    rows = []
+    for date, bars, previous, target in zip(m.dates, m.bars, m.previous, m.targets, strict=True):
+        opening, close = bars[:, 0], bars[:, 1]
+        if any(not np.isfinite(a).all() or (a <= 0).any() for a in (opening, close, previous)):
+            raise ValueError("invalid index price")
+        if weights is not None:
+            gap = weights * (opening / previous)
+            level *= gap.sum()
+            weights = gap / gap.sum()
+        scheduled = not np.isnan(target[0])
+        before = weights.tolist() if weights is not None else None
+        trade = scheduled and (weights is None or np.abs(weights-target).sum() > .10)
+        if trade:
+            weights = target
+        opened = weights.tolist()
+        moves = weights * (close / opening)
+        level *= moves.sum()
+        weights = moves / moves.sum()
+        rows.append(dict(day=str(date.date()), value=float(level), before=before,
+                         target=target.tolist() if scheduled else None, traded=bool(trade),
+                         opening=opened, weights=weights.tolist()))
+    return rows, weights
+
+
+def pure_index(m):
+    warm, weights = [], None
+    if m.warm is not None:
+        warm, weights = index_segment(m.warm, None, 1000.)
+        scale = 1000. / warm[-1]["value"]
+        for row in warm:
+            row["value"] *= scale
+    daily, _ = index_segment(m, weights, 1000.)
+    prices = pd.Series([r["value"] for r in warm + daily])
+    for window in (20, 60, 100, 120):
+        means = prices.rolling(window).mean().iloc[len(warm):]
+        for row, value in zip(daily, means, strict=True):
+            row[f"ma{window}"] = None if pd.isna(value) else float(value)
+    return dict(kind="M09-index/1", daily=daily, warm=warm,
+                summary=dict(warm=len(warm), days=len(daily), end=daily[-1]["value"]))
 
 
 def costs(mode):
@@ -327,6 +372,10 @@ class Financing(allocation.Allocation):
         return continuous.account(market,"C","capacity",costs("normal"),fill,shadow,policy)
 
     def diagnostic(self, request):
+        if request.get("pure_index"):
+            if set(request) != {"pure_index","snapshot","start","until"} or not request["until"]:
+                raise ValueError("invalid index request")
+            return pure_index(history(request["snapshot"], request["start"], request["until"], True))
         if request.get("examples"):
             return dict(examples={str(n):{k:continuous.periodic(continuous.scheme(k),n,n+BANK)
                                          for k in "HIJ"} for n in (500000,800000)})
