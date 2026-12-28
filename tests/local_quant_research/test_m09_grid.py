@@ -1,5 +1,9 @@
 """Public research commands with isolated six-asset quotes only."""
 import json
+import os
+from pathlib import Path
+import shutil
+import tempfile
 
 import pytest
 
@@ -127,35 +131,75 @@ def test_terminal_grid(allocation):
     assert days[-1]["held"] and days[-1]["guard"]["action"]==-1
 
 
-def grid_batch(root):
+SEEDS = (81,249,250,705)
+
+
+def sample_args(ids):
+    return ("--sample",*(v for seed in ids for v in ("--seed",str(seed))))
+
+
+def grid_run(root,source,output,prior,ids,ok=True):
+    return run_paths(root,source,output,10,*sample_args(ids),"--protected","--ma-stage","grid",
+                     "--reuse",prior/"C","--matrix-report",prior/"C.json",ok=ok)
+
+
+def build_sample(root,source,folder):
+    from concurrent.futures import ThreadPoolExecutor
     from test_m09_protected import matrix_sample
+    old,_,expand = matrix_sample(root,source,SEEDS,output=folder)
+    # Create each manifest once before independent workers write disjoint seed files.
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        expand(SEEDS[0])
+        list(pool.map(expand,SEEDS[1:]))
+        report(root,old,folder/"97.json",*sample_args(SEEDS))
+        run_paths(root,source,folder/"C",10,*sample_args(SEEDS),"--protected","--ma-stage","C",
+                  "--reuse",old,"--matrix-report",folder/"97.json")
+        report(root,folder/"C",folder/"C.json",*sample_args(SEEDS))
+
+        def screen(seed):
+            return grid_run(root,source,folder/"grid",folder,[seed])
+        results = [screen(SEEDS[0]),*pool.map(screen,SEEDS[1:])]
+    assert [sum(r[k] for r in results) for k in ("new","original","equivalent","references")]==[156,12,52,4]
+
+
+@pytest.fixture
+def grid_sample(allocation,pytestconfig):
+    from scripts.research.guard_batch import identity
+    from scripts.research.guard_cli import digest
+    from scripts.research.market_data.storage import _exclusive_storage_lock
+    root,_ = allocation
     source = terminal_snapshot(root)
-    seeds=("--sample","--seed","81","--seed","249","--seed","250","--seed","705")
-    old,_,expand = matrix_sample(root,source,[81,249,250,705])
-    expand(81,249,250,705)
-    report(root,old,root/"97.json",*seeds)
-    run_paths(root,source,root/"C",10,*seeds,"--protected","--ma-stage","C",
-              "--reuse",old,"--matrix-report",root/"97.json")
-    report(root,root/"C",root/"C.json",*seeds)
-    def run(ok=True):
-        return cli(root,ANALYSIS,"guard-batch","--multiyear","--start",START,"--snapshot",source,
-                   "--workspace",root/"grid","--years","10",*seeds,"--protected","--ma-stage","grid",
-                   "--reuse",root/"C","--matrix-report",root/"C.json",ok=ok,timeout=900)
-    return source,seeds,run
+    cache = pytestconfig.cache.mkdir("m09-grid")
+    key = digest([source,identity(),SEEDS,os.getenv("NUMBA_DISABLE_JIT")])
+    # Keep absolute pointers to the original ledgers intact. Never mutate the shared sample.
+    with _exclusive_storage_lock(cache,timeout_seconds=600):
+        name = pytestconfig.cache.get("m09-grid/"+key,None)
+        if not name or not (cache/name/"C.json").is_file() or not all(
+            (cache/name/batch/f"{seed}.json").is_file()
+            for batch in ("baseline","guarded","matrix97","C","grid")
+            for seed in ("manifest",*SEEDS)
+        ):
+            folder = Path(tempfile.mkdtemp(dir=cache))
+            build_sample(root,source,folder)
+            pytestconfig.cache.set("m09-grid/"+key,folder.name)
+        else:
+            folder = cache/name
+    return root,source,folder
 
 
-def test_grid_batch(allocation):
-    root,_=allocation
-    source,seeds,run=grid_batch(root)
-    result=run()
-    assert (result["new"],result["original"],result["equivalent"],result["references"])==(156,12,52,4)
-    folder=root/"grid"
-    assert run()["executions"]==0
-    terminal=json.loads((folder/"249.json").read_bytes())
+def test_grid_terminal_batch(grid_sample):
+    from scripts.research.guard_cli import verified
+    _,_,sample=grid_sample
+    terminal=verified(sample/"grid/249.json")
     assert len(terminal["audit"])==56
     assert not terminal["equivalent"]
     assert all(a["first_cut"]==terminal["calendar"][-1] and not a["exit_count"]
                for k,a in terminal["audit"].items() if k!="capacity:C")
+
+
+def test_grid_replay(grid_sample):
+    root,source,sample=grid_sample
+    folder=sample/"grid"
     history=replay(root,folder,81,"G10-240")
     assert history["source"]=="capacity:C"
     single(root,source,"G10-240",True,"--seed","81")
@@ -163,22 +207,34 @@ def test_grid_batch(allocation):
     assert not any(r["guard"]["action"] for r in original)
     assert any(r["bank_paid"] and r["broker_paid"] for r in original)
     assert history["daily"]==[{k:v for k,v in r.items() if k not in ("index","guard")} for r in original]
-    assert replay(root,folder,705,"G20-60")["daily"]==replay(root,root/"C",705,"C5")["daily"]
+    assert replay(root,folder,705,"G20-60")["daily"]==replay(root,sample/"C",705,"C5")["daily"]
     single(root,source,"G15-240",True,"--seed","705")
     assert replay(root,folder,705,"G15-240")["daily"]==json.loads((root/"G15-240.json").read_bytes())["daily"]
+
+
+def test_grid_resume(grid_sample):
+    root,source,sample=grid_sample
+    folder=shutil.copytree(sample/"grid",root/"grid")
+    assert grid_run(root,source,folder,sample,SEEDS)["executions"]==0
     (folder/"81.json").rename(root/"backup.json")
-    assert run()["reused"]==3
+    assert grid_run(root,source,folder,sample,SEEDS)["reused"]==3
+    assert grid_run(root,source,folder,sample,SEEDS)["reused"]==4
+
+
+def test_grid_bad_prior(grid_sample):
+    root,source,sample=grid_sample
+    shutil.copytree(sample/"C",root/"C")
+    shutil.copyfile(sample/"C.json",root/"C.json")
     prior = root/"C/81.json"
-    raw=prior.read_bytes()
+    assert grid_run(root,source,root/"grid",root,[81])["equivalent"]==52
     alter(prior,lambda v:v["index"].update(warm=0))
-    assert "mismatch" in run(False)
-    prior.write_bytes(raw)
-    assert run()["reused"]==4
-    grid_report(root,folder,seeds)
-    validate_candidates(root,source)
+    assert "mismatch" in grid_run(root,source,root/"grid",root,[81],False)
 
 
-def grid_report(root,folder,seeds):
+def test_grid_report(grid_sample):
+    root,_,sample=grid_sample
+    folder=sample/"grid"
+    seeds=sample_args(SEEDS)
     out=root/"screen.json"
     assert report(root,folder,out,*seeds)["cases"]==55
     data=json.loads(out.read_bytes())
@@ -190,7 +246,7 @@ def grid_report(root,folder,seeds):
     assert groups["stress"]["cases"]["base"]["paths"]==2
     assert data["terminal_signals"]["249"]["exit_count"]==0
     case="G20-120"
-    rows=[json.loads((folder/f"{i}.json").read_bytes()) for i in (81,249,250,705)]
+    rows=[json.loads((folder/f"{i}.json").read_bytes()) for i in SEEDS]
     assert groups["all"]["cases"][case]["net"]==pytest.approx(sum(v["rows"]["C6"]["net"] for v in rows)/4)
     detail=data["details"]["705"]
     assert detail["ready"]==(rows[-1]["calendar"].index(detail["first"])+37>=240)
@@ -235,11 +291,15 @@ def grid_report(root,folder,seeds):
     verify_prices(rows,groups["all"]["pairs"],data["manifests"]["grid"]["cases"])
     assert set(pair["by_window"])=={"1","5","10","20","60"}
     assert data["without"]["G30-120/G20-120"]["best"]["paths"]==3
+
+
+def test_grid_report_missing_case(grid_sample):
+    root,_,sample=grid_sample
+    folder=shutil.copytree(sample/"grid",root/"grid")
+    seeds=sample_args(SEEDS)
     path=folder/"705.json"
-    raw=path.read_bytes()
     alter(path,lambda r:r["rows"].pop("C6"))
     assert "mismatch" in report(root,folder,root/"bad.json",*seeds,ok=False)
-    path.write_bytes(raw)
 
 
 def test_grid_mixed_report(allocation):
@@ -351,14 +411,24 @@ def test_missing_freeze(allocation):
     assert not (root/"validation").exists()
 
 
-def validate_candidates(root,source):
-    keys=["G15-120","G20-100","G20-120","G20-150","G30-120"]
+@pytest.fixture
+def screened_grid(grid_sample):
+    root,source,sample=grid_sample
+    folder=shutil.copytree(sample/"grid",root/"grid")
+    report(root,folder,root/"screen.json",*sample_args(SEEDS))
+    return root,source,["G15-120","G20-100","G20-120","G20-150","G30-120"]
+
+
+def test_grid_bad_anchors(screened_grid):
+    root,_,keys=screened_grid
     screen_path=root/"screen.json"
-    saved=screen_path.read_bytes()
     alter(screen_path,lambda s:s["groups"]["all"]["cases"]["G20-60"].update(net=-1))
     assert "screening evidence mismatch" in freeze(root,keys,False)
     assert not (root/"grid/ma-freeze.json").exists()
-    screen_path.write_bytes(saved)
+
+
+def test_grid_holdout(screened_grid):
+    root,source,keys=screened_grid
     plan=freeze(root,keys)
     token=plan["freeze_id"]
     assert len(plan["paths"])==1000 and sum(p["family"]=="normal" for p in plan["paths"])==250
@@ -374,7 +444,8 @@ def validate_candidates(root,source):
     old.write_bytes((root/"grid/705.json").read_bytes())
     assert "mismatch" in validation_batch(root,source,token,False)
     old.write_bytes(previous)
-    sample=("--sample","--seed","13","--seed","410","--seed","705")
+    ids=(13,410,705)
+    sample=sample_args(ids)
     out=root/"validated.json"
     assert report(root,folder,out,*sample)["cases"]==5
     data=json.loads(out.read_bytes())
@@ -382,7 +453,7 @@ def validate_candidates(root,source):
     assert len(data["groups"]["all"]["pairs"])==4
     screen=json.loads((root/"screen.json").read_bytes())
     assert data["manifests"]["holdout"]["freeze_id"]==token
-    for i in (13,410,705):
+    for i in ids:
         row=json.loads((folder/f"{i}.json").read_bytes())
         assert row["path"]==plan["paths"][i]
         assert row["market"] not in [json.loads((root/f"grid/{s}.json").read_bytes())["market"]
