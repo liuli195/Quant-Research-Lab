@@ -59,7 +59,7 @@ def matched(sources, seed):
         raise ValueError("different first sales")
     first = firsts.pop()
     enough = first is not None and calendar[first]+1+record["index"]["warm"]>=120
-    details = dict(first=first,ready=enough,index=record["index"],equivalent=aliases,
+    details = dict(first=first,last=record["calendar"][-1],ready=enough,index=record["index"],equivalent=aliases,
                    family=record["path"]["family"],accounts={})
     for name,r in rows.items():
         details["accounts"][name] = dict(
@@ -72,9 +72,24 @@ def matched(sources, seed):
 
 
 def balance(rows,a,b):
-    delta = sum(r[a]["net"]-r[b]["net"] for r in rows)
-    fewer = sum(r[b]["clock"]["windows"][5][0]-r[a]["clock"]["windows"][5][0] for r in rows)
-    return dict(paths=len(rows),net=delta/len(rows),avoided=fewer,
+    # Keep all-path economics. Price avoided round trips only where both clocks finished.
+    idle = unreturned = short = fewer = 0
+    delta = 0.
+    for r in rows:
+        x,y = r[a]["clock"],r[b]["clock"]
+        if not x["first"] or not y["first"]:
+            idle += 1
+        elif x["unreturned"] or y["unreturned"]:
+            unreturned += 1
+        elif any(c["windows"][5][1]<len(c["waits"]) for c in (x,y)):
+            short += 1
+        else:
+            fewer += y["windows"][5][0]-x["windows"][5][0]
+            delta += r[a]["net"]-r[b]["net"]
+    n = len(rows)-idle-unreturned-short
+    return dict(paths=len(rows),net=average(r[a]["net"]-r[b]["net"] for r in rows),
+                comparable=n,comparable_net=delta/n if n else None,idle=idle,unreturned=unreturned,
+                short=short,avoided=fewer,
                 cost_per_avoided=-delta/fewer if fewer>0 else None)
 
 
@@ -109,6 +124,17 @@ def sensitivity(indexed,pairs):
     return output
 
 
+def original_failures(indexed):
+    return [seed for seed,r in indexed.items() if r["base"]["insolvent"]]
+
+
+def terminal_signals(details):
+    return {seed:dict(last=d["last"],first_cut=d["last"],exit_count=0)
+            for seed,d in details.items()
+            if any(k!="base" and not a["exit_count"] and a["first_cut"]==d["last"]
+                   for k,a in d["accounts"].items())}
+
+
 def report(args,header):
     sources = stages(args,header)
     seeds = args.seed or list(range(1000))
@@ -122,19 +148,22 @@ def report(args,header):
         rows,d,proof = matched(sources,seed)
         indexed[str(seed)],details[str(seed)],stamps[str(seed)] = rows,d,proof
         subsets["normal" if d["family"]=="normal" else "stress"].append(rows)
-        if rows["base"]["insolvent"]:
-            subsets["original_failed"].append(rows)
         if d["first"]:
             subsets["sold"].append(rows)
             subsets["ready" if d["ready"] else "short"].append(rows)
-    if not args.sample and (len(subsets["normal"])!=250 or len(subsets["original_failed"])!=20):
+    failures = original_failures(indexed)
+    subsets["original_failed"] = [indexed[seed] for seed in failures]
+    terminal = terminal_signals(details)
+    if not args.sample and "139" not in terminal:
+        raise ValueError("missing terminal signal 139")
+    if not args.sample and (len(subsets["normal"])!=250 or len(failures)!=20):
         raise ValueError("original failure population mismatch")
     summaries = {k:summarize(subsets[k],keys,pairs) for k in
                  ("normal","stress","sold","ready","short","original_failed")}
     summaries["all"] = summarize(list(indexed.values()),keys,pairs,True)
     save(args.out,dict(sample=args.sample,manifests={k:h for k,(_,h) in sources.items()},
                        groups=summaries,without=sensitivity(indexed,pairs),details=details,
-                       fingerprints=stamps))
+                       original_failures=failures,terminal_signals=terminal,fingerprints=stamps))
     if verified(args.out)["fingerprints"]!=stamps:
         raise ValueError("stage report mismatch")
     return dict(paths=len(seeds),cases=len(keys)-1,sample=args.sample)

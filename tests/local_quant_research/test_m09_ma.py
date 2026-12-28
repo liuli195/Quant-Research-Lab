@@ -237,6 +237,9 @@ def test_batch_ma(allocation):
     assert groups["normal"]["cases"]["A1"]["reexit"]["5"]["rate"] is None
     assert groups["stress"]["cases"]["A1"]["flat_paths"]==1
     assert groups["sold"]["cases"]["base"]["paths"]==1
+    assert data["terminal_signals"]=={}
+    assert any(e["cash"] and e["loan"]==e["cash"] for a in data["details"]["410"]["accounts"].values()
+               for e in a["episodes"])
     assert groups["all"]["cases"]["A1"]["net"]==json.loads((root/"one.json").read_bytes())["groups"]["all"]["cases"]["A1"]["net"]
     pairs=groups["all"]["pairs"]
     assert "B2/A4" in pairs and "B2/A3" not in pairs and "C7/B3" in pairs
@@ -244,7 +247,11 @@ def test_batch_ma(allocation):
     for pair,stats in pairs.items():
         a,b=pair.split("/")
         accounts=data["details"]["410"]["accounts"]
-        count=accounts[b]["windows"]["5"][0]-accounts[a]["windows"]["5"][0]
+        assert stats["idle"]==1
+        eligible=all(not accounts[k]["unreturned"] and accounts[k]["windows"]["5"][1]==accounts[k]["exit_count"]
+                     for k in (a,b))
+        assert stats["comparable"]==int(eligible)
+        count=accounts[b]["windows"]["5"][0]-accounts[a]["windows"]["5"][0] if eligible else 0
         assert stats["avoided"]==count
         if count>0:
             assert stats["cost_per_avoided"]==pytest.approx((accounts[b]["net"]-accounts[a]["net"])/count)
@@ -268,3 +275,28 @@ def test_ma_join(allocation):
     root,_=allocation
     reason=report(root,root,root/"invalid.json","--ma-join",root/"B",ok=False)
     assert "requires three stages" in reason
+
+
+def test_ma_balanced_windows(allocation):
+    from scripts.research.continuous_reentry import recovery
+    from scripts.research import continuous_ma_report as ma
+    dates = ["2025-12-30","2025-12-31","2026-01-05","2026-01-06","2026-01-07",
+             "2026-01-08","2026-01-09","2026-01-12","2026-01-13"]
+    def case(net,*events):
+        episodes=[dict(exit=dates[i],cash=dates[j] if j else None,loan=dates[j] if j else None)
+                  for i,j in events]
+        return dict(net=net,insolvent=net<=0,clock=recovery(episodes,dict(zip(dates,range(9)))))
+    plain=case(99,(0,1))
+    twice=case(100,(0,1),(2,3))
+    assert twice["clock"]["windows"][5]==(1,2) and twice["clock"]["loans"]==[1,1]
+    indexed={"763":dict(a=case(130,(0,None)),b=twice),"799":dict(a=case(110,(0,4)),b=twice),
+             "42":dict(a=plain,b=twice)}
+    result=ma.balance(list(indexed.values()),"a","b")
+    assert result["comparable"]==result["unreturned"]==result["short"]==1
+    assert result["cost_per_avoided"]==1
+    assert ma.balance([indexed["763"]],"a","b")["cost_per_avoided"] is None
+    assert ma.sensitivity(indexed,[("a","b")])["a/b"]["763+799"]["net"]==-1
+    failures={str(i):{"base":dict(insolvent=i<20)} for i in range(25)}
+    assert ma.original_failures(failures)==list(map(str,range(20)))
+    example={"139":dict(last=dates[-1],accounts={"A1":dict(first_cut=dates[-1],exit_count=0)})}
+    assert ma.terminal_signals(example)["139"]["last"]==dates[-1]
