@@ -436,7 +436,7 @@ def notice(book, result, prices):
                              weight=result["target"][j], expected=after/budget if budget else None))
         lines.append("%s %s→%s 目标%s" % (NAMES[j],label(current),label(after),label(target)))
     lines.append("普通/信用现金买入 %.2f/%.2f元 付息应付%.2f元 还款%.2f元 新借%.2f元 余额%.2f元" %
-                 (cash[0], cash[1], result["interest_due"], before_debt+borrowed-book.debt(),
+                 (cash[0], cash[1], result["interest_due"], max(0., before_debt+borrowed-book.debt()),
                   borrowed, book.debt()))
     return dict(text="\n".join(lines), holdings=holdings, target_weights=result["target"],
                 target_values=[h["target"] for h in holdings], pool=list(SYMBOLS),

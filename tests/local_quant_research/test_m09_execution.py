@@ -94,3 +94,64 @@ def test_limits(market):
     assert 0 < rows[0]["account"]["debt"] <= 290000
     assert not any(o["method"] == "finance" and o["j"] == 5 for r in rows for o in r["orders"])
     assert any(r["account"]["dividends"] for r in rows)
+
+
+@pytest.mark.parametrize("allocation", ["curve_stock"], indirect=True)
+def test_same_market(market, repo_root, monkeypatch):
+    """Same synthetic corporate actions and mock fills, actual command and callbacks."""
+    import json
+    import pandas as pd
+    from test_m09_platform import Host
+    root, source = market
+    host = Host(repo_root, monkeypatch)
+    data = pd.read_csv(root/"prices.csv", parse_dates=["date"]).rename(
+        columns={"date":"time", "security":"code"})
+    host.frame = data[data.code.isin(host.codes)]
+    host.g.calendar = sorted(set(host.frame.time.dt.strftime("%Y-%m-%d")))
+    for event in pd.read_csv(root/"actions.csv").itertuples():
+        if event.security not in host.codes:
+            continue
+        j = host.codes.index(event.security)
+        if event.event_type == "split":
+            # Split is applied on the first resumed quote in this fixture.
+            effective = host.frame[(host.frame.code == event.security) &
+                                   (host.frame.time >= event.ex_date) & (host.frame.paused == 0)]
+            applied = str(effective.time.min().date())
+            host.app["SPLITS"].setdefault(applied, {})[j] = event.split_ratio
+        else:
+            host.app["DIVIDENDS"].append((j, event.record_date, event.ex_date, event.pay_date,
+                                          event.cash_per_share))
+    original = host.order
+
+    def simulated(code, qty):
+        result = original(code, qty)
+        result.price *= 1.0005 if qty > 0 else .9995
+        return result
+
+    host.callbacks["open"].__globals__["order"] = simulated
+    rows = run(root, source, "--m09", end="2026-05-29")["daily"]
+    def compare(x, y, key):
+        if isinstance(y, dict):
+            assert set(x) == set(y), key
+            for k in y:
+                compare(x[k], y[k], key+"."+k)
+        elif isinstance(y, list):
+            for i, (v, w) in enumerate(zip(x, y, strict=True)):
+                compare(v, w, key+"."+str(i))
+        elif isinstance(y, float):
+            assert x == pytest.approx(y, rel=0, abs=1e-9 if abs(y)<1 else 1e-6), key
+        else:
+            assert x == y, key
+
+    for row in rows:
+        day = row["day"]
+        host.call(day,"open")
+        host.call(day,"15:30")
+        actual = json.loads(json.dumps(host.g.last_row))
+        for field in ("day","traded","orders","target","weights","value","ma40","ma100","account","plan"):
+            compare(actual[field], row[field], day+"."+field)
+        if day != rows[-1]["day"]:
+            compare((actual["preview"] or {}).get("notice"), (row["preview"] or {}).get("notice"), day+".notice")
+    assert any(row["account"]["action"] == "restore" for row in rows)
+    assert any(row["account"]["dividends"] for row in rows)
+    assert host.g.closed == rows[-1]["day"]

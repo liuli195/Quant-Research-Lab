@@ -159,3 +159,34 @@ def test_notice(repo_root, monkeypatch, live):
     assert receipt["signal_date"] == "2025-12-30"
     assert receipt["plan_id"] == plan["batch_id"]
     assert "未完成" in receipt["text"] and "剩余" in receipt["text"]
+
+
+@pytest.mark.parametrize("extra, expected", [(0,False), (.001,True)])
+def test_ten_point_boundary(repo_root, monkeypatch, extra, expected):
+    host = Host(repo_root, monkeypatch)
+    host.call("2025-12-31","open")
+    host.call("2025-12-31","15:30")
+    # One asset goes from 1/6 to 13/60 of the index, the other five lose 5pp together.
+    mask = (host.frame.time == "2026-01-05") & (host.frame.code == host.codes[0])
+    host.frame.loc[mask,"open"] = 10*65/47 + extra
+    host.call("2026-01-05","open")
+    host.call("2026-01-05","15:30")
+    assert host.g.last_row["traded"] is expected
+
+
+def test_restart_and_partial_receipt(repo_root, monkeypatch):
+    import pickle
+    host = Host(repo_root, monkeypatch)
+    host.call("2025-12-30","open")
+    api = host.callbacks["open"].__globals__
+    host.g = api["g"] = pickle.loads(pickle.dumps(host.g))
+    count = len(host.orders)
+    host.call("2025-12-30","open")
+    assert len(host.orders) == count
+    host.orders[1].filled -= 100
+    host.call("2025-12-30","15:30")
+    assert host.g.last_row["rejected"]
+    assert any("剩余100股/份" in line for line in host.logs)
+    host.g = api["g"] = pickle.loads(pickle.dumps(host.g))
+    host.call("2025-12-30","15:30")
+    assert len(host.orders) == count
