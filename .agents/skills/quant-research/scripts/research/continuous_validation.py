@@ -6,8 +6,8 @@ from .guard_cli import digest, save, verified
 
 
 def decision(folder,report_path,keys,criteria,*,check_records):
-    from .continuous_batch import grid_header, load
-    from .continuous_ma_report import neighbors
+    from .continuous_batch import grid_header
+    from .continuous_ma_report import build_report, neighbors
     h = verified(folder/"manifest.json")
     grid_header(h)
     screen = verified(report_path)
@@ -18,13 +18,11 @@ def decision(folder,report_path,keys,criteria,*,check_records):
             or set(cases)!=set(h["cases"]) or not stamps or set(stamps)!=set(screen["details"])
             or not h["sample"] and set(stamps)!={str(s) for s in range(1000)}):
         raise ValueError("freeze requires complete matching grid report")
-    markets = {}
-    for seed,proof in stamps.items():
-        markets[seed] = screen["details"][seed]["prices"]
-        if check_records:
-            row = load(folder,h,int(seed))
-            if proof!={"grid":digest(row)} or markets[seed]!=row["market"]["prices"]:
-                raise ValueError("freeze screening evidence mismatch")
+    if check_records:
+        rebuilt = build_report({"grid":(folder,h)},[int(s) for s in stamps],h["sample"])
+        if digest(rebuilt)!=digest(screen):
+            raise ValueError("freeze screening evidence mismatch")
+    markets = {seed:screen["details"][seed]["prices"] for seed in stamps}
     anchors = {k:dict(net=cases[k]["net"],rate=cases[k]["reexit"]["20"]["rate"])
                for k in ("G20-60","G60-120")}
     return dict(grid=str(folder.resolve()),report=str(report_path.resolve()),screen=digest(screen),

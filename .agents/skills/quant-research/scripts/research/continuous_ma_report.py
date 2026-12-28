@@ -184,9 +184,8 @@ def terminal_signals(details):
                    for k,a in d["accounts"].items())}
 
 
-def report(args,header):
-    sources = stages(args,header)
-    seeds = args.seed or list(range(1000))
+def build_report(sources,seeds,sample):
+    header = next(iter(sources.values()))[1]
     if len(set(seeds))!=len(seeds):
         raise ValueError("duplicate seed")
     grid = "grid" in sources or "holdout" in sources
@@ -207,9 +206,9 @@ def report(args,header):
     failures = original_failures(indexed)
     subsets["original_failed"] = [indexed[seed] for seed in failures]
     terminal = terminal_signals(details)
-    if not args.sample and not holdout and "139" not in terminal:
+    if not sample and not holdout and "139" not in terminal:
         raise ValueError("missing terminal signal 139")
-    if not args.sample and (len(subsets["normal"])!=250 or not holdout and len(failures)!=20):
+    if not sample and (len(subsets["normal"])!=250 or not holdout and len(failures)!=20):
         raise ValueError("original failure population mismatch")
     summaries = {k:summarize(subsets[k],keys,pairs) for k in
                  ("normal","stress","sold","ready","short","original_failed")}
@@ -221,11 +220,16 @@ def report(args,header):
         extra["neighbors"] = {k:[b if k==a else a for a,b in pairs if k in (a,b)] for k in keys if k!="base"}
         if holdout and len({d["prices"] for d in details.values()})!=len(details):
             raise ValueError("repeated holdout market")
-        if not args.sample and not holdout and (len(subsets["sold"])!=739 or len(subsets["ready"])!=646):
+        if not sample and not holdout and (len(subsets["sold"])!=739 or len(subsets["ready"])!=646):
             raise ValueError("grid window population mismatch")
-    save(args.out,dict(sample=args.sample,manifests={k:h for k,(_,h) in sources.items()},
+    return dict(sample=sample,manifests={k:h for k,(_,h) in sources.items()},
                        groups=summaries,without=sensitivity(indexed,pairs,holdout),details=details,
-                       original_failures=failures,terminal_signals=terminal,fingerprints=stamps,**extra))
-    if verified(args.out)["fingerprints"]!=stamps:
+                       original_failures=failures,terminal_signals=terminal,fingerprints=stamps,**extra)
+
+
+def report(args,header):
+    data = build_report(stages(args,header),args.seed or list(range(1000)),args.sample)
+    save(args.out,data)
+    if verified(args.out)["fingerprints"]!=data["fingerprints"]:
         raise ValueError("stage report mismatch")
-    return dict(paths=len(seeds),cases=len(keys)-1,sample=args.sample)
+    return dict(paths=len(data["fingerprints"]),cases=len(data["groups"]["all"]["cases"])-1,sample=args.sample)

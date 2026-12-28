@@ -353,6 +353,12 @@ def test_missing_freeze(allocation):
 
 def validate_candidates(root,source):
     keys=["G15-120","G20-100","G20-120","G20-150","G30-120"]
+    screen_path=root/"screen.json"
+    saved=screen_path.read_bytes()
+    alter(screen_path,lambda s:s["groups"]["all"]["cases"]["G20-60"].update(net=-1))
+    assert "screening evidence mismatch" in freeze(root,keys,False)
+    assert not (root/"grid/ma-freeze.json").exists()
+    screen_path.write_bytes(saved)
     plan=freeze(root,keys)
     token=plan["freeze_id"]
     assert len(plan["paths"])==1000 and sum(p["family"]=="normal" for p in plan["paths"])==250
@@ -363,6 +369,11 @@ def validate_candidates(root,source):
     assert (result["new"],result["references"],result["imported"])==(15,3,0)
     assert not validation_batch(root,source,token)["executions"]
     folder=root/"validation"
+    old=folder/"705.json"
+    previous=old.read_bytes()
+    old.write_bytes((root/"grid/705.json").read_bytes())
+    assert "mismatch" in validation_batch(root,source,token,False)
+    old.write_bytes(previous)
     sample=("--sample","--seed","13","--seed","410","--seed","705")
     out=root/"validated.json"
     assert report(root,folder,out,*sample)["cases"]==5
