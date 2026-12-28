@@ -84,3 +84,13 @@ def test_accounts(market):
         assert min(book["cash"]) >= -.005 and 0 <= book["debt"] <= 700000
         assert book["equity"] == pytest.approx(book["assets"]-300000-book["debt"]-sum(book["interest"])+sum(book["paid"]))
         assert all(x["symbol"] != "159985.XSHE" for x in row["orders"] if x["method"] == "finance")
+
+
+@pytest.mark.parametrize("allocation", ["curve_stock"], indirect=True)
+def test_limits(market):
+    root, source = market
+    rows = run(root, source, "--m09", "--limits",
+               '{"broker":300000,"frozen":10000,"per_symbol":{"600900.XSHG":0}}')["daily"]
+    assert 0 < rows[0]["account"]["debt"] <= 290000
+    assert not any(o["method"] == "finance" and o["j"] == 5 for r in rows for o in r["orders"])
+    assert any(r["account"]["dividends"] for r in rows)

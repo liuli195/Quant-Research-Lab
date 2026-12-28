@@ -109,7 +109,7 @@ def funding_amount(scheme):
 
 
 def run(args):
-    if args.ordinary is not None and args.m09 != "accounts":
+    if (args.ordinary is not None or args.limits is not None) and args.m09 != "accounts":
         raise ValueError("ordinary needs m09")
     if args.m09:
         if (not args.until or args.ma or args.facility or args.seed is not None or args.first_cut
@@ -119,6 +119,7 @@ def run(args):
         request = dict(m09=args.m09, snapshot=args.snapshot, start=args.start, until=args.until)
         if args.m09 == "accounts":
             request["ordinary"] = args.ordinary or 0
+            request["limits"] = {} if args.limits is None else args.limits
         result = diagnostic(request)
         save(args.out, result)
         return result["summary"]
@@ -309,6 +310,7 @@ def register_guard(commands):
     source.add_argument("--broker", type=int)
     source.add_argument("--m09", dest="m09", action="store_const", const="accounts")
     cmd.add_argument("--ordinary", type=int)
+    cmd.add_argument("--limits", type=json.loads)
     source.add_argument("--m09-signals", dest="m09", action="store_const", const="signals")
     source.add_argument("--pure-index", action="store_true")
     source.add_argument("--funding")

@@ -99,7 +99,21 @@ def ticket(owner, j, qty, price, method):
 
 class Accounts:
     """Virtual ownership. Real trades are never an input."""
-    def __init__(self, ordinary=0):
+    def __init__(self, ordinary=0, limits=None):
+        limits = {} if limits is None else limits
+        if not isinstance(limits, dict) or set(limits)-{"broker", "frozen", "per_symbol"}:
+            raise ValueError("invalid credit limits")
+        per = limits.get("per_symbol", {})
+        if not isinstance(per, dict) or set(per)-set(SYMBOLS):
+            raise ValueError("invalid security limits")
+        self.ceiling = limits.get("broker", FACILITY)
+        self.reserved = limits.get("frozen", 0)
+        self.caps = [per.get(code, CAP) for code in SYMBOLS]
+        if any(type(x) not in (int,float) or not np.isfinite(x) or x < 0
+               for x in self.caps+[self.ceiling,self.reserved]):
+            raise ValueError("negative or missing credit limit")
+        self.caps[0] = 0
+        self.registered = []
         if not 0 <= ordinary <= 800000:
             raise ValueError("invalid ordinary balance")
         self.cash = [float(ordinary), 800000. - ordinary]
@@ -140,7 +154,11 @@ class Accounts:
         ratio = self.ratio(prices)
         if self.frozen or (ratio is not None and ratio <= 1.5):
             return 0.
-        return max(0., min(CAP-debt, FACILITY-debt, margin))
+        return max(0., min(CAP-debt, FACILITY-debt-self.reserved,
+                           self.ceiling-debt-self.reserved, margin-self.reserved))
+
+    def available_for(self, j):
+        return max(0., self.caps[j]-sum(x[1] for x in self.loans if x[0] == j))
 
     def repay(self, j, proceeds):
         # Related contracts first, then older outstanding balances.
@@ -175,7 +193,7 @@ class Accounts:
         if min(self.cash) < -.005 or self.pos[owner][j] < 0 or self.debt() > CAP+.005:
             raise ValueError("invalid settlement")
 
-    def begin(self, day, splits, dividends):
+    def begin(self, day, splits):
         today = date.fromisoformat(day)
         if self.last and today <= self.last:
             raise ValueError("non-increasing day")
@@ -187,13 +205,8 @@ class Accounts:
             if cursor.day == 1:
                 self.due = [round(v, 2) for v in self.interest]
         self.last = today
-        for j, pay, per_share in dividends:
-            for owner in (0,1):
-                self.rights.append((pay, owner, self.pos[owner][j]*per_share))
-        for pay, owner, amount in self.rights:
-            if pay <= day:
-                self.cash[owner] += amount
-        self.rights = [x for x in self.rights if x[0] > day]
+        self.rights.extend(right for ex, right in self.registered if ex == day)
+        self.registered = [(ex, right) for ex, right in self.registered if ex > day]
         for j, factor in enumerate(splits):
             for positions in self.pos:
                 positions[j] = int(round(positions[j]*factor))
@@ -209,7 +222,14 @@ class Accounts:
                 self.cash[owner] -= amount
                 self.paid[lender] += amount
 
-    def finish(self, prices, signal):
+    def finish(self, prices, signal, dividends=()):
+        for j, ex, pay, per_share in dividends:
+            for owner in (0,1):
+                self.registered.append((ex, (pay, owner, self.pos[owner][j]*per_share)))
+        settled = [x for x in self.rights if x[0] <= signal["day"]]
+        for _, owner, amount in settled:
+            self.cash[owner] += amount
+        self.rights = [x for x in self.rights if x[0] > signal["day"]]
         self.pay()
         preview = [self.interest[0]+300000*.04/365, self.interest[1]+self.debt()*.04/365]
         assets = self.assets(prices)
@@ -219,7 +239,7 @@ class Accounts:
         ratio = self.ratio(prices, True)
         self.frozen = ratio is not None and ratio <= 1.5
         alert = None if not self.frozen else ("risk" if ratio <= 1.3 else "warning")
-        return dict(cash=self.cash[:], positions=deepcopy(self.pos), assets=assets, equity=equity,
+        return dict(dividends=settled, pending=sum(x[2] for x in self.rights), cash=self.cash[:], positions=deepcopy(self.pos), assets=assets, equity=equity,
                     debt=self.debt(), interest=preview, paid=self.paid[:], ratio=ratio, alert=alert,
                     transferable=ratio is None or ratio > 3, capacity=self.capacity(prices),
                     action=action, peak=self.guard.peak, protection_value=value,
@@ -240,11 +260,11 @@ def sell(book, j, quantity, price, orders):
 def purchases(book, prices, needed, orders):
     # Reserve cash for the non-margin instrument first, finance the stock last.
     for owner, method in ((0,"ordinary"), (1,"collateral"), (1,"finance")):
-        for j in range(6):
+        for j in sorted(range(6), key=lambda j: book.available_for(j)):
             if not needed[j] or (method == "finance" and j == 0):
                 continue
             price = prices[j]*1.0005
-            limit = book.capacity(prices) if method == "finance" else book.cash[owner]
+            limit = min(book.capacity(prices), book.available_for(j)) if method == "finance" else book.cash[owner]
             if method == "collateral" and book.debt() < CAP:
                 # Leave enough cash for commissions on the remaining financed lots.
                 limit = max(0., limit - min(110., max(0., dot(needed, prices)-limit)*.00011 + 30))
@@ -314,17 +334,17 @@ def plan(account, bars, scheduled):
         account.weights = scheduled
     action = account.guard.action
     prices = [r[0] for r in bars]
-    assets = account.assets(prices)
+    assets = sum(account.cash) + dot(account.quantity(), prices)
     budget = max(0., assets + account.capacity(prices))
     current = [p*q/budget if budget else 0. for p,q in zip(prices, account.quantity())]
     plan = dict(action=action, budget=budget, before=current, target=account.weights,
                 orders=[], blocked=[], reason="hold")
-    if action == "exit":
-        orders, blocked, _ = attempt(account, bars, 0, True)
-        plan.update(orders=orders, blocked=blocked, target=[0.]*6, reason="exit")
-    elif sum(account.due)-sum(account.paid) > .005:
+    if sum(account.due)-sum(account.paid) > .005:
         raise_interest(deepcopy(account), bars, plan)
         plan.update(reason="payment")
+    elif action == "exit":
+        orders, blocked, _ = attempt(account, bars, 0, True)
+        plan.update(orders=orders, blocked=blocked, target=[0.]*6, reason="exit")
     elif action == "flat":
         plan.update(target=[0.]*6, reason="flat")
     elif action == "restore" or account.retry or (scheduled and adjust(current, scheduled)):
@@ -341,6 +361,10 @@ def plan(account, bars, scheduled):
             else:
                 high = size
             size = (low+high)/2
+        if plan["budget"] and scheduled and action == "hold" and not account.retry:
+            plan["before"] = [p*q/plan["budget"] for p,q in zip(prices, account.quantity())]
+            if not adjust(plan["before"], scheduled):
+                plan.update(reason="hold", orders=[], blocked=[])
     account.retry = ((plan["reason"] == "payment" and (scheduled is not None or account.retry))
                      or bool(plan["blocked"] and (action == "restore" or account.retry)))
     return plan

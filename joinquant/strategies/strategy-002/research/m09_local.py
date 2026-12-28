@@ -39,13 +39,13 @@ def run(request):
     accounts = request["m09"] == "accounts"
     fields = {"m09", "snapshot", "start", "until"}
     if accounts:
-        fields.add("ordinary")
+        fields.update(("ordinary", "limits"))
     if set(request) != fields or request["m09"] not in ("signals", "accounts"):
         raise ValueError("invalid m09 request")
     market = guard_engine.history(request["snapshot"], request["start"], request["until"])
     rows = list(observations(market))
     if accounts:
-        return execute(market, rows, request["ordinary"])
+        return execute(market, rows, request["ordinary"], request["limits"])
     # Cross-check the portable state machine against the original continuous ledger.
     signals = np.zeros((len(rows), 4))
     for i, row in enumerate(rows):
@@ -65,14 +65,15 @@ def run(request):
     return dict(kind="M09-signals/1", daily=rows, summary=dict(days=len(rows)))
 
 
-def execute(market, rows, ordinary):
+def execute(market, rows, ordinary, limits):
     """Use vectorbt's flexible order callback for multiple funding legs per symbol."""
     from scripts.research.local_quant_research.vectorbt_runtime import vbt, nb, OrderStatus
-    book = m09.Accounts(ordinary)
+    book = m09.Accounts(ordinary, limits)
     events = {}
     for j, rec, ex, pay, amount in market.claims:
         payment = str(market.dates[int(pay)].date()) if pay < len(rows) else "9999-12-31"
-        events.setdefault(int(ex), []).append((int(j), payment, float(amount)))
+        events.setdefault(int(rec), []).append((int(j), str(market.dates[int(ex)].date()),
+                                                   payment, float(amount)))
     units = market.units
 
     def order(c):
@@ -80,7 +81,7 @@ def execute(market, rows, ordinary):
         row = rows[i]
         if not c.call_idx:
             split = units[i]/units[i-1] if i else np.ones(6)
-            book.begin(row["day"], split, events.get(i, []))
+            book.begin(row["day"], split)
             row["plan"] = m09.plan(book, market.bars[i].tolist(), row["scheduled"])
             row["orders"] = []
         orders = row["plan"]["orders"]
@@ -104,7 +105,7 @@ def execute(market, rows, ordinary):
         i = c.i
         if not np.allclose(c.last_position.reshape(2,6)*units[i], book.pos, atol=.0001, rtol=0):
             raise ValueError("position mismatch")
-        rows[i]["account"] = book.finish(market.bars[i,:,1].tolist(), rows[i])
+        rows[i]["account"] = book.finish(market.bars[i,:,1].tolist(), rows[i], events.get(i, []))
 
     # Cash and credit are constrained by the virtual subaccounts before order submission.
     vbt.Portfolio.from_order_func(
