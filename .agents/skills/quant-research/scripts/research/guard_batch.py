@@ -192,7 +192,7 @@ def register(commands):
     cmd.add_argument("--matrix97",action="store_true")
     cmd.add_argument("--reentry",action="store_true")
     cmd.add_argument("--first-cut",action="store_true")
-    cmd.add_argument("--ma-stage",choices=tuple("ABC"),action=SingleStage)
+    cmd.add_argument("--ma-stage",choices=("A","B","C","grid"),action=SingleStage)
     cmd.set_defaults(handler=plan)
 
     cmd = commands.add_parser("guard-batch")
@@ -213,7 +213,7 @@ def register(commands):
     cmd.add_argument("--matrix97",action="store_true")
     cmd.add_argument("--reentry",action="store_true")
     cmd.add_argument("--first-cut",action="store_true")
-    cmd.add_argument("--ma-stage",choices=tuple("ABC"),action=SingleStage)
+    cmd.add_argument("--ma-stage",choices=("A","B","C","grid"),action=SingleStage)
     cmd.add_argument("--matrix-report",type=Path)
     cmd.add_argument("--five-report",type=Path)
     cmd.set_defaults(handler=run)

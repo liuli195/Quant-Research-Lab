@@ -84,3 +84,59 @@ def test_period_mapping(allocation,x,y):
     for period in (x,y):
         assert days[-1]["index"][f"ma{period}"] == pytest.approx(
             sum(r["index"]["value"] for r in days[-period:])/period)
+
+
+def test_grid_plan(allocation):
+    root,_ = allocation
+    plan=cli(root,ANALYSIS,"guard-plan","--multiyear","--protected","--ma-stage","grid")
+    assert len(plan["cases"])==56 and plan["logical"]==55000
+    assert (plan["original"],plan["equivalent"],plan["new"])==(3000,13520,38480)
+    assert plan["cases"]["G60-120"]=="C7"
+    assert plan["policies"]["G30-200"]==[30,200]
+
+
+def test_wrong_grid_source(allocation):
+    from scripts.research.guard_cli import save
+    root,_=allocation
+    save(root/"wrong.json",dict(manifests={"B":{}}))
+    msg=run_paths(root,"unused",root/"new",10,"--sample","--seed","1","--protected",
+                  "--ma-stage","grid","--reuse",root/"old","--matrix-report",root/"wrong.json",ok=False)
+    assert "grid requires C report" in msg
+
+
+def grid_batch(root):
+    from test_m09_protected import matrix_sample
+    source = snapshot(root)
+    seeds=("--sample","--seed","13","--seed","410")
+    old,_,expand = matrix_sample(root,source,[13,410])
+    expand(13,410)
+    report(root,old,root/"97.json",*seeds)
+    run_paths(root,source,root/"C",10,*seeds,"--protected","--ma-stage","C",
+              "--reuse",old,"--matrix-report",root/"97.json")
+    report(root,root/"C",root/"C.json",*seeds)
+    def run(ok=True):
+        return cli(root,ANALYSIS,"guard-batch","--multiyear","--start",START,"--snapshot",source,
+                   "--workspace",root/"grid","--years","10",*seeds,"--protected","--ma-stage","grid",
+                   "--reuse",root/"C","--matrix-report",root/"C.json",ok=ok,timeout=900)
+    return source,seeds,run
+
+
+def test_grid_batch(allocation):
+    root,_=allocation
+    source,seeds,run=grid_batch(root)
+    result=run()
+    assert (result["new"],result["original"],result["equivalent"],result["references"])==(52,6,52,2)
+    folder=root/"grid"
+    assert run()["executions"]==0
+    assert replay(root,folder,13,"G15-240")["source"]=="capacity:C"
+    assert replay(root,folder,410,"G20-60")["daily"]==replay(root,root/"C",410,"C5")["daily"]
+    single(root,source,"G15-240",True,"--seed","410")
+    assert replay(root,folder,410,"G15-240")["daily"]==json.loads((root/"G15-240.json").read_bytes())["daily"]
+    (folder/"13.json").rename(root/"backup.json")
+    assert run()["reused"]==1
+    prior = root/"C/13.json"
+    raw=prior.read_bytes()
+    alter(prior,lambda v:v["index"].update(warm=0))
+    assert "mismatch" in run(False)
+    prior.write_bytes(raw)
+    assert run()["reused"]==2
