@@ -175,6 +175,7 @@ def test_grid_batch(allocation):
     prior.write_bytes(raw)
     assert run()["reused"]==4
     grid_report(root,folder,seeds)
+    validate_candidates(root,source)
 
 
 def grid_report(root,folder,seeds):
@@ -298,3 +299,97 @@ def verify_prices(rows,pairs,cases):
             assert value["cost_per_avoided"]==(pytest.approx(-sum(gaps)/fewer) if fewer>0 else None)
             priced |= fewer>0 and sum(gaps)!=0
     assert priced
+
+
+def freeze(root,cases,ok=True):
+    return cli(root,ANALYSIS,"guard-plan","--multiyear","--protected","--ma-stage","holdout",
+               "--reuse",root/"grid","--matrix-report",root/"screen.json","--criteria","no added failures",
+               *(x for key in cases for x in ("--case",key)),ok=ok)
+
+
+def test_candidate_limits(allocation):
+    root,_=allocation
+    for cases in ([],["G10-60"]*5,[f"G{i}-60" for i in range(10)]):
+        assert "5..9" in freeze(root,cases,False)
+
+
+def test_holdout_shocks(allocation):
+    import numpy as np
+    from scripts.research.continuous_paths import scenario, validation_path, stages
+    import pandas as pd
+    dates=pd.bdate_range("2024-01-01","2033-12-31")
+    for seed,field in ((410,"duration"),(412,"loss"),(417,"rhythm")):
+        path=validation_path(seed)
+        base=scenario(10,seed)
+        assert path["rng"]==seed+200000
+        assert path["events"][0].keys()-base["events"][0].keys()=={field}
+        def moves(p):
+            g=np.zeros((len(dates),6))
+            stages(p,dates,g,g.copy())
+            return g[dates.year==2024]
+        old,new=moves(base),moves(path)
+        assert not np.allclose(old,new)
+        if field=="duration":
+            assert (new!=0).any(axis=1).sum()==72
+        elif field=="loss":
+            assert np.expm1(new.sum(axis=0))==pytest.approx([-.24]*6)
+        else:
+            assert (new!=0).tolist()==(old!=0).tolist()
+        if field!="loss":
+            assert old.sum(axis=0)==pytest.approx(new.sum(axis=0))
+
+
+def validation_batch(root,source,token,ok=True,folder="validation"):
+    return run_paths(root,source,root/folder,10,"--protected","--ma-stage","holdout","--sample",
+                     "--seed","13","--seed","410","--seed","705","--reuse",root/"grid",
+                     "--matrix-report",root/"screen.json","--freeze-id",token,ok=ok)
+
+
+def test_missing_freeze(allocation):
+    root,_=allocation
+    assert "freeze" in validation_batch(root,snapshot(root),"invalid",False)
+    assert not (root/"validation").exists()
+
+
+def validate_candidates(root,source):
+    keys=["G15-120","G20-100","G20-120","G20-150","G30-120"]
+    plan=freeze(root,keys)
+    token=plan["freeze_id"]
+    assert len(plan["paths"])==1000 and sum(p["family"]=="normal" for p in plan["paths"])==250
+    assert {p["rng"] for p in plan["paths"]}==set(range(200000,201000))
+    assert freeze(root,keys,False)
+    assert "freeze" in validation_batch(root,source,"0"*64,False)
+    result=validation_batch(root,source,token)
+    assert (result["new"],result["references"],result["imported"])==(15,3,0)
+    assert not validation_batch(root,source,token)["executions"]
+    folder=root/"validation"
+    sample=("--sample","--seed","13","--seed","410","--seed","705")
+    out=root/"validated.json"
+    assert report(root,folder,out,*sample)["cases"]==5
+    data=json.loads(out.read_bytes())
+    assert set(data["periods"])==set(keys)
+    assert len(data["groups"]["all"]["pairs"])==4
+    screen=json.loads((root/"screen.json").read_bytes())
+    assert data["manifests"]["holdout"]["freeze_id"]==token
+    for i in (13,410,705):
+        row=json.loads((folder/f"{i}.json").read_bytes())
+        assert row["path"]==plan["paths"][i]
+        assert row["market"] not in [json.loads((root/f"grid/{s}.json").read_bytes())["market"]
+                                     for s in screen["details"]]
+        assert len({r["market"] for r in row["rows"].values()})==1
+        for name in ("base","G20-120"):
+            replayed=replay(root,folder,i,name)
+            assert replayed["evidence"]["index"]==row["index"]
+    assert report(root,folder,root/"cross.json",*sample,"--ma-join",root/"grid",ok=False)
+    manifest=folder/"manifest.json"
+    original=manifest.read_bytes()
+    alter(manifest,lambda h:h["cases"].pop(keys[0]))
+    assert validation_batch(root,source,token,False)
+    manifest.write_bytes(original)
+    frozen=root/"grid/ma-freeze.json"
+    raw=frozen.read_bytes()
+    alter(frozen,lambda h:h["anchors"]["G20-60"].update(net=0))
+    assert "freeze" in validation_batch(root,source,token,False)
+    assert "freeze" in replay(root,folder,13,"base",ok=False)
+    frozen.write_bytes(raw)
+    assert validation_batch(root,source,token,False,"grid")

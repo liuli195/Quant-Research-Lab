@@ -141,6 +141,8 @@ def validate_mode(args):
 
 def plan(args):
     validate_mode(args)
+    if args.ma_stage!="holdout" and any(v is not None for v in (args.case,args.criteria,args.reuse,args.matrix_report)):
+        raise ValueError("unexpected freeze arguments")
     if args.reentry and (args.matrix97 or not args.protected):
         raise ValueError("reentry requires protected mode alone")
     if args.matrix97 and not args.protected:
@@ -148,6 +150,9 @@ def plan(args):
     if args.protected:
         if not args.multiyear or args.funding or args.calibration:
             raise ValueError("protected plan requires multiyear only")
+        if args.ma_stage=="holdout":
+            from .continuous_validation import freeze
+            return freeze(args)
         from .continuous_batch import protection_plan
         return protection_plan(args.matrix97,args.reentry,args.first_cut,args.ma_stage)
     if args.multiyear:
@@ -192,7 +197,11 @@ def register(commands):
     cmd.add_argument("--matrix97",action="store_true")
     cmd.add_argument("--reentry",action="store_true")
     cmd.add_argument("--first-cut",action="store_true")
-    cmd.add_argument("--ma-stage",choices=("A","B","C","grid"),action=SingleStage)
+    cmd.add_argument("--ma-stage",choices=("A","B","C","grid","holdout"),action=SingleStage)
+    cmd.add_argument("--case",action="append")
+    cmd.add_argument("--criteria",action=SingleStage)
+    cmd.add_argument("--reuse",type=Path)
+    cmd.add_argument("--matrix-report",type=Path)
     cmd.set_defaults(handler=plan)
 
     cmd = commands.add_parser("guard-batch")
@@ -213,8 +222,9 @@ def register(commands):
     cmd.add_argument("--matrix97",action="store_true")
     cmd.add_argument("--reentry",action="store_true")
     cmd.add_argument("--first-cut",action="store_true")
-    cmd.add_argument("--ma-stage",choices=("A","B","C","grid"),action=SingleStage)
+    cmd.add_argument("--ma-stage",choices=("A","B","C","grid","holdout"),action=SingleStage)
     cmd.add_argument("--matrix-report",type=Path)
+    cmd.add_argument("--freeze-id",action=SingleStage)
     cmd.add_argument("--five-report",type=Path)
     cmd.set_defaults(handler=run)
     replay = commands.add_parser("guard-replay")
@@ -270,6 +280,8 @@ def reproduce(args):
 
 def run(args):
     validate_mode(args)
+    if (args.ma_stage=="holdout")!=(args.freeze_id is not None):
+        raise ValueError("freeze-id required for holdout only")
     if bool(args.ma_stage or args.first_cut or args.reentry)!=bool(args.matrix_report) or args.reentry and (not args.protected or args.matrix97):
         raise ValueError("reentry or first-cut requires protected mode and matrix-report")
     if args.matrix97 != bool(args.five_report) or (args.matrix97 and not args.protected):

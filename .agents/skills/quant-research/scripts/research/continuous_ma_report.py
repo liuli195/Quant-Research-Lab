@@ -11,10 +11,14 @@ from .guard_report import average
 
 
 def stages(args, header):
-    if header["ma_stage"]=="grid" and args.ma_join:
+    if header["ma_stage"] in ("grid","holdout") and args.ma_join:
         raise ValueError("grid report requires one batch")
     if args.calibration or header.get("calibration"):
         raise ValueError("unexpected calibration")
+    if header["ma_stage"]=="holdout":
+        from .continuous_validation import verify
+        verify(header)
+        return {"holdout":(args.workspace,header)}
     sources = {}
     for folder in [args.workspace, *(args.ma_join or [])]:
         h = header if folder==args.workspace else verified(folder/"manifest.json")
@@ -58,7 +62,7 @@ def cycles(episodes, calendar):
 
 
 def matched(sources, seed):
-    grid = "grid" in sources
+    grid = "grid" in sources or "holdout" in sources
     stamps, rows, aliases = {}, {}, {}
     common = None
     for stage,(folder,h) in sources.items():
@@ -90,6 +94,7 @@ def matched(sources, seed):
     details = dict(first=first,last=record["calendar"][-1],ready=enough,index=record["index"],equivalent=aliases,
                    family=record["path"]["family"],accounts={})
     if grid:
+        details["prices"] = record["market"]["prices"]
         details["events"] = record["path"]["events"]
     for name,r in rows.items():
         details["accounts"][name] = dict(
@@ -152,12 +157,15 @@ def summarize(rows, keys, pairs, bootstrap=False):
     return stats
 
 
-def sensitivity(indexed,pairs):
+def sensitivity(indexed,pairs,holdout):
     output = {}
     for a,b in pairs:
         top = max(indexed,key=lambda s:indexed[s][a]["net"]-indexed[s][b]["net"])
         results = {}
-        for label,skip in (("best",{top}),("763",{"763"}),("799",{"799"}),("763+799",{"763","799"})):
+        omissions = [("best",{top})]
+        if not holdout:
+            omissions.extend([("763",{"763"}),("799",{"799"}),("763+799",{"763","799"})])
+        for label,skip in omissions:
             remaining = [r for seed,r in indexed.items() if seed not in skip]
             if remaining and skip<=indexed.keys():
                 results[label] = dict(excluded=sorted(skip),**balance(remaining,a,b))
@@ -181,8 +189,9 @@ def report(args,header):
     seeds = args.seed or list(range(1000))
     if len(set(seeds))!=len(seeds):
         raise ValueError("duplicate seed")
-    grid = "grid" in sources
-    keys = ["base",*GRID] if grid else ["base"]+[k for k in MA if k[0] in sources]
+    grid = "grid" in sources or "holdout" in sources
+    holdout = "holdout" in sources
+    keys = ["base"]+[k for k in GRID if k in header["cases"]] if grid else ["base"]+[k for k in MA if k[0] in sources]
     pairs = list(neighbors(keys) if grid else contrasts(keys))
     indexed,details,stamps = {},{},{}
     subsets = defaultdict(list)
@@ -198,9 +207,9 @@ def report(args,header):
     failures = original_failures(indexed)
     subsets["original_failed"] = [indexed[seed] for seed in failures]
     terminal = terminal_signals(details)
-    if not args.sample and "139" not in terminal:
+    if not args.sample and not holdout and "139" not in terminal:
         raise ValueError("missing terminal signal 139")
-    if not args.sample and (len(subsets["normal"])!=250 or len(failures)!=20):
+    if not args.sample and (len(subsets["normal"])!=250 or not holdout and len(failures)!=20):
         raise ValueError("original failure population mismatch")
     summaries = {k:summarize(subsets[k],keys,pairs) for k in
                  ("normal","stress","sold","ready","short","original_failed")}
@@ -210,10 +219,12 @@ def report(args,header):
         summaries["unsold"] = summarize(subsets["unsold"],keys,pairs)
         extra["periods"] = {k:GRID[k] for k in keys if k!="base"}
         extra["neighbors"] = {k:[b if k==a else a for a,b in pairs if k in (a,b)] for k in keys if k!="base"}
-        if not args.sample and (len(subsets["sold"])!=739 or len(subsets["ready"])!=646):
+        if holdout and len({d["prices"] for d in details.values()})!=len(details):
+            raise ValueError("repeated holdout market")
+        if not args.sample and not holdout and (len(subsets["sold"])!=739 or len(subsets["ready"])!=646):
             raise ValueError("grid window population mismatch")
     save(args.out,dict(sample=args.sample,manifests={k:h for k,(_,h) in sources.items()},
-                       groups=summaries,without=sensitivity(indexed,pairs),details=details,
+                       groups=summaries,without=sensitivity(indexed,pairs,holdout),details=details,
                        original_failures=failures,terminal_signals=terminal,fingerprints=stamps,**extra))
     if verified(args.out)["fingerprints"]!=stamps:
         raise ValueError("stage report mismatch")

@@ -3,12 +3,13 @@ import time
 from datetime import date
 from pathlib import Path
 from math import floor, fsum
+from . import continuous_validation as validation
 from . import continuous_first_cut as decline
 from .continuous_checks import metrics, validate, protection_history, exit_totals, recovery_examples, PRINCIPAL
 
 from .guard_cli import diagnostic, digest, save, verified
 from .guard_batch import identity, matrix, policies
-from .continuous_paths import END, SOURCE, MA, GRID, fingerprint, generate, scenario
+from .continuous_paths import END, SOURCE, MA, GRID, fingerprint, generate, scenario, validation_path
 
 
 FIXED = {0:"A",350000:"B",700000:"C"}
@@ -340,13 +341,13 @@ def worker(request,strategy):
             summary.update(metrics(result,not path["years"],request["calibrate"]))
             item = dict(summary,proof=digest(summary))
             if protected and key==BASE:
-                if item["proof"]!=request["expected"][str(path["seed"])]:
+                if (ma!="holdout" or request.get("detail")) and item["proof"]!=request["expected"][str(path["seed"])]:
                     raise ValueError("reference market or ledger mismatch")
                 shadow = strategy.shadow(market,result)
                 if ma:
                     reference = result
                     index = strategy.index(market)
-                    unchanged = "cut:A" in unaffected(float((1-shadow[:,0]/shadow[:,1]).max()))
+                    unchanged = ma!="holdout" and "cut:A" in unaffected(float((1-shadow[:,0]/shadow[:,1]).max()))
                 if request.get("first_cut"):
                     reference = result
                     window = decline.period(reference["daily"],shadow)
@@ -457,6 +458,8 @@ def index_proof(row):
 
 
 def aliases_for(row, header):
+    if header.get("ma_stage")=="holdout":
+        return {}
     aliases = unaffected(row["audit"][BASE]["portfolio_drawdown"])
     if header.get("ma_stage")=="grid":
         return {k:BASE for k in GRID if k not in GRID_REUSE} if "cut:A" in aliases else {}
@@ -501,6 +504,10 @@ def check_reference(row, prior, header):
 
 def load(folder,header,seed):
     row = verified(folder/f"{seed}.json")
+    if header.get("ma_stage")=="holdout":
+        check(row,header,validation_path(seed))
+        validation.check_path(row,header)
+        return row
     check(row,header,scenario(header["years"],seed,header["calibrate"]))
     if header.get("first_cut") or header.get("ma_stage"):
         check_reference(row,matrix_record(header,seed),header)
@@ -522,6 +529,8 @@ def load(folder,header,seed):
 
 
 def reproduce(args,header):
+    if header.get("ma_stage")=="holdout":
+        validation.verify(header)
     record = load(args.workspace,header,args.seed)
     key = header["cases"][args.case]
     request = dict(header,cases={args.case:key})
@@ -593,10 +602,13 @@ def run(args):
     keys = args.case or list(cases)
     if len(set(seeds))!=len(seeds) or len(set(keys))!=len(keys):
         raise ValueError("duplicate seed or case")
-    paths = [scenario(args.years,s,args.calibrate) for s in seeds]
+    holdout = args.ma_stage=="holdout"
+    paths = [validation_path(s) if holdout else scenario(args.years,s,args.calibrate) for s in seeds]
     header = dict(multiyear=True,calibrate=args.calibrate,start=args.start,snapshot=args.snapshot,cost=args.cost,
                   years=args.years,sample=args.sample,sources=identity(),cases={k:cases[k] for k in keys})
-    if args.reentry or args.first_cut or args.ma_stage:
+    if holdout:
+        validation.attach(header,args)
+    elif args.reentry or args.first_cut or args.ma_stage:
         attach_matrix(header,args)
     elif args.matrix97:
         attach_five(header,args)
@@ -631,7 +643,7 @@ def run(args):
         chunk = todo[i:i+8]
         pending = iter(chunk)
         request = header
-        if args.first_cut or args.reentry or args.ma_stage:
+        if not holdout and (args.first_cut or args.reentry or args.ma_stage):
             imported = {p["seed"]:matrix_record(header,p["seed"]) for p in chunk}
             request = dict(header,expected={str(k):v["rows"][BASE]["proof"] for k,v in imported.items()})
             if args.ma_stage=="grid":
@@ -644,7 +656,7 @@ def run(args):
             imported = {p["seed"]:five_record(header,p["seed"]) for p in chunk}
             request = dict(header,cases=EXTRA,
                            expected={str(k):v["rows"][BASE]["proof"] for k,v in imported.items()})
-        elif args.protected:
+        elif args.protected and not holdout:
             originals = {str(p["seed"]):baseline(header,p["seed"]) for p in chunk}
             request = dict(header,expected={k:v["proof"] for k,v in originals.items()})
         def checkpoint(record,sources):
@@ -680,7 +692,9 @@ def run(args):
             if args.first_cut or args.ma_stage:
                 row["equivalent"] = aliases_for(row,header)
             check(row,header,path)
-            if args.first_cut or args.ma_stage:
+            if holdout:
+                validation.check_path(row,header)
+            elif args.first_cut or args.ma_stage:
                 equivalent += check_reference(row,imported[path["seed"]],header)
             elif args.protected and not args.matrix97 and not args.reentry:
                 original = originals[str(path["seed"])]

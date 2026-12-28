@@ -47,6 +47,22 @@ def scenario(years, seed, calibration=False):
                 family=family, years=years, events=events)
 
 
+def validation_path(seed):
+    path = scenario(10,seed)
+    path["rng"] = seed+200000
+    durations = {"fast":24,"slow":144,"two":72,"three":72,"stocks_bond":72}
+    losses = {"all":-.24,"drift":-.15,"late":-.24}
+    for event in path["events"]:
+        shape = event["family"]
+        if shape in durations:
+            event["duration"] = durations[shape]
+        elif shape in losses:
+            event["loss"] = losses[shape]
+        elif shape in ("false","rebound","repeat"):
+            event["rhythm"] = .70  # first half receives 70% of the same total log gain
+    return path
+
+
 def design():
     return dict(logical=48096,runs=46092, core=44088, reference=4008, source=SOURCE,
                 paths={str(y):[scenario(y,s) for s in range(1000)] for y in (5,10)},
