@@ -402,7 +402,8 @@ class Financing(allocation.Allocation):
                                          for k in "HIJ"} for n in (500000,800000)})
         if request.get("until"):
             ma = request.get("ma")
-            if "ma" in request and (not ma or "guard" in request or
+            if "ma" in request and (not ma or
+                    set(request)-{"start","until","snapshot","cost","funding","facility","ma","seed"} or
                     (request["funding"],request["facility"],request["cost"]) != ("C","capacity","normal")):
                 raise ValueError("invalid ma protection")
             if "guard" in request and (

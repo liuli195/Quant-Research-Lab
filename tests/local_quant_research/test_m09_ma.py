@@ -100,9 +100,10 @@ def test_restore(allocation, case):
             "--funding","C","--facility","capacity","--ma",case,"--out",out)
     cli(root, LOCAL, *args, timeout=240)
     import json
-    days = json.loads(out.read_bytes())["daily"]
+    days = cli(root, LOCAL,"guard-read","--source",out,timeout=240)["daily"]
+    assert cli(root, LOCAL,"guard-verify","--source",out,timeout=240)["verified"]
     flat = next(i for i,d in enumerate(days) if i and not d["held"] and days[i-1]["held"])
-    assert days[flat-1]["guard"]["action"] == -1
+    assert days[flat-1]["guard"]["action"] == -1 and days[flat]["day"] == "2026-01-07"
     index = {"A1":0,"A2":1,"A3":2,"A4":3,"B1":4,"B2":5,"B3":6}
     n = index[case] if case in index else int(case[1])-1
     x,y = [(0,20),(0,60),(0,100),(0,120),(20,60),(20,120),(60,120)][n]
@@ -118,12 +119,18 @@ def test_restore(allocation, case):
         assert buy["bought"] and buy["drawn"] and not days[signal]["held"]
         assert buy["guard"]["peak"] == max(days[signal]["guard"]["value"],buy["guard"]["value"])
     if case == "A1":
-        assert cli(root, LOCAL,"guard-verify","--source",out,timeout=240)["verified"]
+        original = root/"original.json"
+        cli(root,LOCAL,*args[:-4],"--first-cut","A","--out",original,timeout=240)
+        before = json.loads(original.read_bytes())["daily"]
+        assert [r["equity"] for r in days[:flat+1]] == [r["equity"] for r in before[:flat+1]]
+        assert not before[flat]["held"]
         assert "ma" in cli(root, LOCAL,*args,"--wait","20",ok=False)
+        alter(out, lambda r:r["request"].update(wait=20))
+        assert "invalid ma" in cli(root, LOCAL,"guard-verify","--source",out,ok=False)
 
 
-@pytest.mark.parametrize("case", ["A1","C1"])
-def test_same_close_and_retry(allocation, case):
+@pytest.mark.parametrize("case,drop", [("A1","12"),("A1","13"),("C1","13")])
+def test_same_close_and_retry(allocation, case, drop):
     import json
     from test_allocation import STOCK
     from test_m09_protected import revise_prices
@@ -137,7 +144,7 @@ def test_same_close_and_retry(allocation, case):
             return
         price = last.get(symbol,float(row["open"]))
         blocked = day=="2026-01-09" or (day=="2026-01-12" and symbol==STOCK)
-        change = 1.25 if day=="2026-01-08" else .87 if day=="2026-01-13" else 1.
+        change = 1.25 if day=="2026-01-08" else .87 if day=="2026-01-"+drop else 1.
         row.update(open=price, close=price*change, pre_close=price, low_limit=price*.7,low=price*.75,
                    high_limit=price if blocked else price*1.3, high=price if blocked else price*1.26)
         last[symbol] = row["close"]
@@ -153,5 +160,8 @@ def test_same_close_and_retry(allocation, case):
         return
     assert d["08"]["guard"]["action"]==1 and not d["09"]["bought"] and d["09"]["rejected"]
     assert d["12"]["bought"] and d["12"]["rejected"] and d["12"]["drawn"]
+    if drop=="12":
+        assert d["12"]["guard"]["action"] == -1 and not d["13"]["held"]
+        return
     assert d["13"]["bought"] and d["13"]["guard"]["peak"] == d["09"]["guard"]["value"]
     assert d["13"]["guard"]["action"] == -1 and not d["14"]["held"]
