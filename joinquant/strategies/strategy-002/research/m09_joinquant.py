@@ -65,7 +65,6 @@ def observe(day, bars):
     target = None
     if len(g.valid) == 100 and (g.index.weights is None or not same_week(day,g.previous_day)):
         target, _, _ = m09.allocation(g.valid)
-    signal = g.index.step(day, ref, opening, close, target) if len(g.valid)==100 else None
     if g.previous is None:
         g.factor = np.ones(6)
     else:
@@ -78,6 +77,7 @@ def observe(day, bars):
         if np.any(abs(expected-ref) > np.array([.0005001]*5+[.005001])):
             raise ValueError("unverified corporate action " + day)
         g.factor *= g.previous/ref
+    signal = g.index.step(day, ref, opening, close, target) if len(g.valid)==100 else None
     if not paused.any():
         g.valid = g.valid[-99:]+[(close*g.factor).tolist()]
     g.previous, g.previous_day = close, day
@@ -114,9 +114,33 @@ def on_open(context):
     book.begin(day, [SPLITS.get(day, {}).get(j,1) for j in range(6)])
     plan = m09.plan(book, bars, g.weekly)
     g.book, g.opened, g.plan, g.requests = book, day, plan, []
+    # Never fund purchases from assumed sale proceeds. Reserve pending buys at
+    # their planned cost and stop new purchases on any sale shortfall.
+    available = deepcopy(book)
+    prices_now = [bar[0] for bar in bars]
+    shortfall = False
     for leg in plan["orders"]:
+        if leg["qty"] > 0:
+            required = leg["amount"] + leg["fee"]
+            if leg["method"] == "finance":
+                funded = (available.capacity(prices_now) >= required and
+                          available.available_for(leg["j"]) >= leg["amount"] and
+                          available.cash[1] >= leg["fee"])
+            else:
+                funded = available.cash[leg["owner"]] >= required
+            if shortfall or not funded:
+                g.requests.append((leg, None))
+                continue
         result = order(leg["symbol"], leg["qty"])
         g.requests.append((leg, result.order_id if result is not None else None))
+        if leg["qty"] < 0:
+            if result is None or abs(result.filled) != -leg["qty"]:
+                shortfall = True
+            else:
+                available.fill(m09.ticket(leg["owner"], leg["j"], leg["qty"],
+                                          float(result.price), leg["method"]))
+        elif result is not None:
+            available.fill(leg)
 
 
 def reconcile():

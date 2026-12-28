@@ -95,3 +95,32 @@ def test_same_week_stop_and_missing_bar(repo_root, monkeypatch):
     host.call("2026-01-06","open")
     with pytest.raises(ValueError, match="incomplete"):
         host.call("2026-01-06","15:30")
+
+
+def test_retry_corrected_reference(repo_root, monkeypatch):
+    h = Host(repo_root, monkeypatch)
+    h.call("2025-12-30", "open")
+    n = len(h.g.index.closes)
+    today = h.frame.time == "2025-12-30"
+    h.frame.loc[today, "pre_close"] = 8
+    with pytest.raises(ValueError, match="unverified"):
+        h.call("2025-12-30","15:30")
+    h.frame.loc[today, "pre_close"] = 10
+    h.call("2025-12-30","15:30")
+    assert len(h.g.index.closes) == n+1
+
+
+def test_rejected_sale(repo_root, monkeypatch):
+    h = Host(repo_root, monkeypatch)
+    h.call("2025-12-31","open")
+    h.call("2025-12-31","15:30")
+    h.frame.loc[(h.frame.time == "2026-01-05") & (h.frame.code == h.codes[0]),"open"] = 40
+    attempts = []
+
+    def reject(symbol, qty):
+        attempts.append(qty)
+        return None
+
+    h.callbacks["open"].__globals__["order"] = reject
+    h.call("2026-01-05","open")
+    assert attempts and max(attempts) < 0
