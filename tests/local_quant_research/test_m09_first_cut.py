@@ -56,6 +56,8 @@ def test_blocked_exit(allocation):
         return cli(root, LOCAL, "guard-read", "--source", out)["daily"]
     days = account(END)
     i = next(i for i,d in enumerate(days) if d["day"]=="2026-01-07")
+    assert days[i-1]["guard"]["action"] == -1 and days[i-1]["guard"]["cap"] == 0
+    assert days[i]["rejected"] and not days[i]["sold"] and days[i+1]["sold"]
     assert days[i]["held"] and days[i]["guard"]["flat"] == -1
     assert not days[i+1]["held"] and days[i+1]["guard"]["flat"] == i+1
     assert any(d["bank_paid"] for d in days[i:])
