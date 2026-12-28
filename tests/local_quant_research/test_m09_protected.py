@@ -431,3 +431,266 @@ def test_matrix_report(allocation):
     (folder/"1.json").write_bytes(raw)
     report(root,folder,root/"again.json",*args)
     assert out.read_bytes() == (root/"again.json").read_bytes()
+
+
+@pytest.mark.parametrize("rule,confirm", [(2,10),(2,20),(6,10),(6,20)])
+def test_reentry(allocation, rule, confirm):
+    root, _ = allocation
+    last = {}
+    def rebound(r):
+        if rule==6 and "2025-12-17" <= r["date"] < "2026-01-07":
+            price = last.get(r["security"],float(r["open"]))
+            change = .93 if r["date"]<="2025-12-18" else 1.06
+            r.update(pre_close=price, open=price, low=price*.91, high=price*1.08,
+                     low_limit=price*.9, high_limit=price*1.1, close=price*change)
+            last[r["security"]] = r["close"]
+            return
+        if r["date"] < "2026-01-07":
+            return
+        price = last.get(r["security"], float(r["open"]))
+        r.update(pre_close=price, open=price, low=price, high=price*1.08,
+                 low_limit=price*.9, high_limit=price*1.1, close=price*1.06)
+        if rule==2 and confirm==10 and r["date"]=="2026-01-23":
+            r.update(high_limit=price,high=price,close=price)
+        last[r["security"]] = r["close"]
+    revise_prices(root, rebound)
+    out = root/"confirmed.json"
+    args = ("guard-run","--snapshot",snapshot(root),"--start",START,"--until",END,
+            "--funding","C","--facility","capacity","--rule",str(rule),"--line","8",
+            "--confirm",str(confirm),"--out",out)
+    cli(root, LOCAL, *args)
+    days = cli(root, LOCAL, "guard-read", "--source",out)["daily"]
+    flat = next(i for i,d in enumerate(days) if d["guard"].get("exit_index")==i)
+    assert days[flat]["guard"]["streak"] == 0
+    buy = next(i for i in range(flat+1,len(days)) if days[i]["bought"])
+    decision = next(i for i in range(flat,len(days)) if days[i]["guard"]["action"]==1)
+    assert days[decision]["guard"]["streak"] == confirm
+    if rule==6:
+        assert days[flat]["day"] < "2026" <= days[buy]["day"]
+    if rule==2 and confirm==10:
+        assert days[decision+1]["guard"]["exit_index"] == flat and buy==decision+2
+    else:
+        assert buy==decision+1
+    assert not days[buy]["drawn"]
+    assert days[buy]["guard"]["exit_index"] == -1
+    assert cli(root, LOCAL, "guard-verify","--source",out)["verified"]
+    assert "confirmation" in cli(root,LOCAL,*args,"--wait","20",ok=False)
+
+
+def recovery_days(root, source, rule, wait=0, confirm=None, end=END):
+    import json
+    out = root/f"{rule}-{wait}-{confirm}-{end}.json"
+    extra = ("--confirm",str(confirm)) if confirm else ()
+    cli(root,LOCAL,"guard-run","--snapshot",source,"--start",START,"--until",end,
+        "--funding","C","--facility","capacity","--rule",str(rule),"--line","8",
+        "--wait",str(wait),"--defer","0",*extra,"--out",out)
+    return json.loads(out.read_bytes())["daily"]
+
+
+@pytest.mark.parametrize("rule,wait", [(2,0),(2,20),(6,0),(6,20)])
+def test_prior_accounts(allocation,rule,wait):
+    import hashlib, json
+    root, _ = allocation
+    source = snapshot(root)
+    days = recovery_days(root,source,rule,wait)
+    stamp = hashlib.sha256(json.dumps(days,sort_keys=True).encode()).hexdigest()
+    # Daily ledgers from the unchanged b3d556f strategy on this fixture.
+    expected = {
+        (2, 0): "506e08fe87efdb0fa11c1f9b0b88116baf13dc0eac4e629120f374ed1356dd7e",
+        (2, 20): "51d6455844fc0706ed737cc98f654a69cc38dddf31000593bfa034ae6d637347",
+        (6, 0): "ac8dae4daa5151e97325119a4e5161868a6faf70fce80bdf6437ce084e580f1c",
+        (6, 20): "f1a5c80358ea4d855df0a10bf29e8b9663a6ec98bae135ffb2d1f5ef146ff942",
+    }
+    assert stamp == expected[rule,wait]
+    before = recovery_days(root,source,rule,confirm=10 if wait==0 else 20,end="2025-12-31")
+    assert before == days[:len(before)]
+
+
+@pytest.mark.parametrize("flat_market",[False,True,"slope"])
+def test_clock_checks(allocation,flat_market):
+    root,_ = allocation
+    last = {}
+    def change(r):
+        day = r["date"]
+        if day < "2026-01-07":
+            return
+        px = last.get(r["security"],float(r["open"]))
+        if flat_market is True and day > "2026-01-07":
+            r.update(paused=1,high=px,low=px,open=px,close=px,pre_close=px)
+            return
+        move = 1 if flat_market else (.91 if "2026-01-12"<=day<="2026-01-15" or
+                                      "2026-05-06"<=day<="2026-05-20" else (1.07 if day<"2026-01-12" else 1.024))
+        if flat_market=="slope":
+            move = .98 if day < "2026-02-02" else 1.009
+        if not flat_market and day>"2026-06-17":
+            move=1.008
+        r.update(pre_close=px,open=px,high=px*1.09,low=px*.91,low_limit=px*.9,
+                 high_limit=px*1.1,close=px*move)
+        last[r["security"]] = r["close"]
+    revise_prices(root,change)
+    source = snapshot(root)
+    days = recovery_days(root,source,6,confirm=20)
+    guards = [d["guard"] for d in days]
+    exits = [i for i,g in enumerate(guards) if g.get("exit_index")==i]
+    import pandas as pd
+    ref = pd.Series([g["reference"] for g in guards])
+    mean = ref.rolling(120).mean()
+    if flat_market=="slope":
+        assert any(g.get("streak",0)>=20 and not g["trend"] and g["action"]==0 for g in guards)
+        return
+    if flat_market:
+        equal = [i for i in range(620,len(days)) if ref[i]==mean[i]]
+        assert equal and all(not guards[i]["above"] and guards[i]["streak"]==0 for i in equal)
+        return
+    assert len(exits)==2 and all(guards[i]["streak"]==0 for i in exits)
+    assert any(g.get("streak",0)>0 and not nxt["above"] and nxt["streak"]==0
+               for g,nxt in zip(guards,guards[1:]) if g.get("exit_index",-1)>=0)
+    inside_buffer = []
+    for start in exits:
+        streak = 0
+        for i in range(start+1,len(days)):
+            if days[i]["bought"]:
+                break
+            streak = streak+1 if ref[i]>mean[i] else 0
+            assert guards[i]["streak"]==streak
+            peak = max(1500000,ref[:start].max())
+            if streak>=20 and mean[i]>mean[i-20]:
+                if .92 <= ref[i]/peak < .93:
+                    inside_buffer.append(i)
+                    assert guards[i]["action"]==0
+            if guards[i]["action"]==1:
+                assert streak>=20 and mean[i]>mean[i-20]
+    assert inside_buffer
+    prefix = recovery_days(root,source,6,confirm=20,end="2026-05-29")
+    assert prefix==days[:len(prefix)]
+
+
+def test_recovery_plan(allocation):
+    root,_ = allocation
+    plan = cli(root, ANALYSIS, "guard-plan","--multiyear","--protected","--reentry")
+    assert (plan["logical"],plan["imported"],plan["new"],plan["references"])==(8000,4000,4000,1000)
+    assert plan["cases"]["A"]=="capacity:C" and len(plan["cases"])==9
+    assert "requires" in cli(root,ANALYSIS,"guard-plan","--reentry",ok=False)
+    folder = root/"duplicate"
+    folder.mkdir()
+    (folder/"manifest.json").write_text('{"cases":{"01":"X","01":"Y"}}')
+    assert "duplicate" in cli(root,ANALYSIS,"guard-replay","--workspace",folder,
+                              "--seed","1","--case","01",ok=False)
+
+
+def test_recovery_batch(allocation):
+    import json
+    from test_multiyear import report,run_paths,replay
+    root,_ = allocation
+    source = snapshot(root)
+    matrix,_,expand = matrix_sample(root,source,[13,405])
+    expand(13,405)
+    proof,folder = root/"old97.json",root/"reentry"
+    args = ("--sample","--seed","13","--seed","405")
+    report(root,matrix,proof,*args)
+    def run(dest=folder,ok=True):
+        return run_paths(root,source,dest,10,*args,"--protected","--reentry",
+                         "--reuse",matrix,"--matrix-report",proof,ok=ok)
+    raw = (matrix/"13.json").read_bytes()
+    assert "separate" in run(matrix,False)
+    counts = run()
+    assert counts["references"]==2 and counts["imported"]==8
+    assert counts["new"]+counts["equivalent"]==8 and counts["equivalent"]>=4
+    assert run()["executions"]==0 and (matrix/"13.json").read_bytes()==raw
+    original = (folder/"405.json").rename(root/"detached.json")
+    assert run()["completed"]==1 and original.read_bytes()==(folder/"405.json").read_bytes()
+    partial = json.loads((folder/"13.json").read_bytes())
+    assert partial["audit"]["E"]["triggered"] and not partial["audit"]["E"]["episodes"]
+    assert not partial["audit"]["70-2-8-0-0"]["triggered"]
+    assert partial["equivalent"]=={"R2-10":"70-2-8-0-0","R2-20":"70-2-8-0-0","R6-10":"E","R6-20":"E"}
+    assert not json.loads(original.read_bytes())["equivalent"]
+    for first,second,old in (("03","04","01"),("07","08","05")):
+        expected = replay(root,folder,13,old)["daily"]
+        if old=="05":
+            assert_partial_sale(expected)
+        for key in (first,second):
+            assert replay(root,folder,13,key)["daily"]==expected
+    assert any(d["guard"].get("exit_index",-1)>=0 for d in replay(root,folder,405,"08")["daily"])
+    alter(matrix/"13.json",lambda d:d["rows"].pop("E"))
+    assert "mismatch" in run(ok=False)
+    (matrix/"13.json").write_bytes(raw)
+    assert run()["reused"]==2
+    out = root/"recovery.json"
+    report(root,folder,out,*args)
+    result = json.loads(out.read_bytes())
+    all_paths = result["groups"]["all"]
+    assert len(all_paths["pairs"])==24 and len(all_paths["cases"])==9
+    assert {"03/01","04/02","07/05","08/06","08/04"}<=all_paths["pairs"].keys()
+    assert result["groups"]["stress"]["cases"]["08"]["paths"]==1
+    assert result["common"]["06"]["cases"]["08"]["paths"]==1
+    assert result["groups"]["normal"]["cases"]["08"]["reexit"]["5"]["rate"] is None
+    events = json.loads(original.read_bytes())["path"]["events"]
+    assert set(result["by_shock"])=={event["family"] for event in events}
+    for comparison in result["by_shock"].values():
+        assert len(comparison["pairs"])==24 and comparison["cases"]["08"]["paths"]==1
+    check_recovery(result,json.loads(original.read_bytes()),partial)
+    previous = json.loads(proof.read_bytes())["groups"]["all"]["cases"]
+    for key in ("01","02","05","06"):
+        old = previous[result["manifest"]["cases"][key]]
+        assert all(all_paths["cases"][key][k]==v for k,v in old.items())
+    fresh = root/"rebuilt.json"
+    saved = (folder/"405.json").read_bytes()
+    alter(folder/"405.json",lambda d:d["rows"].pop("R6-20"))
+    assert "mismatch" in report(root,folder,fresh,*args,ok=False)
+    (folder/"405.json").write_bytes(saved)
+    alter(folder/"405.json",lambda d:d["calendar"].pop())
+    assert "mismatch" in report(root,folder,fresh,*args,ok=False)
+    (folder/"405.json").write_bytes(saved)
+    report(root,folder,fresh,*args)
+    assert fresh.read_bytes()==out.read_bytes()
+
+
+def check_recovery(result,case,other):
+    import statistics
+    for name,key in result["manifest"]["cases"].items():
+        stats = result["groups"]["all"]["cases"][name]
+        rows = [r["rows"][key] for r in (case,other)]
+        assert stats["median_net"]==statistics.median(r["net"] for r in rows)
+        assert stats["exhausted"]==sum(r["minimum"]<=0 for r in rows)
+        for k in ("broker_interest","bank_interest","profit","trading_cost"):
+            assert stats[k]==pytest.approx(sum(r[k] for r in rows)/2)
+        for window in ("years","anniversaries","rolling"):
+            for target in ("original","opening"):
+                values = [all(w[target]["ok"] for w in r["checks"][window] if not w["partial"]) for r in rows]
+                assert stats[window+"_"+target]==sum(values)/2
+        if name!="A":
+            pair = result["groups"]["all"]["pairs"][name+"/A"]
+            base = [data["rows"]["capacity:C"]["minimum"]<=0 for data in (case,other)]
+            assert pair["rescued"]==sum(b and r["minimum"]>0 for b,r in zip(base,rows))
+            assert pair["new_failures"]==sum(not b and r["minimum"]<=0 for b,r in zip(base,rows))
+        calendar = case["calendar"]
+        episodes = case["audit"][key]["episodes"]
+        for data in (case,other):
+            detail = result["details"][str(data["path"]["seed"])]["accounts"][name]
+            assert detail["exit_count"]==len(data["audit"][key]["episodes"])
+        buys = [e for e in episodes if e["cash"]]
+        waits = [calendar.index(e["cash"])-calendar.index(e["exit"]) for e in buys]
+        assert stats["unreturned"]==len(episodes)-len(buys)
+        assert stats["cash_sessions"]==(statistics.mean(waits) if buys else None)
+        exits = {e["exit"] for e in episodes}
+        for span in (1,5,10,20):
+            windows = [calendar[i+1:i+1+span] for i,d in enumerate(calendar) if any(e["cash"]==d for e in buys)]
+            completed = [w for w in windows if len(w)==span]
+            count = sum(bool(exits.intersection(w)) for w in completed)
+            assert stats["reexit"][str(span)]==dict(count=count,eligible=len(completed),
+                short=len(windows)-len(completed),rate=count/len(completed) if completed else None)
+
+
+def assert_partial_sale(days):
+    assert any(prev["guard"]["action"]==-1 and 0<prev["guard"]["cap"]<1
+               and d["sold"]>0 and d["held"]>0 and not d["interest_sale"]
+               for prev,d in zip(days,days[1:]))
+
+
+def test_recovery_partial_fill(allocation):
+    root,_ = allocation
+    out = root/"partial.json"
+    cli(root,LOCAL,"guard-run","--snapshot",snapshot(root),"--start",START,"--until",END,
+        "--funding","C","--facility","capacity","--rule","6","--line","8",
+        "--wait","0","--defer","0","--seed","13","--out",out)
+    assert_partial_sale(cli(root,LOCAL,"guard-read","--source",out)["daily"])

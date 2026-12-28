@@ -8,6 +8,7 @@ from .guard_cli import digest, save, verified
 from .guard_report import average, PRINCIPAL
 from .continuous_batch import EXPANDED, MATRIX, FIXED, PROTECTED, WAITS, calibration, load
 from .continuous_paths import SOURCE
+from . import continuous_reentry as recovery
 
 
 def estimate(row, points):
@@ -187,6 +188,10 @@ def brief(rows):
 
 def group(records,keys,contrasts,bootstrap=True):
     cases = {k:brief([r[k] for r in records]) for k in keys}
+    if "clock" in records[0].get("A",{}):
+        baseline = average(row["A"]["profit"] for row in records)
+        for k in keys:
+            recovery.add_metrics(cases[k],[row[k] for row in records],baseline)
     n = len(records)
     comparisons = {}
     for left,right in contrasts:
@@ -265,7 +270,10 @@ def report(args,header):
     years = header["years"]
     protected = header.get("protected",False)
     expanded = header.get("matrix97",False)
-    expected = EXPANDED if expanded else PROTECTED
+    reentry = header.get("reentry",False)
+    expected = recovery.REENTRY if reentry else EXPANDED if expanded else PROTECTED
+    if reentry and (expanded or not protected or years!=10):
+        raise ValueError("invalid reentry mode")
     if expanded and not protected:
         raise ValueError("invalid matrix97 mode")
     if protected and (args.calibration or header.get("calibration") or header["cases"]!=expected):
@@ -285,6 +293,8 @@ def report(args,header):
     contrasts = [(k,"A") for k in WAITS] if protected else list(pairs(keys,controls))
     if expanded:
         contrasts = list(matrix_contrasts())
+    if reentry:
+        contrasts = list(recovery.comparisons())
     stamps,details,groups = {},{},defaultdict(list)
     indexed = {}
     shocks = {}
@@ -302,12 +312,20 @@ def report(args,header):
                 r["audit"] = record["audit"][keys[key]]
         groups[path["family"]].append(rows)
         indexed[str(seed)] = rows
-        if expanded:
+        if reentry:
+            recovery.attach_clocks(rows,record["calendar"])
+        if expanded or reentry:
             details[str(seed)] = compact_path(rows)
+            if reentry:
+                details[str(seed)].update(equivalent=record["equivalent"],accounts={
+                    k:dict(exit_count=r["audit"]["exit_count"], **{
+                        field:r[field] for field in ("net","minimum","insolvent","drawdown","pass",
+                                                 "bank_interest","broker_interest","trading_cost")})
+                    for k,r in rows.items()})
         else:
             details[str(seed)] = dict(estimates={} if protected else estimates(rows,controls),
                                       contrasts={a+"/"+b:compare(rows[a],rows[b]) for a,b in contrasts})
-        if protected and not expanded:
+        if protected and not expanded and not reentry:
             details[str(seed)]["accounts"] = {key:dict(r["audit"], **{
                 k:r[k] for k in ("minimum","net","insolvent","annual","drawdown","bank_interest",
                                  "broker_interest","recovery","borrowed","repaid","pass")})
@@ -340,6 +358,21 @@ def report(args,header):
             for summary,interval in zip(summaries["all"]["pairs"].values(),
                                         np.quantile(combined/len(total),[.025,.975],axis=0).T):
                 summary["interval"] = interval.tolist()
+    extra = {}
+    if reentry:
+        common = {}
+        for label,cases in recovery.PROTECTIONS.items():
+            subset = [row for row in indexed.values() if row[cases[0]]["clock"]["first"]]
+            scope = ("A",*cases)
+            pairs_in_scope = [(a,b) for a,b in contrasts if a in scope and b in scope]
+            common[label] = group(subset,scope,pairs_in_scope,False) if subset else None
+        stress = [row for family in families if family!="normal" for row in groups[family]]
+        if stress:
+            summaries["stress"] = group(stress,keys,contrasts,False)
+        extra.update(by_shock={},common=common,without_paths=recovery.sensitivity(indexed,contrasts),
+                     focus={k:details[k] for k in ("763","799") if k in details},
+                     recovery_note="实际卖清后首次买回的次日开始观察，主看5个交易日内再清仓。观察期不足单列。"
+                                   "利润保留率按各组平均利润除以无保护组正的平均利润。空值表示样本不足或未恢复。")
     omissions = {}
     for family in families:
         remaining = [r for k in families if k!=family for r in groups[k]]
@@ -348,11 +381,14 @@ def report(args,header):
                                  for a,b in contrasts}
     without_shock = {}
     for shock in sorted(set().union(*shocks.values())):
+        if reentry:
+            affected = [indexed[k] for k,events in shocks.items() if shock in events]
+            extra["by_shock"][shock] = group(affected,keys,contrasts,False)
         remaining = [indexed[k] for k in shocks if shock not in shocks[k]]
         without_shock[shock] = dict(paths=len(remaining),net={
             a+"/"+b:average(r[a]["net"]-r[b]["net"] for r in remaining) for a,b in contrasts})
     save(args.out,dict(without_shock=without_shock,sample=args.sample,manifest=header,groups=summaries,without=omissions,
-                       fingerprints=stamps,details=details,
+                       fingerprints=stamps,details=details,**extra,
                        notice=("97组同样本筛选有偏差，不代表未来最优。样本不足不报区间或尾部。"
                                "未触发、触发但未清仓、未完整恢复按路径列出。触发不代表已减仓成交。逐日账可按编号重放。" if expanded else "") +
                               ("年度只检查，不结算。模拟频率不代表真实概率。金额为元，回撤为比例。"

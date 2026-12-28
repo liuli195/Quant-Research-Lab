@@ -34,10 +34,24 @@ EXPANDED = {key:PROTECTED.get(key,key) for key in MATRIX}
 EXTRA = {key:value for key,value in EXPANDED.items() if key not in PROTECTED}
 
 
-def protection_plan(expanded=False):
+MATRIX_REPORT = "0ab06151c1ea478e7fd38b6733c0cf87bb398f6e972b9774972b60bfbe565d2b"
+MATRIX_MANIFEST = "afb2de518259b7b0d79dc555b9e4aff13bdb91116463d46095ae14f6d6a47673"
+MATRIX_STAMPS = "aa61d8d2a9af4d2c94c646b5311551d3259e9ed1a288492b64fba538033f7007"
+REENTRY = {"A":BASE,"01":"70-2-8-0-0","02":"70-2-8-20-0","03":"R2-10","04":"R2-20",
+           "05":"E","06":"C","07":"R6-10","08":"R6-20"}
+CONFIRM = {f"R{rule}-{days}":[rule,8,0,0,days] for rule in (2,6) for days in (10,20)}
+IMPORTED = set(REENTRY.values())-CONFIRM.keys()
+
+
+def protection_plan(expanded=False,reentry=False):
     from .continuous_paths import design
     info = design()
     count = len(info["paths"]["10"])
+    if reentry:
+        return dict(logical=8*count, references=count, new=4*count, imported=4*count,
+                    baseline=count,cases=REENTRY,policies=CONFIRM,matrix_report=MATRIX_REPORT,
+                    paths=info["paths"]["10"],sources=identity(),
+                    **{k:info[k] for k in ("source","shapes","calendar","events","blocks","periods","costs")})
     if expanded:
         return dict(logical=count*len(MATRIX), references=count, new=count*len(EXTRA),
                     imported=count*len(PROTECTED), cases=EXPANDED, policies=MATRIX,
@@ -86,7 +100,8 @@ def attach_five(header, args):
 def five_header(header):
     old = verified(Path(header["prior"])/"manifest.json")
     if (not header["multiyear"] or not header["protected"] or header["calibrate"]
-            or header["sources"]!=identity() or header["cases"]!=EXPANDED or header["policies"]!=MATRIX
+            or (header["sources"]!=identity() and digest(header)!=MATRIX_MANIFEST)
+            or header["cases"]!=EXPANDED or header["policies"]!=MATRIX
             or header["origin"]!=digest(old) or not old.get("protected") or old.get("matrix97")
             or old["cases"]!=PROTECTED or old["waits"]!=WAITS
             or any(old[k]!=header[k] for k in ("sample","start","snapshot","years","cost"))
@@ -115,6 +130,79 @@ def baseline(header, seed):
     return load(folder,old,seed)["rows"][BASE]
 
 
+def attach_matrix(header,args):
+    report = verified(args.matrix_report)
+    old = verified(args.reuse/"manifest.json")
+    if report["manifest"]!=old or report["sample"]!=header["sample"]:
+        raise ValueError("matrix report mismatch")
+    if any(str(seed) not in report["fingerprints"] for seed in args.seed):
+        raise ValueError("missing matrix seed")
+    header.update(protected=True,reentry=True,cases=REENTRY,policies=CONFIRM,
+                  prior=str(args.reuse.resolve()),origin=digest(old),
+                  matrix_report=digest(report),fingerprints=report["fingerprints"])
+    five = five_header(matrix_header(header))
+    dest = args.workspace.resolve()
+    upstream = [Path(old["prior"]).resolve(),Path(five["prior"]).resolve()]
+    if (args.matrix_report.resolve().is_relative_to(dest)
+            or any(dest.is_relative_to(d) or d.is_relative_to(dest) for d in upstream)):
+        raise ValueError("separate recovery workspace required")
+
+
+def matrix_header(header):
+    old = verified(Path(header["prior"])/"manifest.json")
+    if (not old.get("matrix97") or header.get("matrix97") or header["calibrate"]
+            or not header["protected"] or header["sources"]!=identity()
+            or header["cases"]!=REENTRY or header["policies"]!=CONFIRM
+            or header["origin"]!=digest(old) or old["years"]!=10 or old["cost"]!="normal"
+            or any(header[k]!=old[k] for k in ("sample","years","snapshot","start","cost","multiyear"))
+            or (header["sample"] and old["sources"]!=identity())
+            or not header["sample"] and (header["origin"]!=MATRIX_MANIFEST
+                or header["matrix_report"]!=MATRIX_REPORT or digest(header["fingerprints"])!=MATRIX_STAMPS)):
+        raise ValueError("matrix source mismatch")
+    return old
+
+
+def matrix_record(header,seed):
+    prior = load(Path(header["prior"]),matrix_header(header),seed)
+    if digest(prior)!=header["fingerprints"].get(str(seed)):
+        raise ValueError("matrix path mismatch")
+    return prior
+
+
+def equivalents(prior):
+    aliases = {}
+    for first,other,rule in (("01","02",2),("05","06",6)):
+        left,right = REENTRY[first],REENTRY[other]
+        audit = prior["audit"][left]
+        if (not audit["episodes"] and audit==prior["audit"][right]
+                and prior["rows"][left]["ledger"]==prior["rows"][right]["ledger"]):
+            aliases.update({key:left for key,policy in CONFIRM.items() if policy[0]==rule})
+    return aliases
+
+
+def imports(prior,aliases):
+    # Rebind the case identifier without changing the daily ledger or its audit.
+    rows = {key:prior["rows"][key] for key in sorted(IMPORTED)}
+    audit = {key:prior["audit"][key] for key in rows}
+    for key,source in aliases.items():
+        item = dict(rows[source],key=key)
+        del item["proof"]
+        rows[key] = dict(item,proof=digest(item))
+        audit[key] = audit[source]
+    return rows,audit
+
+
+def check_calendar(row):
+    from hashlib import sha256
+    import pandas as pd
+    dates = pd.DatetimeIndex(row["calendar"])
+    if (len(dates)!=row["market"]["sessions"] or not dates.is_unique or not dates.is_monotonic_increasing
+            or dates.strftime("%Y-%m-%d").tolist()!=row["calendar"]
+            or not any(sha256(dates.as_unit(unit).asi8.tobytes()).hexdigest()==row["market"]["dates"]
+                       for unit in ("ns","us","ms","s"))):
+        raise ValueError("calendar mismatch")
+
+
 def worker(request,strategy):
     from sys import platform
     protected = request.get("protected",False)
@@ -127,9 +215,15 @@ def worker(request,strategy):
         keys = sorted(set(request["cases"].values()))
         if protected:
             keys = [BASE] + [k for k in keys if k!=BASE]
+        if request.get("reentry"):
+            skip = request.get("skip",{}).get(str(path["seed"]),[])
+            keys = [k for k in keys if k not in skip]
         for key in keys:
             if protected and key!=BASE:
-                policy = MATRIX[key] if request.get("matrix97") else WAITS[key]
+                if request.get("reentry"):
+                    policy = CONFIRM[key] if key in CONFIRM else MATRIX[key]
+                else:
+                    policy = MATRIX[key] if request.get("matrix97") else WAITS[key]
                 result = strategy.protected(market, shadow, policy)
             else:
                 env, rule = key.split(":")
@@ -153,6 +247,8 @@ def worker(request,strategy):
         results[str(path["seed"])] = dict(path=path,market=evidence,rows=rows)
         if protected:
             results[str(path["seed"])]["audit"] = audit
+        if request.get("reentry"):
+            results[str(path["seed"])]["calendar"] = market.dates.strftime("%Y-%m-%d").tolist()
         if request.get("stream"):
             import json
             print(json.dumps(dict(checkpoint=results.pop(str(path["seed"]))),allow_nan=False),flush=True)
@@ -179,6 +275,9 @@ def calculate(header,paths,detail=False, checkpoint=None):
 
 def check(row,header,path):
     fields = {"batch","path","rows","market"}
+    if header.get("reentry"):
+        fields.update(("calendar","equivalent"))
+        check_calendar(row)
     if header.get("protected"):
         fields.add("audit")
         if set(row.get("audit",{}))!=set(row["rows"]):
@@ -222,7 +321,14 @@ def check(row,header,path):
 def load(folder,header,seed):
     row = verified(folder/f"{seed}.json")
     check(row,header,scenario(header["years"],seed,header["calibrate"]))
-    if header.get("matrix97"):
+    if header.get("reentry"):
+        prior = matrix_record(header,seed)
+        aliases = equivalents(prior)
+        rows,audit = imports(prior,aliases)
+        if (row["equivalent"]!=aliases or row["market"]!=prior["market"]
+                or any(row["rows"][k]!=rows[k] or row["audit"][k]!=audit[k] for k in rows)):
+            raise ValueError("recovery import mismatch")
+    elif header.get("matrix97"):
         prior = five_record(header,seed)
         for section in ("rows","audit"):
             if any(row[section][key]!=item for key,item in prior[section].items()):
@@ -242,6 +348,7 @@ def reproduce(args,header):
     expected = dict(record,rows={key:record["rows"][key]})
     if header.get("protected"):
         expected["audit"] = {key:record["audit"][key]}
+    expected.pop("equivalent",None)
     del expected["batch"]
     if result["results"][str(args.seed)]!=expected:
         raise ValueError("continuous replay mismatch")
@@ -296,7 +403,9 @@ def run(args):
     paths = [scenario(args.years,s,args.calibrate) for s in seeds]
     header = dict(multiyear=True,calibrate=args.calibrate,start=args.start,snapshot=args.snapshot,cost=args.cost,
                   years=args.years,sample=args.sample,sources=identity(),cases={k:cases[k] for k in keys})
-    if args.matrix97:
+    if args.reentry:
+        attach_matrix(header,args)
+    elif args.matrix97:
         attach_five(header,args)
     elif args.protected:
         prior = prior_header(args.reuse, header)
@@ -323,12 +432,19 @@ def run(args):
             load(folder,header,seed)
         else:
             todo.append(path)
+    equivalent = 0
     started,peak = time.monotonic(),0
     for i in range(0,len(todo),8):
         chunk = todo[i:i+8]
         pending = iter(chunk)
         request = header
-        if args.matrix97:
+        if args.reentry:
+            imported = {p["seed"]:matrix_record(header,p["seed"]) for p in chunk}
+            skip = {str(k):list(equivalents(v)) for k,v in imported.items()}
+            equivalent += sum(map(len,skip.values()))
+            request = dict(header,cases={k:k for k in CONFIRM},skip=skip,
+                           expected={str(k):v["rows"][BASE]["proof"] for k,v in imported.items()})
+        elif args.matrix97:
             imported = {p["seed"]:five_record(header,p["seed"]) for p in chunk}
             request = dict(header,cases=EXTRA,
                            expected={str(k):v["rows"][BASE]["proof"] for k,v in imported.items()})
@@ -340,14 +456,24 @@ def run(args):
             if header["sources"]!=identity() or any(header["sources"][k]!=v for k,v in sources.items()):
                 raise ValueError("source mismatch")
             row = dict(record,batch=digest(header))
-            if args.matrix97:
+            if args.reentry:
+                prior = imported[path["seed"]]
+                aliases = equivalents(prior)
+                if (row["market"]!=prior["market"] or
+                        any(set(row[s])!=CONFIRM.keys()-aliases.keys() for s in ("rows","audit"))):
+                    raise ValueError("recovery result mismatch")
+                rows,audit = imports(prior,aliases)
+                row["rows"].update(rows)
+                row["audit"].update(audit)
+                row["equivalent"] = aliases
+            elif args.matrix97:
                 prior = imported[path["seed"]]
                 if row["market"]!=prior["market"] or any(set(row[s])!=set(EXTRA) for s in ("rows","audit")):
                     raise ValueError("matrix result mismatch")
                 for section in ("rows","audit"):
                     row[section].update(prior[section])
             check(row,header,path)
-            if args.protected and not args.matrix97:
+            if args.protected and not args.matrix97 and not args.reentry:
                 original = originals[str(path["seed"])]
                 if row["rows"][BASE]!=original:
                     raise ValueError("reference mismatch")
@@ -358,7 +484,10 @@ def run(args):
             raise ValueError("incomplete worker")
         peak = max(peak,response["peak_bytes"])
     counts = dict(references=len(todo),new=len(WAITS)*len(todo),imported=len(todo)) if args.protected else {}
-    if args.matrix97:
+    if args.reentry:
+        counts.update(new=len(CONFIRM)*len(todo)-equivalent,imported=4*len(todo),
+                      baseline=len(todo),equivalent=equivalent)
+    elif args.matrix97:
         counts.update(new=len(EXTRA)*len(todo),imported=len(PROTECTED)*len(todo))
     executions = counts["new"]+counts["references"] if counts else len(todo)*len(set(header["cases"].values()))
     return dict(**counts,completed=len(todo),reused=len(paths)-len(todo),executions=executions,

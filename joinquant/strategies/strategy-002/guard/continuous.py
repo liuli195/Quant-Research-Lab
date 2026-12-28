@@ -10,6 +10,7 @@ from scripts.research.local_quant_research.fund_actions import lock_rights
 from scripts.research.local_quant_research.vectorbt_runtime import run_vectorbt
 from scripts.research.local_quant_research.contracts import FundLedgerInput, OrderBuffer, OrderProgram
 
+EXIT_INDEX, STREAK = 16, 17
 OWN, BANK, RATE = 500000., 300000., .04
 (DAYS, BANK_INT, BROKER_INT, BANK_PAID, BROKER_PAID, BANK_DUE, BROKER_DUE,
  PAYMENT, SPECIAL, TARGET, LIMIT, REDUCE, CASH, ASSETS, NET, DEFER, RESUME,
@@ -283,8 +284,25 @@ def close(view, inputs, params, state, trace, orders):
             state[2][0] = 0.
         flow[11] = row[NET]+row[BANK_INT]+row[BROKER_INT]+1000000.
         exhausted = row[CASH] < 100*np.min(inputs[0][i,:,0]) + params[1]
-        p.decide(i,trace[5],trace[2],state[7],state[6],np.any(view.positions[:6]>0),
+        held = np.any(view.positions[:6]>0)
+        clock = trace[5]
+        shadow = state[7]
+        if state[6][6]:
+            # Keep the real exit clock independent of cap rollbacks on rejected buys.
+            start = clock[i-1,EXIT_INDEX] if i else -1.
+            streak = clock[i-1,STREAK] if i else 0.
+            if flow[1] > 0:
+                start, streak = -1., 0.
+            elif i and not held and clock[i-1,p.CAP] == 0 and np.any(trace[2][i-1,5:11]>0):
+                start, streak = i, 0.
+            elif start >= 0:
+                streak = streak+1 if shadow[i,3] else 0.
+            if start >= 0 and streak < state[6][6]:
+                shadow[i,2] = 0.
+        p.decide(i,clock,trace[2],shadow[:,:3],state[6][:6],held,
                  exhausted, bool(state[2][0]) or bool(row[DEFER]))
+        if state[6][6]:
+            clock[i,EXIT_INDEX], clock[i,STREAK] = start, streak
 
 
 def execute(m, config, params, fill, shadow=None, guard_policy=None):
@@ -309,21 +327,26 @@ def execute(m, config, params, fill, shadow=None, guard_policy=None):
         active = base["decision"][:-1,0] > 1
         targets[:] = np.nan
         targets[1:][active] = base["targets"][:-1][active]
-    policy = np.zeros(6)
+    policy = np.zeros(7)
     if shadow is None:
         shadow = np.zeros((len(days),3))
     else:
         # Two values are the original five-case request format.
-        rule, line, wait, defer = (6, 8, *guard_policy) if len(guard_policy) == 2 else guard_policy
+        rule, line, wait, defer = (6, 8, *guard_policy) if len(guard_policy) == 2 else guard_policy[:4]
+        if len(guard_policy)==5:
+            if (rule not in (2,6) or line!=8 or wait or defer or guard_policy[4] not in (10,20)):
+                raise ValueError("invalid confirmation")
+            policy[6] = guard_policy[4]
+            shadow = shadow.copy()
         if (rule not in range(1, 7) or line not in range(5, 9)
                 or wait not in (0, 20) or defer not in (0, 20)):
             raise ValueError("invalid continuous protection policy")
-        policy[:] = (700000,rule,line/100,wait,defer,1500000)
+        policy[:6] = (700000,rule,line/100,wait,defer,1500000)
     program = OrderProgram("guard", plan, fill, close, (bars,units,targets,claims), params,
                            (np.zeros(len(claims)),config,np.zeros(1),clock,frozen,np.zeros(6),policy,shadow),
                            dict(decision=np.zeros_like(targets,dtype=int), current=np.zeros_like(targets),
                                 flows=np.zeros((len(days),14)), book=np.zeros((len(days),23)), targets=targets,
-                                protection=np.zeros((len(days),16))), orders)
+                                protection=np.zeros((len(days),18))), orders)
     return run_vectorbt(ledger, program).trace
 
 def liquidation(m, params, last):
@@ -366,6 +389,7 @@ def account(m, key, facility, params, fill, shadow=None, guard_policy=None):
         raise ValueError("invalid continuous policy")
     config = np.array([reserve,code,initial,0,0,0,code-3,initial,OWN,BANK,RATE,RATE])
     trace = execute(m, config, params, fill, shadow, guard_policy)
+    exited = False
     daily = []
     for i, (day, flow, row) in enumerate(zip(m.dates,trace["flows"],trace["book"])):
         held = np.sum(flow[5:11]*m.bars[i,:,1])
@@ -399,6 +423,10 @@ def account(m, key, facility, params, fill, shadow=None, guard_policy=None):
                 action=int(signal[p.ACTION]), peak=signal[p.PEAK], value=flow[11],
                 flat=int(signal[p.FLAT]), cash_done=int(signal[p.DONE]), trend=bool(shadow[i,2]),
                 reference=shadow[i,0], waiting=bool(signal[p.LINE]))
+            exited = exited or signal[EXIT_INDEX] >= 0
+            if len(guard_policy)==5 and exited:
+                daily[-1]["guard"].update(exit_index=int(signal[EXIT_INDEX]), streak=int(signal[STREAK]),
+                                          above=bool(shadow[i,3]), confirmation=guard_policy[4])
     ratios = [d["ratio"] for d in daily if d["ratio"] is not None]
     def touch(level):
         return next((d["day"] for d in daily if d["ratio"] is not None and d["ratio"]<=level),None)

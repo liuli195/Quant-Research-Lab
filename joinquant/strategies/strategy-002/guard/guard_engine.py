@@ -217,12 +217,14 @@ def reference(m, limit, mode):
     return trend_reference(warm, values, OWN+BANK+limit)
 
 
-def trend_reference(warm, values, initial):
+def trend_reference(warm, values, initial, continuous_clock=False):
     prices = pd.Series(np.concatenate((warm, values)))
     mean = prices.rolling(120).mean()
     trend = ((prices > mean).rolling(10).sum() == 10) & (mean > mean.shift(20))
-    return np.column_stack((values, np.maximum.accumulate(np.maximum(values, initial)),
-                            trend.to_numpy()[-len(values):]))
+    columns = [values, np.maximum.accumulate(np.maximum(values, initial)), trend.to_numpy()[-len(values):]]
+    if continuous_clock:
+        columns.append((prices > mean).to_numpy()[-len(values):])
+    return np.column_stack(columns)
 
 
 def evaluate(m, limit, mode, protection=(0,0,0,0), shadow=None, funding=None):
@@ -319,7 +321,7 @@ class Financing(allocation.Allocation):
         if market.warm is not None:
             previous = values(self.continuous(market.warm, "C", "capacity", "normal"))
             warm = previous * (1500000 / previous[-1])
-        return trend_reference(warm, values(base), 1500000)
+        return trend_reference(warm, values(base), 1500000, continuous_clock=True)
 
     def protected(self, market, shadow, policy):
         return continuous.account(market,"C","capacity",costs("normal"),fill,shadow,policy)
@@ -331,7 +333,7 @@ class Financing(allocation.Allocation):
         if request.get("until"):
             if "guard" in request and (
                 (request["funding"],request["facility"],request["cost"]) != ("C","capacity","normal")
-                or len(request["guard"]) not in (2, 4)
+                or len(request["guard"]) not in (2, 4, 5)
             ):
                 raise ValueError("continuous protection requires capacity:C normal and valid waits")
             m = history(request["snapshot"], request["start"], request["until"], "guard" in request)
