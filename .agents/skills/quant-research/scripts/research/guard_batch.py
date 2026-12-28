@@ -131,7 +131,13 @@ def policies():
             for cap in ("fixed","capacity") for key in "ABCDEFGHIJKL"}
 
 
+def validate_mode(args):
+    if args.first_cut and (not args.multiyear or not args.protected or args.matrix97 or args.reentry):
+        raise ValueError("first-cut requires protected multiyear alone")
+
+
 def plan(args):
+    validate_mode(args)
     if args.reentry and (args.matrix97 or not args.protected):
         raise ValueError("reentry requires protected mode alone")
     if args.matrix97 and not args.protected:
@@ -140,7 +146,7 @@ def plan(args):
         if not args.multiyear or args.funding or args.calibration:
             raise ValueError("protected plan requires multiyear only")
         from .continuous_batch import protection_plan
-        return protection_plan(args.matrix97,args.reentry)
+        return protection_plan(args.matrix97,args.reentry,args.first_cut)
     if args.multiyear:
         if args.funding or args.calibration:
             raise ValueError("incompatible annual mode")
@@ -174,6 +180,7 @@ def register(commands):
     cmd.add_argument("--protected",action="store_true")
     cmd.add_argument("--matrix97",action="store_true")
     cmd.add_argument("--reentry",action="store_true")
+    cmd.add_argument("--first-cut",action="store_true")
     cmd.set_defaults(handler=plan)
 
     cmd = commands.add_parser("guard-batch")
@@ -193,6 +200,7 @@ def register(commands):
     cmd.add_argument("--protected",action="store_true")
     cmd.add_argument("--matrix97",action="store_true")
     cmd.add_argument("--reentry",action="store_true")
+    cmd.add_argument("--first-cut",action="store_true")
     cmd.add_argument("--matrix-report",type=Path)
     cmd.add_argument("--five-report",type=Path)
     cmd.set_defaults(handler=run)
@@ -247,8 +255,9 @@ def reproduce(args):
 
 
 def run(args):
-    if args.reentry!=bool(args.matrix_report) or args.reentry and (not args.protected or args.matrix97):
-        raise ValueError("reentry requires protected mode and matrix-report")
+    validate_mode(args)
+    if (args.first_cut or args.reentry)!=bool(args.matrix_report) or args.reentry and (not args.protected or args.matrix97):
+        raise ValueError("reentry or first-cut requires protected mode and matrix-report")
     if args.matrix97 != bool(args.five_report) or (args.matrix97 and not args.protected):
         raise ValueError("matrix97 requires protected mode and five-report")
     if args.multiyear:

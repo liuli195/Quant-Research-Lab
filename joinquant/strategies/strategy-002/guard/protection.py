@@ -2,6 +2,9 @@
 import numpy as np
 from numba import njit
 
+# Only the continuous, first-decline mode selects these policies.
+FIRST_CUT = {"A": (2,8), "B": (4,8), "C": (7,8), "D": (8,8), "E": (6,8), "F": (2,5)}
+
 # Closing state, kept in the public daily trace.
 (PEAK, CAP, CREDIT, LINE, HIGH, FLAT, DONE, LAST, FLOOR, PREVIOUS,
  REARM, ACTION, READY, RESET, USED, CREDIT_BEFORE) = range(16)
@@ -13,6 +16,12 @@ def allowed(rule, line, loss):
         return 0., line
     if rule in (3, 4) and loss >= line-.01-1e-12:
         return .5, line-.01
+    if rule == 7 and loss >= line-.02-1e-12:
+        return .5, line-.02
+    if rule == 8:
+        for step in range(1,5):
+            if loss >= line-.005*step-1e-12:
+                return step/5., line-.005*step
     if rule == 5:
         for step in range(1, 4):
             if loss >= line-.005*step-1e-12:
@@ -32,7 +41,7 @@ def reduce(s, cap, trigger, peak):
 
 
 @njit
-def decide(i, book, flows, shadow, config, held, exhausted, pending):
+def decide(i, book, flows, shadow, config, held, exhausted, pending, first_only=False):
     limit, rule, line, wait, defer, initial = config
     s = book[i]
     if i:
@@ -50,6 +59,12 @@ def decide(i, book, flows, shadow, config, held, exhausted, pending):
     if not rule:
         return
     cap, trigger = allowed(rule, line, loss)
+    if first_only:
+        if cap < s[CAP]-1e-10:
+            reduce(s, cap, trigger, peak)
+        elif s[CAP] == 0 and not held and s[FLAT] < 0 and i and np.any(flows[i-1,5:11]>0):
+            s[FLAT] = i
+        return
     if cap >= 1.:
         s[REARM] = 1
     # A newly deeper threshold always wins. A prior breach cannot repeatedly

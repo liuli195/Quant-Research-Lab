@@ -267,6 +267,9 @@ def report(args,header):
     if (header["sources"]!=identity() or header["start"]!="2024-01-02"
             or not args.sample and header["snapshot"]!=SOURCE):
         raise ValueError("source mismatch")
+    if header.get("first_cut"):
+        from .continuous_first_cut import report as first_report
+        return first_report(args,header)
     years = header["years"]
     protected = header.get("protected",False)
     expanded = header.get("matrix97",False)

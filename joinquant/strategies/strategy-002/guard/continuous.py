@@ -11,10 +11,11 @@ from scripts.research.local_quant_research.vectorbt_runtime import run_vectorbt
 from scripts.research.local_quant_research.contracts import FundLedgerInput, OrderBuffer, OrderProgram
 
 EXIT_INDEX, STREAK = 16, 17
+FIRST_ONLY = 7
 OWN, BANK, RATE = 500000., 300000., .04
 (DAYS, BANK_INT, BROKER_INT, BANK_PAID, BROKER_PAID, BANK_DUE, BROKER_DUE,
  PAYMENT, SPECIAL, TARGET, LIMIT, REDUCE, CASH, ASSETS, NET, DEFER, RESUME,
- RESET, BUY_CAP, PENDING, FORCE, EFFECTIVE, LIMITED) = range(23)
+ RESET, BUY_CAP, PENDING, FORCE, EFFECTIVE, LIMITED, CUT_ORDER) = range(24)
 
 
 @njit
@@ -171,6 +172,7 @@ def plan(view, inputs, params, state, trace, orders):
         row[DEFER] = 0. if np.isnan(targets[i,0]) else 1.
         allocation.settle(view, claims, rights, 6, orders)
         return
+    row[CUT_ORDER] = float(action < 0)
     ceiling = min(row[TARGET], row[BUY_CAP])
     full = max(0.,cash-pay+max(0.,ceiling-debt))
     if active and i:
@@ -300,7 +302,7 @@ def close(view, inputs, params, state, trace, orders):
             if start >= 0 and streak < state[6][6]:
                 shadow[i,2] = 0.
         p.decide(i,clock,trace[2],shadow[:,:3],state[6][:6],held,
-                 exhausted, bool(state[2][0]) or bool(row[DEFER]))
+                 exhausted, bool(state[2][0]) or bool(row[DEFER]), state[6][FIRST_ONLY])
         if state[6][6]:
             clock[i,EXIT_INDEX], clock[i,STREAK] = start, streak
 
@@ -327,10 +329,14 @@ def execute(m, config, params, fill, shadow=None, guard_policy=None):
         active = base["decision"][:-1,0] > 1
         targets[:] = np.nan
         targets[1:][active] = base["targets"][:-1][active]
-    policy = np.zeros(7)
+    policy = np.zeros(8)
     if shadow is None:
         shadow = np.zeros((len(days),3))
     else:
+        if len(guard_policy) == 1:
+            rule, line = p.FIRST_CUT[guard_policy[0]]
+            policy[FIRST_ONLY] = 1.
+            guard_policy = (rule, line, 0, 0)
         # Two values are the original five-case request format.
         rule, line, wait, defer = (6, 8, *guard_policy) if len(guard_policy) == 2 else guard_policy[:4]
         if len(guard_policy)==5:
@@ -338,14 +344,14 @@ def execute(m, config, params, fill, shadow=None, guard_policy=None):
                 raise ValueError("invalid confirmation")
             policy[6] = guard_policy[4]
             shadow = shadow.copy()
-        if (rule not in range(1, 7) or line not in range(5, 9)
+        if (not policy[FIRST_ONLY] and rule not in range(1, 7) or line not in range(5, 9)
                 or wait not in (0, 20) or defer not in (0, 20)):
             raise ValueError("invalid continuous protection policy")
         policy[:6] = (700000,rule,line/100,wait,defer,1500000)
     program = OrderProgram("guard", plan, fill, close, (bars,units,targets,claims), params,
                            (np.zeros(len(claims)),config,np.zeros(1),clock,frozen,np.zeros(6),policy,shadow),
                            dict(decision=np.zeros_like(targets,dtype=int), current=np.zeros_like(targets),
-                                flows=np.zeros((len(days),14)), book=np.zeros((len(days),23)), targets=targets,
+                                flows=np.zeros((len(days),14)), book=np.zeros((len(days),24)), targets=targets,
                                 protection=np.zeros((len(days),18))), orders)
     return run_vectorbt(ledger, program).trace
 
@@ -418,6 +424,8 @@ def account(m, key, facility, params, fill, shadow=None, guard_policy=None):
                           rejected=int(np.sum(trace["decision"][i]==3)),
                           ratio=(row[ASSETS]-pending)/owed if owed>.005 else None))
         if shadow is not None:
+            if len(guard_policy)==1:
+                daily[-1]["cut_order"] = bool(row[CUT_ORDER])
             signal = trace["protection"][i]
             daily[-1]["guard"] = dict(cap=signal[p.CAP], credit=signal[p.CREDIT],
                 action=int(signal[p.ACTION]), peak=signal[p.PEAK], value=flow[11],
