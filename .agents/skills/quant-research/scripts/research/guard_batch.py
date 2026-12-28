@@ -182,6 +182,7 @@ def register(commands):
     cmd.add_argument("--seed", type=int, action="append")
     cmd.add_argument("--sample", action="store_true")
     cmd.add_argument("--calibration", type=Path)
+    cmd.add_argument("--ma-join",type=Path,action="append")
     cmd.set_defaults(handler=report)
     cmd = commands.add_parser("guard-plan")
     cmd.add_argument("--funding", action="store_true")

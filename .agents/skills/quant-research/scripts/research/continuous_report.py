@@ -268,6 +268,9 @@ def report(args,header):
     if ((header["sources"]!=identity() and not prior_cut(header)) or header["start"]!="2024-01-02"
             or not args.sample and header["snapshot"]!=SOURCE):
         raise ValueError("source mismatch")
+    if header.get("ma_stage"):
+        from .continuous_ma_report import report as ma_report
+        return ma_report(args,header)
     if header.get("first_cut"):
         from .continuous_first_cut import report as first_report
         return first_report(args,header)

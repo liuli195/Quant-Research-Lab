@@ -196,34 +196,60 @@ def test_batch_ma(allocation):
     root,_ = allocation
     source = snapshot(root)
     proof = root/"proof.json"
-    seeds = ("--sample","--seed","13","--seed","703")
+    seeds = ("--sample","--seed","13","--seed","410")
     def run(stage,ok=True):
         return run_paths(root,source,root/stage,10,*seeds,"--protected","--ma-stage",stage,
                          "--reuse",root/"matrix97","--matrix-report",proof,ok=ok)
     assert "proof.json" in run("A",ok=False)
-    old,_,expand = matrix_sample(root,source,[13,703])
-    expand(13,703)
+    old,_,expand = matrix_sample(root,source,[13,410])
+    expand(13,410)
     report(root,old,proof,*seeds)
     fingerprints = set()
     for stage,n in zip("ABC",(4,3,7)):
         counts = run(stage)
         assert counts["references"]==2 and counts["new"]==counts["equivalent"]==n
         assert run(stage)["executions"]==0
-        row = json.loads((root/stage/"703.json").read_bytes())
+        row = json.loads((root/stage/"410.json").read_bytes())
         fingerprints.add(row["index"]["digest"])
     assert len(fingerprints)==1
     assert replay(root,root/"A",13,"A1")["source"]=="capacity:C"
-    history = replay(root,root/"A",703,"A1")
+    history = replay(root,root/"A",410,"A1")
     out = root/"single.json"
     cli(root,LOCAL,"guard-run","--snapshot",source,"--start",START,"--until",END,"--funding","C",
-        "--facility","capacity","--ma","A1","--seed","703","--out",out)
+        "--facility","capacity","--ma","A1","--seed","410","--out",out)
     assert history["daily"] == json.loads(out.read_bytes())["daily"]
-    path = root/"A/703.json"
+    path = root/"A/410.json"
     raw = path.read_bytes()
     alter(path,lambda r:r["index"].update(digest="0"*64))
     assert "mismatch" in run("A",False)
     path.write_bytes(raw)
     assert run("A")["reused"]==2
+    assert "batch mismatch" in run_paths(root,source,root/"A",10,*seeds,"--protected","--ma-stage","B",
+                                         "--reuse",old,"--matrix-report",proof,ok=False)
+    (root/"A"/"13.json").rename(root/"backup.json")
+    assert run("A")["reused"]==1
+    joined = root/"all.json"
+    assert report(root,root/"A",root/"one.json",*seeds)["cases"]==4
+    assert "duplicate" in report(root,root/"A",joined,*seeds,"--ma-join",root/"B","--ma-join",root/"A",ok=False)
+    assert report(root,root/"A",joined,*seeds,"--ma-join",root/"B","--ma-join",root/"C")["cases"]==14
+    data=json.loads(joined.read_bytes())
+    groups=data["groups"]
+    assert groups["normal"]["cases"]["A1"]["reexit"]["5"]["rate"] is None
+    assert groups["stress"]["cases"]["A1"]["flat_paths"]==1
+    assert groups["sold"]["cases"]["base"]["paths"]==1
+    assert groups["all"]["cases"]["A1"]["net"]==json.loads((root/"one.json").read_bytes())["groups"]["all"]["cases"]["A1"]["net"]
+    pairs=groups["all"]["pairs"]
+    assert "B2/A4" in pairs and "B2/A3" not in pairs and "C7/B3" in pairs
+    assert "C1/A2" not in pairs and data["without"]["C1/A1"]["best"]["paths"]==1
+    for pair,stats in pairs.items():
+        a,b=pair.split("/")
+        accounts=data["details"]["410"]["accounts"]
+        count=accounts[b]["windows"]["5"][0]-accounts[a]["windows"]["5"][0]
+        assert stats["avoided"]==count
+        if count>0:
+            assert stats["cost_per_avoided"]==pytest.approx((accounts[b]["net"]-accounts[a]["net"])/count)
+        else:
+            assert stats["cost_per_avoided"] is None
 
 
 def test_stage_guard(allocation):
@@ -235,3 +261,10 @@ def test_stage_guard(allocation):
     reason = run_paths(root,"unused",root/"new",10,"--sample","--seed","1","--protected",
                        "--ma-stage","A","--ma-stage","B",ok=False)
     assert "duplicate" in reason
+
+
+def test_ma_join(allocation):
+    from test_multiyear import report
+    root,_=allocation
+    reason=report(root,root,root/"invalid.json","--ma-join",root/"B",ok=False)
+    assert "requires three stages" in reason

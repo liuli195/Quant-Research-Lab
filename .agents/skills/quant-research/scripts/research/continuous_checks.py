@@ -145,7 +145,9 @@ def protection_history(days, reference, same_day=False):
             return next((i for i in range(begin+1,end) if condition(days[i])),None)
         cash = first(lambda d:d["bought"]>0)
         loan = first(lambda d:d["drawn"]>0)
-        complete = first(lambda d:fully_invested(d["guard"]["cap"],d["held"],d["guard"]["reference"]))
+        # MA signals are index points. Exposure comparisons use the monetary shadow.
+        complete = next((i for i in range(begin+1,end) if fully_invested(
+            days[i]["guard"]["cap"],days[i]["held"],reference[i,0])),None)
         missed = max(0., reference[(cash or end)-1,0]-reference[begin,0])
         episodes.append(dict(exit=days[begin]["day"],cash=days[cash]["day"] if cash else None,
                              loan=days[loan]["day"] if loan else None,
