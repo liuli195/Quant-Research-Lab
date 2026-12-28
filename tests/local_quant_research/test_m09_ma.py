@@ -144,7 +144,8 @@ def test_same_close_and_retry(allocation, case, drop):
             return
         price = last.get(symbol,float(row["open"]))
         blocked = day=="2026-01-09" or (day=="2026-01-12" and symbol==STOCK)
-        change = 1.25 if day=="2026-01-08" else .87 if day=="2026-01-"+drop else 1.
+        rise = day=="2026-01-08" or (case=="A1" and day=="2026-01-15")
+        change = 1.25 if rise else .87 if day=="2026-01-"+drop else 1.
         row.update(open=price, close=price*change, pre_close=price, low_limit=price*.7,low=price*.75,
                    high_limit=price if blocked else price*1.3, high=price if blocked else price*1.26)
         last[symbol] = row["close"]
@@ -165,3 +166,12 @@ def test_same_close_and_retry(allocation, case, drop):
         return
     assert d["13"]["bought"] and d["13"]["guard"]["peak"] == d["09"]["guard"]["value"]
     assert d["13"]["guard"]["action"] == -1 and not d["14"]["held"]
+    assert d["15"]["bought"] or d["16"]["bought"]
+
+
+def test_ma_flags(allocation):
+    root,_ = allocation
+    for flag in ("--wait","--defer"):
+        msg = cli(root,LOCAL,"guard-run","--snapshot","unused","--start",START,"--until",END,
+                  "--funding","C","--facility","capacity","--ma","C2",flag,"0","--out",root/"x",ok=False)
+        assert "ma needs" in msg

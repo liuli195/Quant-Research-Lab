@@ -108,9 +108,10 @@ def funding_amount(scheme):
 
 def run(args):
     if args.ma and (not args.until or args.first_cut or args.pure_index or args.rule or args.line
-                    or args.confirm or args.wait or args.defer
+                    or args.confirm or args.wait is not None or args.defer is not None
                     or (args.funding,args.facility,args.cost)!=("C","capacity","normal")):
         raise ValueError("ma needs continuous capacity:C without other protection")
+    args.wait, args.defer = args.wait or 0, args.defer or 0
     if args.pure_index:
         if (not args.until or args.facility or args.seed is not None or args.cost != "normal"
                 or args.rule or args.line or args.first_cut or args.confirm or args.wait or args.defer):
@@ -287,7 +288,7 @@ def register_guard(commands):
     cmd.add_argument("--ma", choices=tuple(MA))
     cmd.add_argument("--confirm",type=int,choices=(10,20))
     for flag in ("--wait", "--defer"):
-        cmd.add_argument(flag, type=int, choices=(0,20), default=0)
+        cmd.add_argument(flag, type=int, choices=(0,20))
     cmd.add_argument("--out", type=Path, required=True)
     cmd.set_defaults(handler=run)
     for name in ("guard-verify", "guard-read"):
