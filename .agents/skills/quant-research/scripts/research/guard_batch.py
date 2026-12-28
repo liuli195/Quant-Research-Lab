@@ -1,4 +1,5 @@
 """Paired diagnostic scenarios, separate from archived research packages."""
+from argparse import Action
 from itertools import product
 from pathlib import Path
 
@@ -132,6 +133,8 @@ def policies():
 
 
 def validate_mode(args):
+    if args.ma_stage and (not args.multiyear or not args.protected or args.matrix97 or args.reentry or args.first_cut):
+        raise ValueError("ma-stage requires protected multiyear alone")
     if args.first_cut and (not args.multiyear or not args.protected or args.matrix97 or args.reentry):
         raise ValueError("first-cut requires protected multiyear alone")
 
@@ -146,7 +149,7 @@ def plan(args):
         if not args.multiyear or args.funding or args.calibration:
             raise ValueError("protected plan requires multiyear only")
         from .continuous_batch import protection_plan
-        return protection_plan(args.matrix97,args.reentry,args.first_cut)
+        return protection_plan(args.matrix97,args.reentry,args.first_cut,args.ma_stage)
     if args.multiyear:
         if args.funding or args.calibration:
             raise ValueError("incompatible annual mode")
@@ -164,6 +167,13 @@ def plan(args):
     return result
 
 
+class SingleStage(Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        if getattr(namespace, self.dest) is not None:
+            parser.error("duplicate ma-stage")
+        setattr(namespace, self.dest, values)
+
+
 def register(commands):
     from .guard_report import report
     cmd = commands.add_parser("guard-report")
@@ -172,6 +182,7 @@ def register(commands):
     cmd.add_argument("--seed", type=int, action="append")
     cmd.add_argument("--sample", action="store_true")
     cmd.add_argument("--calibration", type=Path)
+    cmd.add_argument("--ma-join",type=Path,action="append")
     cmd.set_defaults(handler=report)
     cmd = commands.add_parser("guard-plan")
     cmd.add_argument("--funding", action="store_true")
@@ -181,6 +192,7 @@ def register(commands):
     cmd.add_argument("--matrix97",action="store_true")
     cmd.add_argument("--reentry",action="store_true")
     cmd.add_argument("--first-cut",action="store_true")
+    cmd.add_argument("--ma-stage",choices=tuple("ABC"),action=SingleStage)
     cmd.set_defaults(handler=plan)
 
     cmd = commands.add_parser("guard-batch")
@@ -201,6 +213,7 @@ def register(commands):
     cmd.add_argument("--matrix97",action="store_true")
     cmd.add_argument("--reentry",action="store_true")
     cmd.add_argument("--first-cut",action="store_true")
+    cmd.add_argument("--ma-stage",choices=tuple("ABC"),action=SingleStage)
     cmd.add_argument("--matrix-report",type=Path)
     cmd.add_argument("--five-report",type=Path)
     cmd.set_defaults(handler=run)
@@ -234,9 +247,10 @@ def load_row(folder, manifest, seed):
 
 
 def reproduce(args):
+    from .continuous_batch import prior_cut
     folder = args.workspace
     manifest = verified(folder/"manifest.json")
-    if manifest["sources"] != identity():
+    if manifest["sources"] != identity() and not prior_cut(manifest):
         raise ValueError("source mismatch")
     if manifest.get("multiyear"):
         from .continuous_batch import reproduce as replay
@@ -256,7 +270,7 @@ def reproduce(args):
 
 def run(args):
     validate_mode(args)
-    if (args.first_cut or args.reentry)!=bool(args.matrix_report) or args.reentry and (not args.protected or args.matrix97):
+    if bool(args.ma_stage or args.first_cut or args.reentry)!=bool(args.matrix_report) or args.reentry and (not args.protected or args.matrix97):
         raise ValueError("reentry or first-cut requires protected mode and matrix-report")
     if args.matrix97 != bool(args.five_report) or (args.matrix97 and not args.protected):
         raise ValueError("matrix97 requires protected mode and five-report")

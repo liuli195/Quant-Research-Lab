@@ -86,7 +86,11 @@ def compare(group, left, right, effect, capital):
 def report(args):
     from .guard_batch import identity, load_row, matrix
     folder = args.workspace
+    if args.ma_join and len(args.ma_join)!=2:
+        raise ValueError("ma-join requires three stages")
     header = verified(folder/"manifest.json")
+    if args.ma_join and not (header.get("multiyear") and header.get("ma_stage")):
+        raise ValueError("ma-join requires ma stage")
     if header.get("multiyear"):
         from .continuous_report import report as continuous_report
         return continuous_report(args,header)
