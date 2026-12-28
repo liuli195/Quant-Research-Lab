@@ -104,12 +104,35 @@ def test_wrong_grid_source(allocation):
     assert "grid requires C report" in msg
 
 
+def terminal_snapshot(root):
+    from test_m09_protected import revise_prices
+    # Seed 249 draws this observation only on the final day, seed 81 never draws it.
+    def drop(r):
+        if r["date"]>="2024-07-29":
+            r["close"]=float(r["close"])*.80
+            r["low"]=min(float(r["low"]),r["close"]-.01)
+            if r["date"]>"2024-07-29":
+                for name in ("open","pre_close"):
+                    r[name]=float(r[name])*.80
+                r["low"]=min(r["low"],r["open"]-.01)
+    revise_prices(root,drop)
+    return snapshot(root)
+
+
+def test_terminal_grid(allocation):
+    root,_=allocation
+    single(root,terminal_snapshot(root),"G15-240",True,"--seed","249")
+    days=json.loads((root/"G15-240.json").read_bytes())["daily"]
+    assert [r["day"] for r in days if r["guard"]["action"]]==[days[-1]["day"]]
+    assert days[-1]["held"] and days[-1]["guard"]["action"]==-1
+
+
 def grid_batch(root):
     from test_m09_protected import matrix_sample
-    source = snapshot(root)
-    seeds=("--sample","--seed","13","--seed","410")
-    old,_,expand = matrix_sample(root,source,[13,410])
-    expand(13,410)
+    source = terminal_snapshot(root)
+    seeds=("--sample","--seed","81","--seed","249","--seed","410")
+    old,_,expand = matrix_sample(root,source,[81,249,410])
+    expand(81,249,410)
     report(root,old,root/"97.json",*seeds)
     run_paths(root,source,root/"C",10,*seeds,"--protected","--ma-stage","C",
               "--reuse",old,"--matrix-report",root/"97.json")
@@ -125,18 +148,27 @@ def test_grid_batch(allocation):
     root,_=allocation
     source,seeds,run=grid_batch(root)
     result=run()
-    assert (result["new"],result["original"],result["equivalent"],result["references"])==(52,6,52,2)
+    assert (result["new"],result["original"],result["equivalent"],result["references"])==(104,9,52,3)
     folder=root/"grid"
     assert run()["executions"]==0
-    assert replay(root,folder,13,"G15-240")["source"]=="capacity:C"
+    terminal=json.loads((folder/"249.json").read_bytes())
+    assert not terminal["equivalent"]
+    assert all(a["first_cut"]==terminal["calendar"][-1] and not a["exit_count"]
+               for k,a in terminal["audit"].items() if k!="capacity:C")
+    history=replay(root,folder,81,"G10-240")
+    assert history["source"]=="capacity:C"
+    single(root,source,"G10-240",True,"--seed","81")
+    original=json.loads((root/"G10-240.json").read_bytes())["daily"]
+    assert any(r["bank_paid"] and r["broker_paid"] for r in original)
+    assert history["daily"]==[{k:v for k,v in r.items() if k not in ("index","guard")} for r in original]
     assert replay(root,folder,410,"G20-60")["daily"]==replay(root,root/"C",410,"C5")["daily"]
     single(root,source,"G15-240",True,"--seed","410")
     assert replay(root,folder,410,"G15-240")["daily"]==json.loads((root/"G15-240.json").read_bytes())["daily"]
-    (folder/"13.json").rename(root/"backup.json")
-    assert run()["reused"]==1
-    prior = root/"C/13.json"
+    (folder/"81.json").rename(root/"backup.json")
+    assert run()["reused"]==2
+    prior = root/"C/81.json"
     raw=prior.read_bytes()
     alter(prior,lambda v:v["index"].update(warm=0))
     assert "mismatch" in run(False)
     prior.write_bytes(raw)
-    assert run()["reused"]==2
+    assert run()["reused"]==3
