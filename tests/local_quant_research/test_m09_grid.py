@@ -69,7 +69,18 @@ def test_equal_grid(allocation):
     assert "duplicate" in single(root,source,"G10-60",False,"--ma","G20-60")
 
 
-def test_period_mapping(allocation):
-    from scripts.research.continuous_paths import GRID
-    assert GRID=={f"G{x}-{y}":(x,y) for x in [10,15,20,30,40,50,60]
-                  for y in [60,80,100,120,150,180,200,240] if x!=y}
+@pytest.mark.parametrize("x,y",[(x,y) for x in [10,15,20,30,40,50,60]
+                               for y in [60,80,100,120,150,180,200,240] if x<y])
+def test_period_mapping(allocation,x,y):
+    root,_ = allocation
+    key = f"G{x}-{y}"
+    path = root/(key+".json")
+    single(root,snapshot(root),key)
+    days = cli(root,LOCAL,"guard-read","--source",path,timeout=300)["daily"]
+    assert cli(root,LOCAL,"guard-verify","--source",path,timeout=300)["verified"]
+    for i,r in enumerate(days):
+        row = r["index"]
+        assert r["guard"]["trend"] == (i+37>=y and row[f"ma{x}"]>row[f"ma{y}"])
+    for period in (x,y):
+        assert days[-1]["index"][f"ma{period}"] == pytest.approx(
+            sum(r["index"]["value"] for r in days[-period:])/period)
