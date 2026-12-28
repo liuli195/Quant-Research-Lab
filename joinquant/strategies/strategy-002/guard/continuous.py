@@ -172,7 +172,7 @@ def plan(view, inputs, params, state, trace, orders):
         row[DEFER] = 0. if np.isnan(targets[i,0]) else 1.
         allocation.settle(view, claims, rights, 6, orders)
         return
-    row[CUT_ORDER] = float(action < 0)
+    row[CUT_ORDER] = 1. if action < 0 else 0.
     ceiling = min(row[TARGET], row[BUY_CAP])
     full = max(0.,cash-pay+max(0.,ceiling-debt))
     if active and i:
@@ -289,6 +289,9 @@ def close(view, inputs, params, state, trace, orders):
         held = np.any(view.positions[:6]>0)
         clock = trace[5]
         shadow = state[7]
+        if state[6][FIRST_ONLY] >= 2:
+            p.ma_close(i, clock, trace[2], shadow, state[6], held, bool(state[2][0]))
+            return
         if state[6][6]:
             # Keep the real exit clock independent of cap rollbacks on rejected buys.
             start = clock[i-1,EXIT_INDEX] if i else -1.
@@ -333,6 +336,8 @@ def execute(m, config, params, fill, shadow=None, guard_policy=None):
     if shadow is None:
         shadow = np.zeros((len(days),3))
     else:
+        if len(guard_policy) == 6:
+            policy[FIRST_ONLY] = 3. if guard_policy[5] else 2.
         if len(guard_policy) == 1:
             rule, line = p.FIRST_CUT[guard_policy[0]]
             policy[FIRST_ONLY] = 1.

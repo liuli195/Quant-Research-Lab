@@ -89,3 +89,69 @@ def test_bad_index_source(allocation):
     actions.write_text(original)
     revise_prices(root, lambda r: r.update(open="") if r["security"] == STOCK else None)
     assert "missing" in cli(root, *cmd, ok=False)
+
+
+@pytest.mark.parametrize("case", [*("A"+str(i) for i in range(1,5)),
+                                  "B1","B2","B3",*("C"+str(i) for i in range(1,8))])
+def test_restore(allocation, case):
+    root, _ = allocation
+    out = root / "ma.json"
+    args = ("guard-run","--snapshot",snapshot(root),"--start",START,"--until",END,
+            "--funding","C","--facility","capacity","--ma",case,"--out",out)
+    cli(root, LOCAL, *args, timeout=240)
+    import json
+    days = json.loads(out.read_bytes())["daily"]
+    flat = next(i for i,d in enumerate(days) if i and not d["held"] and days[i-1]["held"])
+    assert days[flat-1]["guard"]["action"] == -1
+    index = {"A1":0,"A2":1,"A3":2,"A4":3,"B1":4,"B2":5,"B3":6}
+    n = index[case] if case in index else int(case[1])-1
+    x,y = [(0,20),(0,60),(0,100),(0,120),(20,60),(20,120),(60,120)][n]
+    def above(i):
+        row = days[i]["index"]
+        return row[f"ma{x}" if x else "value"] > row[f"ma{y}"]
+    signal = next((i for i in range(flat,len(days)) if above(i)
+                   and (not case.startswith("C") or (i>flat and not above(i-1)))),None)
+    actions = [i for i,d in enumerate(days) if d["guard"]["action"]==1]
+    assert (actions[0] if actions else None) == signal
+    if signal is not None:
+        buy = days[signal+1]
+        assert buy["bought"] and buy["drawn"] and not days[signal]["held"]
+        assert buy["guard"]["peak"] == max(days[signal]["guard"]["value"],buy["guard"]["value"])
+    if case == "A1":
+        assert cli(root, LOCAL,"guard-verify","--source",out,timeout=240)["verified"]
+        assert "ma" in cli(root, LOCAL,*args,"--wait","20",ok=False)
+
+
+@pytest.mark.parametrize("case", ["A1","C1"])
+def test_same_close_and_retry(allocation, case):
+    import json
+    from test_allocation import STOCK
+    from test_m09_protected import revise_prices
+    root,_ = allocation
+    last = {}
+    def move(row):
+        day, symbol = row["date"],row["security"]
+        if day=="2026-01-07" and symbol==STOCK:
+            row["low_limit"] = row["low"] = row["open"]
+        if day<"2026-01-08":
+            return
+        price = last.get(symbol,float(row["open"]))
+        blocked = day=="2026-01-09" or (day=="2026-01-12" and symbol==STOCK)
+        change = 1.25 if day=="2026-01-08" else .87 if day=="2026-01-13" else 1.
+        row.update(open=price, close=price*change, pre_close=price, low_limit=price*.7,low=price*.75,
+                   high_limit=price if blocked else price*1.3, high=price if blocked else price*1.26)
+        last[symbol] = row["close"]
+    revise_prices(root,move)
+    out = root/"edge.json"
+    cli(root, LOCAL,"guard-run","--snapshot",snapshot(root),"--start",START,"--until","2026-01-16",
+        "--funding","C","--facility","capacity","--ma",case,"--out",out)
+    d = {v["day"][-2:]:v for v in json.loads(out.read_bytes())["daily"] if v["day"] >= "2026-01-07"}
+    assert d["07"]["held"] and d["07"]["sold"] and d["07"]["guard"]["flat"] < 0
+    assert not d["08"]["held"] and d["08"]["guard"]["trend"]
+    if case == "C1":
+        assert not any(v["bought"] or v["guard"]["action"]>0 for v in d.values())
+        return
+    assert d["08"]["guard"]["action"]==1 and not d["09"]["bought"] and d["09"]["rejected"]
+    assert d["12"]["bought"] and d["12"]["rejected"] and d["12"]["drawn"]
+    assert d["13"]["bought"] and d["13"]["guard"]["peak"] == d["09"]["guard"]["value"]
+    assert d["13"]["guard"]["action"] == -1 and not d["14"]["held"]

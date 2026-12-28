@@ -107,6 +107,10 @@ def funding_amount(scheme):
 
 
 def run(args):
+    if args.ma and (not args.until or args.first_cut or args.pure_index or args.rule or args.line
+                    or args.confirm or args.wait or args.defer
+                    or (args.funding,args.facility,args.cost)!=("C","capacity","normal")):
+        raise ValueError("ma needs continuous capacity:C without other protection")
     if args.pure_index:
         if (not args.until or args.facility or args.seed is not None or args.cost != "normal"
                 or args.rule or args.line or args.first_cut or args.confirm or args.wait or args.defer):
@@ -119,13 +123,15 @@ def run(args):
         raise ValueError("first-cut requires continuous capacity:C normal without recovery options")
     if args.confirm and (not args.until or args.rule not in (2,6) or args.line!=8 or args.wait or args.defer):
         raise ValueError("confirmation requires continuous rule 2/6 at 8 without waits")
-    if args.seed is not None and (not (args.rule or args.first_cut) or not args.until):
+    if args.seed is not None and (not (args.rule or args.first_cut or args.ma) or not args.until):
         raise ValueError("seed requires continuous protection")
     if args.until:
         if not args.funding or not args.facility:
             raise ValueError("continuous funding needs scheme and facility")
         request = {k:getattr(args,k) for k in ("snapshot","start","until","funding","facility","cost")}
-        if args.first_cut:
+        if args.ma:
+            request["ma"] = args.ma
+        elif args.first_cut:
             request["guard"] = [args.first_cut]
         elif any((args.rule, args.line, args.wait, args.defer)):
             if (args.funding,args.facility,args.cost) != ("C","capacity","normal") or not (args.rule and args.line):
@@ -249,7 +255,7 @@ def inspect(args):
             "7616e3f64d9b856c60d44daba6a3bf3db565af5c3605360c6b96ddfaa46eb1e1": (0,2,4),
             "eb1b2fbdaeef0bf5aaf941205879ff580193c43d8c9109ef737ab574f9c06266": (0,2,4,5),
         }
-        if len(data["request"].get("guard", [])) in previous.get(digest(data["sources"]), ()):
+        if "ma" not in data["request"] and len(data["request"].get("guard", [])) in previous.get(digest(data["sources"]), ()):
             replay["sources"] = data["sources"]
         if digest(replay) != digest(data):
             raise ValueError("continuous replay mismatch")
@@ -277,6 +283,8 @@ def register_guard(commands):
     cmd.add_argument("--rule", type=int, choices=range(7), default=0)
     cmd.add_argument("--line", type=int, choices=(5,6,7,8), default=0)
     cmd.add_argument("--first-cut", choices=tuple("ABCDEF"))
+    from .continuous_paths import MA
+    cmd.add_argument("--ma", choices=tuple(MA))
     cmd.add_argument("--confirm",type=int,choices=(10,20))
     for flag in ("--wait", "--defer"):
         cmd.add_argument(flag, type=int, choices=(0,20), default=0)

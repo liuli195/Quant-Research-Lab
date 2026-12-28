@@ -374,6 +374,24 @@ class Financing(allocation.Allocation):
     def protected(self, market, shadow, policy):
         return continuous.account(market,"C","capacity",costs("normal"),fill,shadow,policy)
 
+    def index(self, market):
+        return pure_index(market)
+
+    def restore(self, market, index, case):
+        from scripts.research.continuous_paths import MA
+        short, long = MA[case]
+        signal = np.zeros((len(index["daily"]),4))
+        for i, row in enumerate(index["daily"]):
+            left = row[f"ma{short}" if short else "value"]
+            right = row[f"ma{long}"]
+            signal[i,0] = row["value"]
+            if left is not None and right is not None:
+                signal[i,2:] = (left > right, 1.)
+        result = self.protected(market, signal, (2,8,0,0,0,case.startswith("C")))
+        for day, row in zip(result["daily"], index["daily"], strict=True):
+            day["index"] = row
+        return result
+
     def diagnostic(self, request):
         if request.get("pure_index"):
             if set(request) != {"pure_index","snapshot","start","until"} or not request["until"]:
@@ -383,18 +401,24 @@ class Financing(allocation.Allocation):
             return dict(examples={str(n):{k:continuous.periodic(continuous.scheme(k),n,n+BANK)
                                          for k in "HIJ"} for n in (500000,800000)})
         if request.get("until"):
+            ma = request.get("ma")
+            if "ma" in request and (not ma or "guard" in request or
+                    (request["funding"],request["facility"],request["cost"]) != ("C","capacity","normal")):
+                raise ValueError("invalid ma protection")
             if "guard" in request and (
                 (request["funding"],request["facility"],request["cost"]) != ("C","capacity","normal")
                 or len(request["guard"]) not in (1, 2, 4, 5)
             ):
                 raise ValueError("continuous protection requires capacity:C normal and valid waits")
-            m = history(request["snapshot"], request["start"], request["until"], "guard" in request)
-            if "guard" in request:
+            m = history(request["snapshot"], request["start"], request["until"], "guard" in request or bool(ma))
+            if "guard" in request or ma:
                 if "seed" in request:
                     from scripts.research.continuous_paths import END, generate, scenario
                     if request["start"]!="2024-01-02" or request["until"]!=END:
                         raise ValueError("seed needs complete continuous source interval")
                     m = generate(m,scenario(10,request["seed"]),self)
+                if ma:
+                    return self.restore(m, self.index(m), ma)
                 base = self.continuous(m, "C", "capacity", "normal")
                 return self.protected(m, self.shadow(m, base), request["guard"])
             return self.continuous(m,request["funding"],request["facility"],request["cost"])

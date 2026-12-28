@@ -41,6 +41,41 @@ def reduce(s, cap, trigger, peak):
 
 
 @njit
+def ma_close(i, book, flows, index, config, held, pending):
+    """Only actual fills change the protection cycle. LINE keeps failed orders live."""
+    s = book[i]
+    if i:
+        s[:] = book[i-1]
+    else:
+        s[PEAK], s[CAP], s[CREDIT], s[FLAT] = config[5], 1., config[0], -1
+    value = flows[i,11]
+    s[ACTION] = 0.
+    if s[FLAT] >= 0 and flows[i,1] > 0:
+        s[PEAK], s[FLAT] = flows[i-1,11], -1
+    s[PEAK] = max(s[PEAK], value)
+    if s[CAP] == 0.:
+        if held or not i:
+            return
+        if s[FLAT] < 0:
+            if not np.any(flows[i-1,5:11] > 0):
+                return
+            s[FLAT] = i
+        if index[i,2] and (config[7] == 2 or
+                (i > s[FLAT] and index[i-1,3] and not index[i-1,2])):
+            s[CAP], s[CREDIT], s[ACTION] = 1., config[0], 1.
+        return
+    if s[FLAT] >= 0:
+        # A rejected buy is still the same order, not a fresh crossing.
+        if not pending:
+            s[ACTION] = 1.
+        return
+    if not pending:
+        s[LINE] = 0.
+    if held and 1-value/s[PEAK] >= config[2]-1e-12:
+        reduce(s, 0., config[2], s[PEAK])
+
+
+@njit
 def decide(i, book, flows, shadow, config, held, exhausted, pending, first_only=False):
     limit, rule, line, wait, defer, initial = config
     s = book[i]
