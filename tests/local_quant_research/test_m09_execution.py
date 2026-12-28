@@ -1,0 +1,41 @@
+"""Offline M09 entry points on synthetic data only."""
+import pytest
+
+from test_allocation import allocation
+from test_gold import LOCAL, cli
+from test_guard import snapshot
+from test_multiyear import START, alter
+
+pytestmark = pytest.mark.real
+
+
+@pytest.fixture
+def market(allocation):
+    root, _ = allocation
+    return root, snapshot(root)
+
+
+def run(root, source, mode, *options, end="2024-06-28"):
+    out = root / (mode + ".json")
+    cli(root, LOCAL, "guard-run", "--snapshot", source, "--start", START,
+        "--until", end, mode, *options, "--out", out)
+    return cli(root, LOCAL, "guard-read", "--source", out)
+
+
+@pytest.mark.parametrize("allocation", ["curve_stock"], indirect=True)
+def test_decisions(market):
+    root, source = market
+    prior = run(root, source, "--pure-index")
+    result = run(root, source, "--m09-signals")
+    for row, old in zip(result["daily"], prior["daily"], strict=True):
+        assert row["value"] == pytest.approx(old["value"])
+        assert row["weights"] == pytest.approx(old["weights"])
+        assert row["traded"] == old["traded"]
+    assert result["daily"][0]["action"] == "hold"
+    assert result["daily"][0]["peak"] >= 1500000
+    assert result["daily"][62]["ma100"] is None
+    assert result["daily"][63]["ma100"] is not None
+    out = root / "--m09-signals.json"
+    assert cli(root, LOCAL, "guard-verify", "--source", out)["verified"]
+    alter(out, lambda x: x["daily"][0].update(value=42))
+    assert "mismatch" in cli(root, LOCAL, "guard-verify", "--source", out, ok=False)
