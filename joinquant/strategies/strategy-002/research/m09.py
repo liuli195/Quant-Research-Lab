@@ -11,7 +11,9 @@ def allocation(prices):
     vol = np.diff(np.log(prices), axis=0)[-60:].std(axis=0, ddof=1) * np.sqrt(252)
     inverse = 1 / (vol + 1e-10)
     weights = np.sqrt(inverse / inverse.sum())
-    return (weights / weights.sum()).tolist(), vol.tolist()
+    weights /= weights.sum()
+    risk = np.std(np.diff(np.log(prices[-41:]), axis=0) @ weights, ddof=1) * np.sqrt(252)
+    return weights.tolist(), vol.tolist(), float(risk)
 
 
 def adjust(current, target):

@@ -14,17 +14,22 @@ def observations(market):
                        None if np.isnan(target[0]) else target.tolist())
             previous = day
         index.normalize()
-    valid = np.concatenate((~market.pauses.any(axis=1), ~market.bars[:, :, 2].any(axis=1)))
+    # The original market object keeps only 100 calendar rows before entry.
+    view = guard_engine.open_snapshot(market.source, root=guard_engine.project_root() / ".local/market-data")
+    days = sorted({str(r["date"]) for r in view.rows})
+    start = days.index(str(market.dates[0].date()))
+    full, prices, _, _ = guard_engine.fund_prices(view, m09.SYMBOLS, days, start)
+    valid = ~full[:, :, 2].any(axis=1)
     for i, day in enumerate(market.dates):
-        target = vol = None
+        target = vol = risk = None
         if i == 0 or not np.isnan(market.targets[i, 0]):
-            history = market.prices[:100+i][valid[:100+i]][-100:]
-            target, vol = m09.allocation(history)
+            history = prices[:start+i][valid[:start+i]][-100:]
+            target, vol, risk = m09.allocation(history)
         new_week = previous is None or previous.to_period("W-FRI") != day.to_period("W-FRI")
         bars = market.bars[i]
         row = index.step(str(day.date()), market.previous[i], bars[:, 0], bars[:, 1],
                          target if new_week else None)
-        yield dict(row, scheduled=target, volatility=vol)
+        yield dict(row, scheduled=target, volatility=vol, portfolio_vol=risk)
         previous = day
 
 

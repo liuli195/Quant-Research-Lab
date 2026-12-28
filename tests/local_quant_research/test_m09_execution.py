@@ -39,3 +39,17 @@ def test_decisions(market):
     assert cli(root, LOCAL, "guard-verify", "--source", out)["verified"]
     alter(out, lambda x: x["daily"][0].update(value=42))
     assert "mismatch" in cli(root, LOCAL, "guard-verify", "--source", out, ok=False)
+
+
+@pytest.mark.parametrize("allocation", ["curve_stock"], indirect=True)
+def test_pause_in_history(market):
+    import json
+    root, source = market
+    out = root / "pause.json"
+    cli(root, LOCAL, "guard-run", "--snapshot", source, "--start", "2024-01-15",
+        "--until", "2026-05-29", "--m09-signals", "--out", out)
+    days = json.loads(out.read_bytes())["daily"]
+    assert days[0]["portfolio_vol"] >= 0
+    assert any(d["action"] == "exit" for d in days)
+    assert any(d["action"] == "restore" for d in days)
+    assert all(d["peak"] >= d["protection_value"] for d in days)
