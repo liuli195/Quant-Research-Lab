@@ -15,7 +15,7 @@ FIRST_ONLY = 7
 OWN, BANK, RATE = 500000., 300000., .04
 (DAYS, BANK_INT, BROKER_INT, BANK_PAID, BROKER_PAID, BANK_DUE, BROKER_DUE,
  PAYMENT, SPECIAL, TARGET, LIMIT, REDUCE, CASH, ASSETS, NET, DEFER, RESUME,
- RESET, BUY_CAP, PENDING, FORCE, EFFECTIVE, LIMITED) = range(23)
+ RESET, BUY_CAP, PENDING, FORCE, EFFECTIVE, LIMITED, CUT_ORDER) = range(24)
 
 
 @njit
@@ -172,6 +172,7 @@ def plan(view, inputs, params, state, trace, orders):
         row[DEFER] = 0. if np.isnan(targets[i,0]) else 1.
         allocation.settle(view, claims, rights, 6, orders)
         return
+    row[CUT_ORDER] = float(action < 0)
     ceiling = min(row[TARGET], row[BUY_CAP])
     full = max(0.,cash-pay+max(0.,ceiling-debt))
     if active and i:
@@ -350,7 +351,7 @@ def execute(m, config, params, fill, shadow=None, guard_policy=None):
     program = OrderProgram("guard", plan, fill, close, (bars,units,targets,claims), params,
                            (np.zeros(len(claims)),config,np.zeros(1),clock,frozen,np.zeros(6),policy,shadow),
                            dict(decision=np.zeros_like(targets,dtype=int), current=np.zeros_like(targets),
-                                flows=np.zeros((len(days),14)), book=np.zeros((len(days),23)), targets=targets,
+                                flows=np.zeros((len(days),14)), book=np.zeros((len(days),24)), targets=targets,
                                 protection=np.zeros((len(days),18))), orders)
     return run_vectorbt(ledger, program).trace
 
@@ -423,6 +424,8 @@ def account(m, key, facility, params, fill, shadow=None, guard_policy=None):
                           rejected=int(np.sum(trace["decision"][i]==3)),
                           ratio=(row[ASSETS]-pending)/owed if owed>.005 else None))
         if shadow is not None:
+            if len(guard_policy)==1:
+                daily[-1]["cut_order"] = bool(row[CUT_ORDER])
             signal = trace["protection"][i]
             daily[-1]["guard"] = dict(cap=signal[p.CAP], credit=signal[p.CREDIT],
                 action=int(signal[p.ACTION]), peak=signal[p.PEAK], value=flow[11],

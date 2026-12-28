@@ -147,6 +147,21 @@ def test_first_batch(allocation):
     assert "mismatch" in run(ok=False)
     (matrix/"13.json").write_bytes(raw)
     assert run()["reused"] == 1
+    dest = root/"decline.json"
+    assert report(root,folder,dest,*args)["cases"] == 6
+    result = json.loads(dest.read_bytes())
+    detail = result["details"]["13"]
+    assert detail["period"]["start"] and detail["period"]["end"]
+    assert detail["cases"]["A"]["signal"] is None
+    assert result["groups"]["normal"]["A"]["triggered"] == 0
+    assert result["groups"]["normal"]["A"]["rescue_rate"] is None
+    assert detail["cases"]["A"]["minimum"] == detail["cases"]["base"]["minimum"]
+    assert set(result["pairs"]) == {"A/F","B/A","C/B","D/C","E/C","E/D"}
+    inside = [d for d in days if detail["period"]["start"] <= d["day"] <= detail["period"]["end"]]
+    assert min(d["equity"] for d in inside) == detail["cases"]["D"]["minimum"]
+    assert all(d["guard"]["action"]<=0 for d in inside)
+    alter(file,lambda d:d["rows"].pop("cut:D"))
+    assert "mismatch" in report(root,folder,root/"missing.json",*args,ok=False)
 
 
 def test_first_options(allocation):

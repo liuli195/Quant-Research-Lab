@@ -3,6 +3,7 @@ import time
 from datetime import date
 from pathlib import Path
 from math import floor, fsum
+from . import continuous_first_cut as decline
 from .continuous_checks import metrics, validate, protection_history, exit_totals, recovery_examples, PRINCIPAL
 
 from .guard_cli import diagnostic, digest, save, verified
@@ -233,7 +234,7 @@ def worker(request,strategy):
     for path in request["paths"]:
         market = generate(source,path,strategy)
         evidence = fingerprint(market)
-        rows, audit = {}, {}
+        rows, audit, observations = {}, {}, {}
         keys = sorted(set(request["cases"].values()))
         if protected:
             keys = [BASE] + [k for k in keys if k!=BASE]
@@ -267,16 +268,21 @@ def worker(request,strategy):
                 shadow = strategy.shadow(market,result)
                 if request.get("first_cut"):
                     reference = result
+                    window = decline.period(reference["daily"],shadow)
                     unchanged = unaffected(float((1-shadow[:,0]/shadow[:,1]).max()))
                 if BASE not in request["cases"].values():
                     continue
             if protected:
                 stats = protection_history(result["daily"],shadow)
                 audit[key] = dict(stats,proof=digest([item["ledger"],stats]))
+            if request.get("first_cut"):
+                observations[key] = decline.observe(result["daily"],window)
             rows[key] = item
         results[str(path["seed"])] = dict(path=path,market=evidence,rows=rows)
         if protected:
             results[str(path["seed"])]["audit"] = audit
+        if request.get("first_cut"):
+            results[str(path["seed"])].update(period=window,observations=observations)
         if request.get("reentry"):
             results[str(path["seed"])]["calendar"] = market.dates.strftime("%Y-%m-%d").tolist()
         if request.get("stream"):
@@ -306,7 +312,11 @@ def calculate(header,paths,detail=False, checkpoint=None):
 def check(row,header,path):
     fields = {"batch","path","rows","market"}
     if header.get("first_cut"):
-        fields.add("equivalent")
+        fields.update(("equivalent","period","observations","observation_proof"))
+        if (row.get("observation_proof")!=observation_proof(row)
+                or set(row["observations"])!=set(row["rows"])
+                or any((v is None)!=(row["period"] is None) for v in row["observations"].values())):
+            raise ValueError("observation mismatch")
     if header.get("reentry"):
         fields.update(("calendar","equivalent"))
         check_calendar(row)
@@ -350,6 +360,10 @@ def check(row,header,path):
                 raise ValueError("protection detail mismatch")
 
 
+def observation_proof(row):
+    return digest([row["period"],row["observations"],{k:v["ledger"] for k,v in row["rows"].items()}])
+
+
 def check_reference(row, prior):
     base = row["rows"][BASE]
     if (row["market"]!=prior["market"] or base!=prior["rows"][BASE]
@@ -362,6 +376,7 @@ def check_reference(row, prior):
         expected = dict(base,key=key)
         del expected["proof"]
         if (row["rows"][key]!=dict(expected,proof=digest(expected))
+                or row["observations"][key]!=row["observations"][BASE]
                 or row["audit"][key]!=row["audit"][BASE]):
             raise ValueError("untriggered reference mismatch")
     return len(aliases)
@@ -399,6 +414,9 @@ def reproduce(args,header):
     expected = dict(record,rows={key:record["rows"][key]})
     if header.get("protected"):
         expected["audit"] = {key:record["audit"][key]}
+    if header.get("first_cut"):
+        expected["observations"] = {key:record["observations"][key]}
+        del expected["observation_proof"]
     expected.pop("equivalent",None)
     del expected["batch"]
     if result["results"][str(args.seed)]!=expected:
@@ -529,6 +547,7 @@ def run(args):
                 for section in ("rows","audit"):
                     row[section].update(prior[section])
             if args.first_cut:
+                row["observation_proof"] = observation_proof(row)
                 row["equivalent"] = unaffected(row["audit"][BASE]["portfolio_drawdown"])
             check(row,header,path)
             if args.first_cut:
