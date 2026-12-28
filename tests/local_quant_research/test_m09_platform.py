@@ -136,8 +136,9 @@ def test_notice(repo_root, monkeypatch, live):
     h.context.run_params.type = "sim_trade" if live else "backtest"
     h.frame.loc[h.frame.time == "2025-12-30", "close"] = 9.
     h.call("2025-12-30","open")
-    for _ in range(3):
-        h.call("2025-12-30","15:30")
+    h.call("2025-12-30","15:30")
+    h.call("2025-12-30","15:40")
+    h.call("2025-12-30","15:30")
     assert h.g.last_row["preview"]["reason"] == "exit"
     if not live:
         assert not sent
@@ -150,3 +151,11 @@ def test_notice(repo_root, monkeypatch, live):
     assert "2025-12-31" == plan["trade_date"]
     assert len(plan["holdings"]) == 6
     assert any("notice" in x for x in h.logs)
+
+    h.frame.loc[h.frame.time == "2025-12-31", ["pre_close","open","close"]] = 9
+    h.call("2025-12-31","open")
+    h.call("2025-12-31","15:30")
+    receipt = next(m for m in sent if m["phase"]=="receipt" and m["trade_date"]=="2025-12-31")
+    assert receipt["signal_date"] == "2025-12-30"
+    assert receipt["plan_id"] == plan["batch_id"]
+    assert "未完成" in receipt["text"] and "剩余" in receipt["text"]

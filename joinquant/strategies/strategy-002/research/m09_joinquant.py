@@ -33,6 +33,7 @@ def initialize(context):
                                  open_commission=.0001, close_commission=.0001,
                                  min_commission=5), type=asset)
         set_slippage(PriceRelatedSlippage(.001), type=asset)
+    g.forecast = None
     g.sequence, g.sent, g.outbox = 0, set(), {}
     g.audit_path = "m09-%s.jsonl" % getattr(context.run_params, "start_date", "offline")
     g.book = m09.Accounts(ORDINARY, LIMITS)
@@ -41,6 +42,7 @@ def initialize(context):
     g.previous = g.previous_day = g.next_day = g.weekly = None
     g.opened = g.closed = None
     g.calendar = [str(d)[:10] for d in get_all_trade_days() if str(d)[:10] >= START]
+    run_daily(deliver, time="15:40", reference_security="000300.XSHG")
     run_daily(on_open, time="open", reference_security="000300.XSHG")
     run_daily(on_close, time="15:30", reference_security="000300.XSHG")
 
@@ -212,10 +214,11 @@ def audit(event, context, payload):
 
 
 def queue(phase, signal, trade, payload):
-    key = "M09-40-100/%s/%s/%s" % (signal,trade,phase)
+    key = "M09-40-100/v1/%s/%s/%s/%s" % (signal,trade,payload["action"],phase)
     if key not in g.sent:
         g.outbox[key] = dict(payload, phase=phase, batch_id=key, signal_date=signal,
                              trade_date=trade, asof_date=signal)
+    return key
 
 
 def deliver(context):
@@ -238,23 +241,47 @@ def deliver(context):
 
 def publish(context, row):
     day = row["day"]
-    if row["preview"]:
-        queue("plan", day, g.next_day, row["preview"]["notice"])
+    prior = g.forecast
+    g.forecast = row["preview"]
+    if g.forecast:
+        message = dict(g.forecast["notice"], action=g.forecast["reason"])
+        g.forecast["plan_id"] = queue("plan", day, g.next_day, message)
     account = row["account"]
-    if row["orders"] or row["rejected"] or row["plan"]["blocked"] or account["alert"] or account["arrears"]>.005:
+    if (prior or row["orders"] or row["rejected"] or row["plan"]["blocked"]
+            or account["alert"] or account["arrears"]>.005):
         lines = ["M09 %s 模拟成交/风险，勿重复操作" % day]
-        for leg in row["orders"]:
-            lines.append("%s %s %s %d股/份 %.2f元" % (
-                ("普通","信用")[leg["owner"]], m09.METHODS[leg["method"]], leg["symbol"],
-                abs(leg["qty"]),leg["amount"]))
-        blocked = [m09.SYMBOLS[j] for j in row["plan"]["blocked"]]
-        if row["rejected"] or blocked:
-            lines.append("未完成 " + ",".join(row["rejected"]+blocked))
+        expected = prior["orders"] if prior else row["plan"]["orders"]
+        if prior and not row["orders"] and expected:
+            lines.append("原计划取消或未成交，勿补单")
+        remaining = {}
+        for sign, legs in ((1, expected),(-1, row["orders"])):
+            for leg in legs:
+                key = (leg["owner"], leg["method"], leg["symbol"])
+                remaining[key] = remaining.get(key, 0) + sign*abs(leg["qty"])
+                if sign < 0:
+                    lines.append("%s %s %s %d股/份 %.2f元" % (
+                        ("普通","信用")[leg["owner"]], m09.METHODS[leg["method"]], leg["symbol"],
+                        abs(leg["qty"]),leg["amount"]))
+        for (owner, method, code), qty in remaining.items():
+            if qty:
+                lines.append("%s %s %s %s%d股/份" % (("普通","信用")[owner],
+                             m09.METHODS[method], code, "预案剩余" if qty>0 else "较预案多", abs(qty)))
+        for j in row["plan"]["blocked"]:
+            lines.append("未完成 "+m09.SYMBOLS[j])
+        for leg, identifier in row["requests"]:
+            if leg["symbol"] in row["rejected"]:
+                result = get_orders().get(identifier)
+                left = abs(leg["qty"])-(int(abs(result.filled)) if result else 0)
+                if left:
+                    lines.append("未完成 %s %s %s 剩余%d股/份" % (
+                        ("普通","信用")[leg["owner"]], m09.METHODS[leg["method"]],leg["symbol"],left))
         if account["alert"]:
             lines.append("风险线" if account["alert"]=="risk" else "警戒线")
             lines.append("维持担保比例 %.2f%%，停止新增融资" % (100*account["ratio"]))
         if account["arrears"]>.005:
             lines.append("未付息 %.2f元" % account["arrears"])
-        queue("receipt", day, day, dict(text="\n".join(lines), orders=row["orders"]))
+        queue("receipt", prior["signal_date"] if prior else day, day,
+              dict(text="\n".join(lines), orders=row["orders"], action=row["plan"]["reason"],
+                   plan_id=prior["plan_id"] if prior else None))
     audit("close", context, row)
     deliver(context)
