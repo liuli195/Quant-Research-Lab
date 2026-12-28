@@ -157,7 +157,7 @@ def summarize(rows, keys, pairs, bootstrap=False):
     return stats
 
 
-def sensitivity(indexed,pairs,holdout):
+def sensitivity(indexed,pairs,holdout=False):
     output = {}
     for a,b in pairs:
         top = max(indexed,key=lambda s:indexed[s][a]["net"]-indexed[s][b]["net"])
