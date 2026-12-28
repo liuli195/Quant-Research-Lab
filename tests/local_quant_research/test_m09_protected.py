@@ -148,9 +148,10 @@ def test_payment_on_cut(allocation):
     assert after["sold"]>100000 and after["repaid"]>0 and not after["drawn"]
 
 
-def sample_batch(root, source, seeds):
+def sample_batch(root, source, seeds, *, output=None):
     from test_multiyear import run_paths
-    baseline, folder = root/"baseline", root/"guarded"
+    output = output or root
+    baseline, folder = output/"baseline", output/"guarded"
     paths = [v for seed in seeds for v in ("--seed",str(seed))]
     run_paths(root, source, baseline, 10, "--sample", "--case","capacity:C", *paths)
     def execute(ok=True):
@@ -329,11 +330,12 @@ def test_matrix_plan(allocation):
     assert "requires" in cli(root, ANALYSIS, "guard-plan", "--matrix97", ok=False)
 
 
-def matrix_sample(root, source, seeds):
+def matrix_sample(root, source, seeds, *, output=None):
     from test_multiyear import report, run_paths
-    _, five, run = sample_batch(root, source, seeds)
+    output = output or root
+    _, five, run = sample_batch(root, source, seeds, output=output)
     run()
-    proof, folder = root/"five.json", root/"matrix97"
+    proof, folder = output/"five.json", output/"matrix97"
     paths = [v for seed in seeds for v in ("--seed",str(seed))]
     report(root, five, proof, "--sample", *paths)
     def expand(*ids, ok=True):

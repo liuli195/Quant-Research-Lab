@@ -3,12 +3,13 @@ import time
 from datetime import date
 from pathlib import Path
 from math import floor, fsum
+from . import continuous_validation as validation
 from . import continuous_first_cut as decline
 from .continuous_checks import metrics, validate, protection_history, exit_totals, recovery_examples, PRINCIPAL
 
 from .guard_cli import diagnostic, digest, save, verified
 from .guard_batch import identity, matrix, policies
-from .continuous_paths import END, SOURCE, MA, fingerprint, generate, scenario
+from .continuous_paths import END, SOURCE, MA, GRID, fingerprint, generate, scenario, validation_path
 
 
 FIXED = {0:"A",350000:"B",700000:"C"}
@@ -21,8 +22,16 @@ BASE = "capacity:C"
 PRIOR_CUT = "430161113062539bcc4f487ceb16ce9d9129643a97a814a292ffd05f621654c3"
 
 
+PRIOR_MA = {
+    "A":"1a16a233a5346946c8883956be9e9f1e98ae344e7a9b463ca606eeb69f43418f",
+    "B":"5dea3ab873a67f2ee1873fd4afb2b8391303b77fb40691f6cd18097b2617748c",
+    "C":"50432d9d22637ff8f20fa99be91b6e64c908594ac38803308743f502c185cf51",
+}
+
+
 def prior_cut(header):
-    return header.get("first_cut") and digest(header)==PRIOR_CUT
+    expected = PRIOR_CUT if header.get("first_cut") else PRIOR_MA.get(header.get("ma_stage"))
+    return expected is not None and digest(header)==expected
 
 
 WAITS = {"B":[20,20],"C":[20,0],"D":[0,20],"E":[0,0]}
@@ -57,7 +66,14 @@ CUT_CASES = {"base":BASE, **{k:"cut:"+k for k in THRESHOLDS}}
 FIRST = {CUT_CASES[k]:[k] for k in THRESHOLDS}
 
 
+GRID_REUSE = {"G20-60":"C5","G20-120":"C6","G60-120":"C7"}
+GRID_REPORT = "040214c8045434bdea2664bb646f076dbe89b1d0c8d46fd6f577aa1ce10f1479"
+GRID_STAMPS = "259b4b0dda2f4a18b1b8b60643e070a0acd2eb7445b3911aee5d92ec7bc7250f"
+
+
 def ma_cases(stage):
+    if stage=="grid":
+        return {"base":BASE, **{k:GRID_REUSE.get(k,k) for k in GRID}}
     if stage not in ("A","B","C"):
         raise ValueError("invalid ma stage")
     return {"base":BASE, **{k:k for k in MA if k.startswith(stage)}}
@@ -67,6 +83,12 @@ def protection_plan(expanded=False,reentry=False,first_cut=False,stage=None):
     from .continuous_paths import design
     info = design()
     count = len(info["paths"]["10"])
+    if stage=="grid":
+        extra = len(GRID)-len(GRID_REUSE)
+        return dict(logical=len(GRID)*count, references=count, cases=ma_cases(stage),
+                    original=len(GRID_REUSE)*count, equivalent=extra*260, new=extra*(count-260),
+                    policies=GRID, stage=stage, paths=info["paths"]["10"],
+                    matrix_report=GRID_REPORT, sources=identity())
     if stage:
         cases = ma_cases(stage)
         return dict(logical=(len(cases)-1)*count, references=count, cases=cases,
@@ -160,8 +182,34 @@ def baseline(header, seed):
     return load(folder,old,seed)["rows"][BASE]
 
 
+def grid_header(header):
+    old = verified(Path(header["prior"])/"manifest.json")
+    if (old.get("ma_stage")!="C" or header["cases"]!=ma_cases("grid")
+            or header["sources"]!=identity() or header["origin"]!=digest(old)
+            or any(header[k]!=old[k] for k in ("multiyear","protected","years","start","snapshot",
+                                               "sample","cost","calibrate"))
+            or any(header.get(k) for k in ("first_cut","matrix97","reentry","calibration"))
+            or not header["sample"] and (header["origin"]!=PRIOR_MA["C"]
+                or header["matrix_report"]!=GRID_REPORT or digest(header["fingerprints"])!=GRID_STAMPS)):
+        raise ValueError("grid source mismatch")
+    return old
+
+
 def attach_matrix(header,args):
     report = verified(args.matrix_report)
+    if args.ma_stage=="grid":
+        if set(report.get("manifests",{}))!={"C"}:
+            raise ValueError("grid requires C report")
+        header.update(protected=True,ma_stage="grid",cases=ma_cases("grid"),
+                      prior=str(args.reuse.resolve()),origin=digest(report["manifests"]["C"]),
+                      matrix_report=digest(report),fingerprints={s:v["C"] for s,v in report["fingerprints"].items()})
+        old = grid_header(header)
+        if report["sample"]!=header["sample"] or any(str(s) not in header["fingerprints"] for s in args.seed):
+            raise ValueError("grid report mismatch")
+        ancestors = [Path(old["prior"]).resolve()]
+        old = matrix_header(old)
+        check_destination(args,ancestors+[Path(old["prior"]).resolve(),Path(five_header(old)["prior"]).resolve()])
+        return
     old = verified(args.reuse/"manifest.json")
     if report["manifest"]!=old or report["sample"]!=header["sample"]:
         raise ValueError("matrix report mismatch")
@@ -177,8 +225,11 @@ def attach_matrix(header,args):
                   prior=str(args.reuse.resolve()),origin=digest(old),
                   matrix_report=digest(report),fingerprints=report["fingerprints"])
     five = five_header(matrix_header(header))
+    check_destination(args,[Path(old["prior"]).resolve(),Path(five["prior"]).resolve()])
+
+
+def check_destination(args,upstream):
     dest = args.workspace.resolve()
-    upstream = [Path(old["prior"]).resolve(),Path(five["prior"]).resolve()]
     if (args.matrix_report.resolve().is_relative_to(dest)
             or any(dest.is_relative_to(d) or d.is_relative_to(dest) for d in upstream)):
         raise ValueError("separate recovery workspace required")
@@ -204,7 +255,8 @@ def matrix_header(header):
 
 
 def matrix_record(header,seed):
-    prior = load(Path(header["prior"]),matrix_header(header),seed)
+    source = grid_header(header) if header.get("ma_stage")=="grid" else matrix_header(header)
+    prior = load(Path(header["prior"]),source,seed)
     if digest(prior)!=header["fingerprints"].get(str(seed)):
         raise ValueError("matrix path mismatch")
     return prior
@@ -289,13 +341,13 @@ def worker(request,strategy):
             summary.update(metrics(result,not path["years"],request["calibrate"]))
             item = dict(summary,proof=digest(summary))
             if protected and key==BASE:
-                if item["proof"]!=request["expected"][str(path["seed"])]:
+                if (ma!="holdout" or request.get("detail")) and item["proof"]!=request["expected"][str(path["seed"])]:
                     raise ValueError("reference market or ledger mismatch")
                 shadow = strategy.shadow(market,result)
                 if ma:
                     reference = result
                     index = strategy.index(market)
-                    unchanged = "cut:A" in unaffected(float((1-shadow[:,0]/shadow[:,1]).max()))
+                    unchanged = ma!="holdout" and "cut:A" in unaffected(float((1-shadow[:,0]/shadow[:,1]).max()))
                 if request.get("first_cut"):
                     reference = result
                     window = decline.period(reference["daily"],shadow)
@@ -406,7 +458,11 @@ def index_proof(row):
 
 
 def aliases_for(row, header):
+    if header.get("ma_stage")=="holdout":
+        return {}
     aliases = unaffected(row["audit"][BASE]["portfolio_drawdown"])
+    if header.get("ma_stage")=="grid":
+        return {k:BASE for k in GRID if k not in GRID_REUSE} if "cut:A" in aliases else {}
     if header.get("ma_stage"):
         return {k:BASE for k in header["cases"] if k!="base"} if "cut:A" in aliases else {}
     return aliases
@@ -425,7 +481,11 @@ def check_reference(row, prior, header):
     if row["equivalent"] != aliases:
         raise ValueError("first-cut source mismatch")
     if header.get("ma_stage"):
-        original = prior["audit"][REENTRY["01"]]
+        grid = header["ma_stage"]=="grid"
+        if grid and (row["index"]!=prior["index"] or row["calendar"]!=prior["calendar"]
+                     or any(row[s][k]!=prior[s][k] for s in ("rows","audit") for k in GRID_REUSE.values())):
+            raise ValueError("grid import mismatch")
+        original = prior["audit"]["C5" if grid else REENTRY["01"]]
         for key in header["cases"].values():
             if key == BASE:
                 continue
@@ -444,6 +504,10 @@ def check_reference(row, prior, header):
 
 def load(folder,header,seed):
     row = verified(folder/f"{seed}.json")
+    if header.get("ma_stage")=="holdout":
+        check(row,header,validation_path(seed))
+        validation.check_path(row,header)
+        return row
     check(row,header,scenario(header["years"],seed,header["calibrate"]))
     if header.get("first_cut") or header.get("ma_stage"):
         check_reference(row,matrix_record(header,seed),header)
@@ -465,6 +529,8 @@ def load(folder,header,seed):
 
 
 def reproduce(args,header):
+    if header.get("ma_stage")=="holdout":
+        validation.verify(header)
     record = load(args.workspace,header,args.seed)
     key = header["cases"][args.case]
     request = dict(header,cases={args.case:key})
@@ -536,10 +602,13 @@ def run(args):
     keys = args.case or list(cases)
     if len(set(seeds))!=len(seeds) or len(set(keys))!=len(keys):
         raise ValueError("duplicate seed or case")
-    paths = [scenario(args.years,s,args.calibrate) for s in seeds]
+    holdout = args.ma_stage=="holdout"
+    paths = [validation_path(s) if holdout else scenario(args.years,s,args.calibrate) for s in seeds]
     header = dict(multiyear=True,calibrate=args.calibrate,start=args.start,snapshot=args.snapshot,cost=args.cost,
                   years=args.years,sample=args.sample,sources=identity(),cases={k:cases[k] for k in keys})
-    if args.reentry or args.first_cut or args.ma_stage:
+    if holdout:
+        validation.attach(header,args)
+    elif args.reentry or args.first_cut or args.ma_stage:
         attach_matrix(header,args)
     elif args.matrix97:
         attach_five(header,args)
@@ -574,9 +643,11 @@ def run(args):
         chunk = todo[i:i+8]
         pending = iter(chunk)
         request = header
-        if args.first_cut or args.reentry or args.ma_stage:
+        if not holdout and (args.first_cut or args.reentry or args.ma_stage):
             imported = {p["seed"]:matrix_record(header,p["seed"]) for p in chunk}
             request = dict(header,expected={str(k):v["rows"][BASE]["proof"] for k,v in imported.items()})
+            if args.ma_stage=="grid":
+                request.update(cases={k:v for k,v in header["cases"].items() if k not in GRID_REUSE})
             if args.reentry:
                 skip = {str(k):list(equivalents(v)) for k,v in imported.items()}
                 equivalent += sum(map(len,skip.values()))
@@ -585,7 +656,7 @@ def run(args):
             imported = {p["seed"]:five_record(header,p["seed"]) for p in chunk}
             request = dict(header,cases=EXTRA,
                            expected={str(k):v["rows"][BASE]["proof"] for k,v in imported.items()})
-        elif args.protected:
+        elif args.protected and not holdout:
             originals = {str(p["seed"]):baseline(header,p["seed"]) for p in chunk}
             request = dict(header,expected={k:v["proof"] for k,v in originals.items()})
         def checkpoint(record,sources):
@@ -594,6 +665,10 @@ def run(args):
             if header["sources"]!=identity() or any(header["sources"][k]!=v for k,v in sources.items()):
                 raise ValueError("source mismatch")
             row = dict(record,batch=digest(header))
+            if args.ma_stage=="grid":
+                prior = imported[path["seed"]]
+                for section in ("rows","audit"):
+                    row[section].update({k:prior[section][k] for k in GRID_REUSE.values()})
             if args.reentry:
                 prior = imported[path["seed"]]
                 aliases = equivalents(prior)
@@ -617,7 +692,9 @@ def run(args):
             if args.first_cut or args.ma_stage:
                 row["equivalent"] = aliases_for(row,header)
             check(row,header,path)
-            if args.first_cut or args.ma_stage:
+            if holdout:
+                validation.check_path(row,header)
+            elif args.first_cut or args.ma_stage:
                 equivalent += check_reference(row,imported[path["seed"]],header)
             elif args.protected and not args.matrix97 and not args.reentry:
                 original = originals[str(path["seed"])]
@@ -632,6 +709,10 @@ def run(args):
     counts = dict(references=len(todo),new=len(WAITS)*len(todo),imported=len(todo)) if args.protected else {}
     if args.first_cut or args.ma_stage:
         counts.update(new=(len(header["cases"])-1)*len(todo)-equivalent,imported=equivalent,equivalent=equivalent)
+        if args.ma_stage=="grid":
+            counts["original"] = len(GRID_REUSE)*len(todo)
+            counts["imported"] += counts["original"]
+            counts["new"] -= counts["original"]
     elif args.reentry:
         counts.update(new=len(CONFIRM)*len(todo)-equivalent,imported=4*len(todo),
                       baseline=len(todo),equivalent=equivalent)

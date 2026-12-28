@@ -107,6 +107,10 @@ def funding_amount(scheme):
 
 
 def run(args):
+    if args.ma:
+        if len(args.ma)!=1:
+            raise ValueError("duplicate ma")
+        args.ma = args.ma[0]
     if args.ma and (not args.until or args.first_cut or args.pure_index or args.rule or args.line
                     or args.confirm or args.wait is not None or args.defer is not None
                     or (args.funding,args.facility,args.cost)!=("C","capacity","normal")):
@@ -241,14 +245,24 @@ def check(data):
         raise ValueError("terminal balance mismatch")
 
 
+def replay_single(data):
+    replay = diagnostic(data["request"])
+    # Last released strategy before the grid. Never admit new periods under an old source.
+    from .continuous_paths import MA
+    if (digest(data["sources"])=="bf2ed61dc902e640b287584c6ab0ee912b91cd86de7b2d89ffb41eb5e4b635a9"
+            and ("ma" not in data["request"] or data["request"]["ma"] in MA)):
+        replay["sources"] = data["sources"]
+    return replay
+
+
 def inspect(args):
     data = verified(args.source)
     if data.get("kind") == "M09-index/1":
-        if digest(diagnostic(data["request"])) != digest(data):
+        if digest(replay_single(data)) != digest(data):
             raise ValueError("index replay mismatch")
         return data if args.action == "guard-read" else {"verified": True, "summary": data["summary"]}
     if data.get("kind") == "M09-continuous/1":
-        replay = diagnostic(data["request"])
+        replay = replay_single(data)
         # Only reviewed source versions with their original request layouts.
         previous = {
             "8130e26c0e541ffce1b56b7894ebbe08ffe698b113c221d3c52a0f4490d72a96": (0,2),
@@ -284,8 +298,8 @@ def register_guard(commands):
     cmd.add_argument("--rule", type=int, choices=range(7), default=0)
     cmd.add_argument("--line", type=int, choices=(5,6,7,8), default=0)
     cmd.add_argument("--first-cut", choices=tuple("ABCDEF"))
-    from .continuous_paths import MA
-    cmd.add_argument("--ma", choices=tuple(MA))
+    from .continuous_paths import MA, GRID
+    cmd.add_argument("--ma", choices=tuple(MA)+tuple(GRID), action="append")
     cmd.add_argument("--confirm",type=int,choices=(10,20))
     for flag in ("--wait", "--defer"):
         cmd.add_argument(flag, type=int, choices=(0,20))

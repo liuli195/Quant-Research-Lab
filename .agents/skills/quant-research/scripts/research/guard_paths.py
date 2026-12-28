@@ -13,6 +13,7 @@ def shock(returns, gaps, path):
     if family == "normal":
         return
     length = {"slow":120, "fast":20, "locked":3, "repeat":90, "late":60}.get(family, 60)
+    length = path.get("duration",length)
     start = onset(len(returns),length,path["period"])
     if start < 1 or start+length > len(returns):
         raise ValueError("short stress year")
@@ -23,30 +24,38 @@ def shock(returns, gaps, path):
     def move(section, total, selected=cols):
         section[:, selected] = np.log1p(total)/len(section)
 
+    def bounce(section,total):
+        if "rhythm" not in path:
+            move(section,total)
+            return
+        mid = len(section)//2
+        section[:mid] = np.log1p(total)*path["rhythm"]/mid
+        section[mid:] = np.log1p(total)*(1-path["rhythm"])/(len(section)-mid)
+
     if family in ("fast", "slow", "two", "three"):
         move(r, -.30, cols[:{"two":2,"three":3}.get(family,1)])
     elif family == "all":
-        move(r, -.20)
+        move(r,path.get("loss",-.20))
     elif family == "stocks_bond":
         move(r, -.30, [2,3,5])
         move(r, -.15, [1])
     elif family == "drift":
-        move(r, -.12)
+        move(r,path.get("loss",-.12))
     elif family == "locked":
         r[:] = np.log(.9)
         gaps[rows] = np.log(.9)
     elif family in ("rebound", "false"):
         move(r[:10], -.16)
-        move(r[10:25], .20 if family == "rebound" else .12)
+        bounce(r[10:25], .20 if family == "rebound" else .12)
         if family == "false":
             move(r[25:], -.25)
     elif family == "repeat":
         for offset in (0,30,60):
             move(r[offset:offset+10], -.12)
-            move(r[offset+10:offset+30], .14)
+            bounce(r[offset+10:offset+30], .14)
     elif family == "late":
         r[:50] = 0
-        move(r[50:], -.20)
+        move(r[50:],path.get("loss",-.20))
     else:
         raise ValueError("unknown stress family")
 

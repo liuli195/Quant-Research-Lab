@@ -19,7 +19,7 @@ def comparisons():
     yield from zip(PROTECTIONS["06"],PROTECTIONS["02"])
 
 
-def recovery(episodes, calendar):
+def recovery(episodes, calendar, spans=WINDOWS):
     waits, loans, next_exits = [], [], []
     for i,event in enumerate(episodes):
         start = calendar[event["exit"]]
@@ -32,7 +32,7 @@ def recovery(episodes, calendar):
         following = calendar[episodes[i+1]["exit"]]-buy if i+1<len(episodes) else None
         next_exits.append((len(calendar)-1-buy,following))
     windows = {}
-    for span in WINDOWS:
+    for span in spans:
         eligible = [gap for remaining,gap in next_exits if remaining>=span]
         windows[span] = (sum(gap is not None and 0<gap<=span for gap in eligible),len(eligible))
     return dict(first=episodes[0]["exit"] if episodes else None,
@@ -57,7 +57,7 @@ def add_metrics(stats,rows,baseline):
                  unreturned=sum(c["unreturned"] for c in clocks),
                  cash_sessions=average(waits),median_cash_sessions=median(waits) if waits else None,
                  loan_sessions=average(w for c in clocks for w in c["loans"]),reexit={})
-    for span in WINDOWS:
+    for span in clocks[0]["windows"]:
         counts,sizes = zip(*(c["windows"][span] for c in clocks))
         count,eligible = sum(counts),sum(sizes)
         stats["reexit"][str(span)] = dict(count=count,eligible=eligible,short=len(waits)-eligible,

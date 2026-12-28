@@ -6,12 +6,10 @@ import numpy as np
 import pandas as pd
 
 from .guard_paths import shock, onset
+from .local_quant_research.ma_contracts import ABOVE, MA, GRID
 
 SOURCE = "1306b008c3115929cf57483b43a5364d8100dc818feaafc279ebc7cabd84da77"
 END = "2026-12-25"
-ABOVE = {"A1":(0,20), "A2":(0,60), "A3":(0,100), "A4":(0,120),
-         "B1":(20,60), "B2":(20,120), "B3":(60,120)}
-MA = {**ABOVE, **{f"C{i}":pair for i,pair in enumerate(ABOVE.values(),1)}}
 FAMILIES = ("normal","rise_crisis","fall_recovery","middle","weak_pair","cycles","flat","final")
 SHAPES = dict(fast="20d -30% x1", slow="120d -30% x1", two="60d -30% x2", three="60d -30% x3",
               all="60d -20% x6",stocks_bond="60d -30% cols235 -15% col1", drift="60d -12% x6",
@@ -47,6 +45,22 @@ def scenario(years, seed, calibration=False):
             add(y,"flat" if family=="flat" else "rise" if y%2 else rotating)
     return dict(seed=seed, rng=seed+(100000+years*100 if calibration else 0),
                 family=family, years=years, events=events)
+
+
+def validation_path(seed):
+    path = scenario(10,seed)
+    path["rng"] = seed+200000
+    durations = {"fast":24,"slow":144,"two":72,"three":72,"stocks_bond":72}
+    losses = {"all":-.24,"drift":-.15,"late":-.24}
+    for event in path["events"]:
+        shape = event["family"]
+        if shape in durations:
+            event["duration"] = durations[shape]
+        elif shape in losses:
+            event["loss"] = losses[shape]
+        elif shape in ("false","rebound","repeat"):
+            event["rhythm"] = .70  # first half receives 70% of the same total log gain
+    return path
 
 
 def design():
