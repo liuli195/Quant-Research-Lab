@@ -93,3 +93,54 @@ def test_at_boundary(allocation,case,loss,limit):
     guard = run("boundary")["guard"]
     assert 1-guard["value"]/guard["peak"] == pytest.approx(loss,abs=1e-12)
     assert guard["cap"] == pytest.approx(limit,abs=1e-10)
+
+
+def test_cut_plan(allocation):
+    root,_ = allocation
+    args = ("guard-plan","--multiyear","--protected","--first-cut")
+    plan = cli(root, ANALYSIS, *args)
+    assert (plan["logical"], plan["references"], plan["max_new"]) == (6000,1000,6000)
+    assert set(plan["cases"]) == {"base", *"ABCDEF"}
+    assert "requires" in cli(root, ANALYSIS, *args, "--reentry", ok=False)
+
+
+def test_first_batch(allocation):
+    import json
+    from test_m09_protected import matrix_sample
+    from test_multiyear import report, run_paths, replay, alter
+    root, _ = allocation
+    source = snapshot(root)
+    folder, proof = root/"first", root/"matrix-proof.json"
+    args = ("--sample","--seed","703")
+    def run(ok=True):
+        return run_paths(root,source,folder,10,*args,"--protected","--first-cut",
+                         "--reuse",root/"matrix97","--matrix-report",proof,ok=ok)
+    assert "matrix" in run(ok=False)
+    matrix,_,expand = matrix_sample(root,source,[703])
+    expand(703)
+    report(root,matrix,proof,*args)
+    raw = (matrix/"703.json").read_bytes()
+    counts = run()
+    assert counts["references"] == 1 and counts["new"]+counts["equivalent"] == 6
+    assert run()["executions"] == 0
+    row = json.loads((folder/"703.json").read_bytes())
+    assert len(row["rows"]) == 7 and raw == (matrix/"703.json").read_bytes()
+    days = replay(root,folder,703,"D")["daily"]
+    assert days[-1]["equity"] == row["rows"]["cut:D"]["net"]
+    assert not any(d.get("guard",{}).get("action",0)>0 for d in days)
+    alter(matrix/"703.json", lambda d:d["rows"].pop("C"))
+    assert "mismatch" in run(ok=False)
+    (matrix/"703.json").write_bytes(raw)
+    assert run()["reused"] == 1
+
+
+def test_first_options(allocation):
+    root,_ = allocation
+    args = ("guard-batch","--start", START, "--snapshot", "invalid", "--multiyear",
+            "--years","10","--sample","--first-cut","--protected","--seed","1")
+    folder = root/"same"
+    assert "requires" in cli(root,ANALYSIS,*args,"--workspace",folder,ok=False)
+    linked = (*args,"--workspace",folder,"--reuse",folder,"--matrix-report",root/"old.json")
+    assert "separate" in cli(root,ANALYSIS,*linked,ok=False)
+    assert "requires" in cli(root,ANALYSIS,*linked,"--matrix97",ok=False)
+    assert not folder.exists()
