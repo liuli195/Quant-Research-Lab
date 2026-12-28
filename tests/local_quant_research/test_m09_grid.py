@@ -198,6 +198,14 @@ def grid_report(root,folder,seeds):
     saved=groups["all"]["cases"][case]
     acct=rows[-1]["rows"]["C6"]
     assert saved["saved_net"]==acct["net"]
+    ready=[]
+    for row in rows:
+        events=row["audit"]["C6"]["episodes"]
+        if events and row["calendar"].index(events[0]["exit"])+37>=240:
+            ready.append(row["rows"]["C6"]["net"])
+    common=groups["ready"]["cases"][case]
+    assert common["paths"]==len(ready)==2
+    assert common["net"]==pytest.approx(sum(ready)/len(ready))
     assert saved["saved_minimum"]==pytest.approx(499855.5845)
     assert detail["accounts"][case]["episodes"][0]["cash"]=="2026-01-09"
     assert detail["accounts"][case]["episodes"][0]["exit"]=="2025-05-30"
