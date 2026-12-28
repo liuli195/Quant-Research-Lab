@@ -136,6 +136,7 @@ def test_same_market(market, repo_root, monkeypatch):
             for k in y:
                 compare(x[k], y[k], key+"."+k)
         elif isinstance(y, list):
+            assert len(x) == len(y), key
             for i, (v, w) in enumerate(zip(x, y, strict=True)):
                 compare(v, w, key+"."+str(i))
         elif isinstance(y, float):
@@ -143,11 +144,46 @@ def test_same_market(market, repo_root, monkeypatch):
         else:
             assert x == y, key
 
+    delivered = []
+    api = host.callbacks["open"].__globals__
+    api["NOTIFY"] = True
+    from types import SimpleNamespace
+    api["FeishuRelayTools"] = SimpleNamespace(report_signal_plan=lambda msg: delivered.append(msg) or True)
+    previous_id = previous_day = None
     for row in rows:
+        host.logs.clear()
+        delivered.clear()
         day = row["day"]
         host.call(day,"open")
         host.call(day,"15:30")
-        actual = json.loads(json.dumps(host.g.last_row))
+        logs = [json.loads(text) for text in host.logs]
+        assert [x["event"] for x in logs[:2]] == ["open", "close"], day
+        actual = logs[1]["payload"]
+        compare(logs[0]["payload"]["plan"], row["plan"], day+".opening")
+        messages = [x["payload"]["content"] for x in logs[2:] if x["event"]=="notice"]
+        compare(messages, json.loads(json.dumps(delivered)), day+".delivered")
+        receipts = [x for x in messages if x["phase"]=="receipt"]
+        account = row["account"]
+        expected = bool(previous_id or row["orders"] or row["plan"]["blocked"]
+                        or account["alert"] or account["arrears"]>.005)
+        assert len(receipts) == int(expected), day+".receipt"
+        if receipts:
+            receipt = receipts[0]
+            assert receipt["trade_date"] == day and receipt["plan_id"] == previous_id, day
+            assert receipt["signal_date"] == (previous_day if previous_id else day), day
+            compare(receipt["orders"], row["orders"], day+".receipt.orders")
+            assert "勿重复" in receipt["text"], day
+        previous_day, previous_id = day, None
+        if day != rows[-1]["day"]:
+            plans = [x for x in messages if x["phase"]=="plan"]
+            assert len(plans) == int(bool(row["preview"])), day+".planned"
+            if plans:
+                msg = plans[0]
+                assert msg["signal_date"] == day and msg["trade_date"] == row["preview"]["trade_date"], day
+                previous_id = msg["batch_id"]
+                assert day in previous_id and msg["trade_date"] in previous_id, day
+                for k,v in row["preview"]["notice"].items():
+                    compare(msg[k], v, day+".sent."+k)
         for field in ("day","traded","orders","target","weights","value","ma40","ma100","account","plan"):
             compare(actual[field], row[field], day+"."+field)
         if day != rows[-1]["day"]:
