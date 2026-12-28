@@ -130,9 +130,9 @@ def test_terminal_grid(allocation):
 def grid_batch(root):
     from test_m09_protected import matrix_sample
     source = terminal_snapshot(root)
-    seeds=("--sample","--seed","81","--seed","249","--seed","410")
-    old,_,expand = matrix_sample(root,source,[81,249,410])
-    expand(81,249,410)
+    seeds=("--sample","--seed","81","--seed","249","--seed","705")
+    old,_,expand = matrix_sample(root,source,[81,249,705])
+    expand(81,249,705)
     report(root,old,root/"97.json",*seeds)
     run_paths(root,source,root/"C",10,*seeds,"--protected","--ma-stage","C",
               "--reuse",old,"--matrix-report",root/"97.json")
@@ -163,9 +163,9 @@ def test_grid_batch(allocation):
     assert not any(r["guard"]["action"] for r in original)
     assert any(r["bank_paid"] and r["broker_paid"] for r in original)
     assert history["daily"]==[{k:v for k,v in r.items() if k not in ("index","guard")} for r in original]
-    assert replay(root,folder,410,"G20-60")["daily"]==replay(root,root/"C",410,"C5")["daily"]
-    single(root,source,"G15-240",True,"--seed","410")
-    assert replay(root,folder,410,"G15-240")["daily"]==json.loads((root/"G15-240.json").read_bytes())["daily"]
+    assert replay(root,folder,705,"G20-60")["daily"]==replay(root,root/"C",705,"C5")["daily"]
+    single(root,source,"G15-240",True,"--seed","705")
+    assert replay(root,folder,705,"G15-240")["daily"]==json.loads((root/"G15-240.json").read_bytes())["daily"]
     (folder/"81.json").rename(root/"backup.json")
     assert run()["reused"]==2
     prior = root/"C/81.json"
@@ -189,15 +189,50 @@ def grid_report(root,folder,seeds):
     assert groups["stress"]["cases"]["base"]["paths"]==1
     assert data["terminal_signals"]["249"]["exit_count"]==0
     case="G20-120"
-    rows=[json.loads((folder/f"{i}.json").read_bytes()) for i in (81,249,410)]
+    rows=[json.loads((folder/f"{i}.json").read_bytes()) for i in (81,249,705)]
     assert groups["all"]["cases"][case]["net"]==pytest.approx(sum(v["rows"]["C6"]["net"] for v in rows)/3)
-    detail=data["details"]["410"]
+    detail=data["details"]["705"]
     assert detail["ready"]==(rows[-1]["calendar"].index(detail["first"])+37>=240)
     pair=groups["all"]["pairs"]["G30-120/G20-120"]
-    assert "without_months" in pair and "without_years" in pair
+    assert detail["ready"] and data["original_failures"]==["705"]
+    saved=groups["all"]["cases"][case]
+    acct=rows[-1]["rows"]["C6"]
+    assert saved["saved_net"]==groups["ready"]["cases"][case]["net"]==acct["net"]
+    assert saved["saved_minimum"]==pytest.approx(499855.5845)
+    assert detail["accounts"][case]["episodes"][0]["cash"]=="2026-01-09"
+    assert detail["accounts"][case]["episodes"][0]["exit"]=="2025-05-30"
+    gaps=[]
+    for row in rows:
+        x,y=[row["rows"][k] for k in ("G30-120","C6")]
+        gaps.append(x["net"]-y["net"])
+    omitted=data["without"]["G30-120/G20-120"]["best"]
+    assert omitted["net"]==pytest.approx((sum(gaps)-max(gaps))/2)
+    for period in ("months","years"):
+        totals=[]
+        for row,gap in zip(rows,gaps):
+            x,y=[row["rows"][k]["checks"][period] for k in ("G30-120","C6")]
+            if period=="years":
+                x,y=([p["end"]-p["base"] for p in arr] for arr in (x,y))
+            best=y.index(max(y))
+            totals.append(gap-x[best]+y[best])
+        assert pair["without_"+period]==pytest.approx(sum(totals)/3)
+    cal={date:i for i,date in enumerate(rows[-1]["calendar"])}
+    for code,account in detail["accounts"].items():
+        events=account["episodes"]
+        loops=sum(cal[b["exit"]]-cal[a["cash"]]<=20 and bool(b["cash"]) and cal[b["cash"]]-cal[b["exit"]]<=5
+                  for a,b in zip(events,events[1:]))
+        assert account["short_loops"]==loops
+        assert account["next_day"]==sum(cal[e["cash"]]-cal[e["exit"]]==1 for e in events if e["cash"])
+    for stats in groups["all"]["pairs"].values():
+        for value in stats["by_window"].values():
+            price=value["cost_per_avoided"]
+            if value["avoided"]>0:
+                assert price==pytest.approx(-value["comparable_net"]*value["comparable"]/value["avoided"])
+            else:
+                assert price is None
     assert set(pair["by_window"])=={"1","5","10","20","60"}
     assert data["without"]["G30-120/G20-120"]["best"]["paths"]==2
-    path=folder/"410.json"
+    path=folder/"705.json"
     raw=path.read_bytes()
     alter(path,lambda r:r["rows"].pop("C6"))
     assert "mismatch" in report(root,folder,root/"bad.json",*seeds,ok=False)
