@@ -180,8 +180,12 @@ def grid_sample(allocation,pytestconfig):
             for seed in ("manifest",*SEEDS)
         ):
             folder = Path(tempfile.mkdtemp(dir=cache))
-            build_sample(root,source,folder)
-            pytestconfig.cache.set("m09-grid/"+key,folder.name)
+            try:
+                build_sample(root,source,folder)
+                pytestconfig.cache.set("m09-grid/"+key,folder.name)
+            except BaseException:
+                shutil.rmtree(folder)
+                raise
         else:
             folder = cache/name
     return root,source,folder
@@ -216,8 +220,12 @@ def test_grid_resume(grid_sample):
     root,source,sample=grid_sample
     folder=shutil.copytree(sample/"grid",root/"grid")
     assert grid_run(root,source,folder,sample,SEEDS)["executions"]==0
-    (folder/"81.json").rename(root/"backup.json")
-    assert grid_run(root,source,folder,sample,SEEDS)["reused"]==3
+    # Mix one unchanged and one terminal-trigger path in the same real batch.
+    for seed in (81,249):
+        (folder/f"{seed}.json").rename(root/f"{seed}.json")
+    result=grid_run(root,source,folder,sample,SEEDS)
+    assert (result["completed"],result["reused"])==(2,2)
+    assert (result["new"],result["original"],result["equivalent"],result["references"])==(52,6,52,2)
     assert grid_run(root,source,folder,sample,SEEDS)["reused"]==4
 
 
