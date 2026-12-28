@@ -127,6 +127,7 @@ class Accounts:
         self.guard = Protection()
         self.weights = None
         self.retry = False
+        self.deferred = False
         self.frozen = False
 
     def quantity(self):
@@ -226,11 +227,11 @@ class Accounts:
         for j, ex, pay, per_share in dividends:
             for owner in (0,1):
                 self.registered.append((ex, (pay, owner, self.pos[owner][j]*per_share)))
+        self.pay()
         settled = [x for x in self.rights if x[0] <= signal["day"]]
         for _, owner, amount in settled:
             self.cash[owner] += amount
         self.rights = [x for x in self.rights if x[0] > signal["day"]]
-        self.pay()
         preview = [self.interest[0]+300000*.04/365, self.interest[1]+self.debt()*.04/365]
         assets = self.assets(prices)
         equity = assets - 300000 - self.debt() - sum(preview) + sum(self.paid)
@@ -339,7 +340,10 @@ def plan(account, bars, scheduled):
     current = [p*q/budget if budget else 0. for p,q in zip(prices, account.quantity())]
     plan = dict(action=action, budget=budget, before=current, target=account.weights,
                 orders=[], blocked=[], reason="hold")
-    if sum(account.due)-sum(account.paid) > .005:
+    # begin() already paid available cash. A full exit covers all funding
+    # sales too, so never delay protection or issue two sells for one lot.
+    weekly = scheduled is not None or account.deferred
+    if action != "exit" and sum(account.due)-sum(account.paid) > .005:
         raise_interest(deepcopy(account), bars, plan)
         plan.update(reason="payment")
     elif action == "exit":
@@ -347,7 +351,7 @@ def plan(account, bars, scheduled):
         plan.update(orders=orders, blocked=blocked, target=[0.]*6, reason="exit")
     elif action == "flat":
         plan.update(target=[0.]*6, reason="flat")
-    elif action == "restore" or account.retry or (scheduled and adjust(current, scheduled)):
+    elif action == "restore" or account.retry or (weekly and adjust(current, account.weights)):
         # Search down only when the intended lots fail the per-account margin checks.
         low, high, size = 0., budget, budget
         plan.update(reason="rebalance")
@@ -361,10 +365,11 @@ def plan(account, bars, scheduled):
             else:
                 high = size
             size = (low+high)/2
-        if plan["budget"] and scheduled and action == "hold" and not account.retry:
+        if plan["budget"] and weekly and action == "hold" and not account.retry:
             plan["before"] = [p*q/plan["budget"] for p,q in zip(prices, account.quantity())]
-            if not adjust(plan["before"], scheduled):
+            if not adjust(plan["before"], account.weights):
                 plan.update(reason="hold", orders=[], blocked=[])
-    account.retry = ((plan["reason"] == "payment" and (scheduled is not None or account.retry))
-                     or bool(plan["blocked"] and (action == "restore" or account.retry)))
+    account.deferred = weekly and plan["reason"] == "payment"
+    if plan["reason"] != "payment":
+        account.retry = bool(plan["blocked"] and (action == "restore" or account.retry))
     return plan
