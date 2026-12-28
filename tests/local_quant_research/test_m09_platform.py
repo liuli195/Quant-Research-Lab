@@ -1,0 +1,97 @@
+"""Run the delivered strategy in an offline host. No account or network."""
+import datetime as dt
+import runpy
+from types import SimpleNamespace as NS
+
+import pandas as pd
+import pytest
+
+pytestmark = pytest.mark.real
+
+
+class Host:
+    def __init__(self, repo_root, monkeypatch):
+        root = repo_root / "joinquant/strategies/strategy-002/research"
+        monkeypatch.syspath_prepend(str(root))
+        self.orders = {}
+        self.logs = []
+        self.callbacks = {}
+        self.g = NS()
+        self.context = NS(run_params=NS(type="sim_trade"))
+        self.dates = pd.bdate_range(end="2025-12-31", periods=138).append(
+            pd.bdate_range("2026-01-05", periods=4))
+        self.api = dict(g=self.g, set_option=lambda *a: None, run_daily=self.schedule,
+                        get_all_trade_days=lambda: self.dates.date, get_price=self.prices,
+                        get_current_data=self.current, order=self.order, get_orders=lambda: self.orders,
+                        log=NS(info=self.logs.append, warning=self.logs.append),
+                        set_order_cost=lambda *a, **kw: None, OrderCost=dict,
+                        set_slippage=lambda *a, **kw: None, PriceRelatedSlippage=float)
+        self.app = runpy.run_path(str(root/"m09_joinquant.py"), init_globals=self.api)
+        self.app["DIVIDENDS"].clear()  # synthetic feed, no issuer actions
+        self.codes = self.app["m09"].SYMBOLS
+        self.frame = pd.DataFrame([dict(time=d, code=s, open=10., close=10., pre_close=10.,
+                                        paused=0, high_limit=11., low_limit=9.)
+                                   for d in self.dates for s in self.codes])
+        self.app["initialize"](self.context)
+
+    def schedule(self, callback, time, **kwargs):
+        self.callbacks[time] = callback
+
+    def prices(self, symbols, start_date, end_date, **kwargs):
+        assert pd.Timestamp(end_date) <= pd.Timestamp(self.context.current_dt.date())
+        return self.frame[self.frame.time.between(str(start_date), str(end_date))]
+
+    def current(self):
+        rows = self.frame[self.frame.time == pd.Timestamp(self.context.current_dt.date())]
+        return {r.code: NS(day_open=r.open, high_limit=r.high_limit,
+                           low_limit=r.low_limit, paused=r.paused) for r in rows.itertuples()}
+
+    def order(self, symbol, qty):
+        result = NS(order_id=len(self.orders)+1, filled=abs(qty), price=self.current()[symbol].day_open,
+                    amount=abs(qty), status="filled")
+        self.orders[result.order_id] = result
+        return result
+
+    def call(self, day, time):
+        self.context.current_dt = dt.datetime.combine(pd.Timestamp(day).date(),
+            dt.time(9,30) if time == "open" else dt.time(15,30))
+        self.callbacks[time](self.context)
+
+
+def test_delayed_week(repo_root, monkeypatch):
+    host = Host(repo_root, monkeypatch)
+    for day in ("2025-12-30", "2025-12-31", "2026-01-05"):
+        host.call(day, "open")
+        count = len(host.orders)
+        host.call(day, "open")
+        assert count == len(host.orders) > 0
+        host.call(day, "15:30")
+        host.call(day, "15:30")
+        if day.endswith("31"):
+            assert host.g.next_day == "2026-01-05" and host.g.weekly is not None
+    assert host.g.last_row["day"] == "2026-01-05"
+    assert len(host.orders) == count
+
+
+def test_same_week_stop_and_missing_bar(repo_root, monkeypatch):
+    host = Host(repo_root, monkeypatch)
+    host.frame.loc[host.frame.time == "2025-12-30", "close"] = 9
+    host.frame.loc[host.frame.time == "2025-12-31", ["pre_close","open","close"]] = 9
+    host.call("2025-12-30","open")
+    host.call("2025-12-30","15:30")
+    assert host.g.last_row["account"]["action"] == "exit"
+    host.call("2025-12-31","open")
+    host.call("2025-12-31","15:30")
+    assert host.g.last_row["account"]["action"] == "exit"  # lower limit
+    assert host.g.plan["blocked"] == list(range(6))
+    host.frame.loc[host.frame.time == "2026-01-05", "pre_close"] = 9
+    host.call("2026-01-05","open")
+    host.call("2026-01-05","15:30")
+    assert host.g.last_row["account"]["action"] == "flat"
+    assert all(x["qty"] < 0 for x in host.g.last_row["orders"])
+    with pytest.raises(ValueError, match="expired"):
+        host.call("2026-01-07","open")
+    host.frame.loc[host.frame.time == "2026-01-06", "close"] = None
+    host.call("2026-01-06","open")
+    with pytest.raises(ValueError, match="incomplete"):
+        host.call("2026-01-06","15:30")
