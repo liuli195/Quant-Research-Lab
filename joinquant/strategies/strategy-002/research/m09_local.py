@@ -7,19 +7,21 @@ import m09
 def observations(market):
     index = m09.Index()
     previous = None
-    if market.warm:
-        for day, prices, ref, target in zip(market.warm.dates, market.warm.bars,
-                                            market.warm.previous, market.warm.targets, strict=True):
-            index.step(str(day.date()), ref, prices[:, 0], prices[:, 1],
-                       None if np.isnan(target[0]) else target.tolist())
-            previous = day
-        index.normalize()
     # The original market object keeps only 100 calendar rows before entry.
     view = guard_engine.open_snapshot(market.source, root=guard_engine.project_root() / ".local/market-data")
     days = sorted({str(r["date"]) for r in view.rows})
     start = days.index(str(market.dates[0].date()))
     full, prices, _, _ = guard_engine.fund_prices(view, m09.SYMBOLS, days, start)
     valid = ~full[:, :, 2].any(axis=1)
+    warm_start = int(np.flatnonzero(valid[:start])[99]) + 1
+    if warm_start < start:
+        warm = guard_engine.history(market.source, days[warm_start], days[start])
+        for i, day in enumerate(warm.dates[:-1]):
+            target = warm.targets[i]
+            index.step(str(day.date()), warm.previous[i], warm.bars[i, :, 0], warm.bars[i, :, 1],
+                       None if np.isnan(target[0]) else target.tolist())
+            previous = day
+        index.normalize()
     for i, day in enumerate(market.dates):
         target = vol = risk = None
         if i == 0 or not np.isnan(market.targets[i, 0]):
@@ -36,7 +38,7 @@ def observations(market):
 def run(request):
     if set(request) != {"m09", "snapshot", "start", "until"} or request["m09"] != "signals":
         raise ValueError("invalid m09 request")
-    market = guard_engine.history(request["snapshot"], request["start"], request["until"], True)
+    market = guard_engine.history(request["snapshot"], request["start"], request["until"])
     rows = list(observations(market))
     # Cross-check the portable state machine against the original continuous ledger.
     signals = np.zeros((len(rows), 4))

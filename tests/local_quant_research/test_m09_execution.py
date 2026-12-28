@@ -42,13 +42,27 @@ def test_decisions(market):
 
 
 @pytest.mark.parametrize("allocation", ["curve_stock"], indirect=True)
-def test_pause_in_history(market):
+def test_pause_in_history(allocation):
+    import csv
     import json
-    root, source = market
+    root, _ = allocation
+    path = root / "prices.csv"
+    with path.open() as f:
+        rows = list(csv.DictReader(f))
+    for row in rows:
+        if row["date"] == "2023-06-15":
+            row["paused"] = "1"
+    with path.open("w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=rows[0])
+        writer.writeheader()
+        writer.writerows(rows)
+    source = snapshot(root)
     out = root / "pause.json"
     cli(root, LOCAL, "guard-run", "--snapshot", source, "--start", "2024-01-15",
         "--until", "2026-05-29", "--m09-signals", "--out", out)
     days = json.loads(out.read_bytes())["daily"]
+    jan = next(i for i, d in enumerate(days) if d["day"].startswith("2026"))
+    assert days[jan]["peak"] >= days[jan-1]["peak"]
     assert days[0]["portfolio_vol"] >= 0
     assert any(d["action"] == "exit" for d in days)
     assert any(d["action"] == "restore" for d in days)
