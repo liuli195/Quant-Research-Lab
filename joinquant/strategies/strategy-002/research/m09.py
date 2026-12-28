@@ -130,6 +130,12 @@ class Accounts:
         self.deferred = False
         self.frozen = False
 
+    def snapshot(self, prices):
+        return dict(cash=self.cash[:], positions=deepcopy(self.pos), debt=self.debt(),
+                    contracts=deepcopy(self.loans), capacity=self.capacity(prices),
+                    ratio=self.ratio(prices), due=self.due[:], paid=self.paid[:],
+                    frozen=self.reserved, broker_ceiling=self.ceiling, caps=self.caps[:])
+
     def quantity(self):
         return [x+y for x,y in zip(*self.pos)]
 
@@ -338,7 +344,7 @@ def plan(account, bars, scheduled):
     assets = sum(account.cash) + dot(account.quantity(), prices)
     budget = max(0., assets + account.capacity(prices))
     current = [p*q/budget if budget else 0. for p,q in zip(prices, account.quantity())]
-    plan = dict(action=action, budget=budget, before=current, target=account.weights,
+    plan = dict(opening=account.snapshot(prices), action=action, budget=budget, before=current, target=account.weights,
                 orders=[], blocked=[], reason="hold")
     # begin() already paid available cash. A full exit covers all funding
     # sales too, so never delay protection or issue two sells for one lot.
@@ -373,3 +379,65 @@ def plan(account, bars, scheduled):
     if plan["reason"] != "payment":
         account.retry = bool(plan["blocked"] and (action == "restore" or account.retry))
     return plan
+
+
+METHODS = {"sell":"卖出", "repay":"卖券还款", "ordinary":"现金买入",
+           "collateral":"担保品买入（现金）", "finance":"融资买入"}
+NAMES = ("豆粕", "30年国债", "红利低波", "纳指", "黄金", "长江电力")
+
+
+def preview(book, signal, closes, next_day, weekly, splits):
+    if not next_day:
+        return None
+    copy = deepcopy(book)
+    copy.begin(next_day, splits)
+    prices = [price/ratio for price,ratio in zip(closes, splits)]
+    bars = [[price, None, False, float("inf"), 0.] for price in prices]
+    result = plan(copy, bars, weekly)
+    if not (result["orders"] or result["blocked"] or result["reason"] in ("exit","payment")
+            or book.guard.action == "restore" or copy.paid != book.paid):
+        return None
+    result.update(signal_date=signal["day"], trade_date=next_day,
+                  interest_due=sum(copy.due)-sum(book.paid))
+    result["notice"] = notice(copy, result, prices)
+    return result
+
+
+def notice(book, result, prices):
+    budget = result["budget"]
+    before = book.quantity()
+    before_debt = book.debt()
+    lines = ["M09 模拟计划 %s → %s，按收盘估算，开盘复核" %
+             (result["signal_date"], result["trade_date"]), "可部署 %.2f元" % budget]
+    accounts = ("普通", "信用")
+    cash = [0.,0.]
+    borrowed = 0.
+    for n, leg in enumerate(result["orders"], 1):
+        owner, method = leg["owner"], leg["method"]
+        lines.append("%d %s %s %s%s %d股/份 %.2f元" % (
+            n, accounts[owner], METHODS[method], leg["symbol"][:6], NAMES[leg["j"]],
+            abs(leg["qty"]), leg["amount"]))
+        if method == "finance":
+            borrowed += leg["amount"]
+        elif leg["qty"] > 0:
+            cash[owner] += leg["amount"]
+        book.fill(leg)
+    for owner in (0,1):
+        if not any(x["owner"]==owner for x in result["orders"]):
+            lines.append(accounts[owner]+"账户无交易")
+    holdings = []
+    def label(amount):
+        percent = "%.2f%%" % (100*amount/budget) if budget else "占比不适用"
+        return "%.2f元(%s)" % (amount,percent)
+    for j, quantity in enumerate(book.quantity()):
+        current, after = before[j]*prices[j], quantity*prices[j]
+        target = budget*result["target"][j]
+        holdings.append(dict(code=SYMBOLS[j], current=current, after=after, target=target,
+                             weight=result["target"][j], expected=after/budget if budget else None))
+        lines.append("%s %s→%s 目标%s" % (NAMES[j],label(current),label(after),label(target)))
+    lines.append("普通/信用现金买入 %.2f/%.2f元 付息应付%.2f元 还款%.2f元 新借%.2f元 余额%.2f元" %
+                 (cash[0], cash[1], result["interest_due"], before_debt+borrowed-book.debt(),
+                  borrowed, book.debt()))
+    return dict(text="\n".join(lines), holdings=holdings, target_weights=result["target"],
+                target_values=[h["target"] for h in holdings], pool=list(SYMBOLS),
+                portfolio_total_value=budget, orders=result["orders"])

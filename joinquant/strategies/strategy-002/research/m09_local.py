@@ -107,6 +107,12 @@ def execute(market, rows, ordinary, limits):
             raise ValueError("position mismatch")
         rows[i]["account"] = book.finish(market.bars[i,:,1].tolist(), rows[i], events.get(i, []))
 
+        next_row = rows[i+1] if i+1 < len(rows) else None
+        rows[i]["quotes"] = market.bars[i].tolist()
+        rows[i]["preview"] = (m09.preview(book, rows[i], market.bars[i,:,1].tolist(),
+                                          next_row["day"], next_row["scheduled"], units[i+1]/units[i])
+                              if next_row else None)
+
     # Cash and credit are constrained by the virtual subaccounts before order submission.
     vbt.Portfolio.from_order_func(
         np.tile(market.bars[:,:,1]*units, (1,2)), order, flexible=True,

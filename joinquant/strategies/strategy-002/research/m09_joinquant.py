@@ -33,6 +33,8 @@ def initialize(context):
                                  open_commission=.0001, close_commission=.0001,
                                  min_commission=5), type=asset)
         set_slippage(PriceRelatedSlippage(.001), type=asset)
+    g.sequence, g.sent, g.outbox = 0, set(), {}
+    g.audit_path = "m09-%s.jsonl" % getattr(context.run_params, "start_date", "offline")
     g.book = m09.Accounts(ORDINARY, LIMITS)
     g.index = m09.Index()
     g.valid = []
@@ -119,6 +121,7 @@ def on_open(context):
     available = deepcopy(book)
     prices_now = [bar[0] for bar in bars]
     shortfall = False
+    audit("open", context, dict(day=day, opening=bars, plan=plan))
     for leg in plan["orders"]:
         if leg["qty"] > 0:
             required = leg["amount"] + leg["fee"]
@@ -162,6 +165,7 @@ def reconcile():
 def on_close(context):
     day = str(context.current_dt.date())
     if g.closed == day:
+        deliver(context)
         return
     if g.opened != day:
         raise ValueError("opening not processed")
@@ -181,4 +185,76 @@ def on_close(context):
         g.weekly, g.vol, g.risk = m09.allocation(g.valid)
     g.last_row = dict(signal, account=account, orders=fills, rejected=rejected, plan=g.plan)
     g.book, g.closed = book, day
-    log.info(str(g.last_row))
+    splits = [SPLITS.get(g.next_day, {}).get(j,1) for j in range(6)]
+    forecast = m09.preview(book, signal, bars[:,2].tolist(), g.next_day, g.weekly, splits)
+    g.last_row.update(preview=forecast, volatility=g.vol, portfolio_vol=g.risk,
+                      scheduled=g.weekly, quotes=bars.tolist(), requests=g.requests)
+    publish(context, g.last_row)
+
+
+# Off unless explicitly enabled at the simulation stage. No credentials in source.
+NOTIFY = False
+try:
+    import FeishuRelayTools
+except ImportError:
+    FeishuRelayTools = None
+
+
+def audit(event, context, payload):
+    import json
+    record = dict(event=event, simulated=str(context.current_dt), version="M09-40-100/1",
+                  sequence=g.sequence, payload=payload)
+    text = json.dumps(record, ensure_ascii=False, allow_nan=False, default=str)
+    if context.run_params.type == "sim_trade" and "write_file" in globals():
+        write_file(g.audit_path, text+"\n", append=True)
+    log.info(text)
+    g.sequence += 1
+
+
+def queue(phase, signal, trade, payload):
+    key = "M09-40-100/%s/%s/%s" % (signal,trade,phase)
+    if key not in g.sent:
+        g.outbox[key] = dict(payload, phase=phase, batch_id=key, signal_date=signal,
+                             trade_date=trade, asof_date=signal)
+
+
+def deliver(context):
+    day = str(context.current_dt.date())
+    for key, payload in list(g.outbox.items()):
+        if payload["phase"] == "plan" and payload["trade_date"] <= day:
+            payload = dict(phase="expired", text="过期计划勿执行 "+key, batch_id=key+"/expired")
+        if not NOTIFY or context.run_params.type != "sim_trade":
+            status = "offline"
+        else:
+            try:
+                status = "sent" if FeishuRelayTools.report_signal_plan(deepcopy(payload)) else "failed"
+            except Exception:
+                status = "failed"
+        if status != "failed":
+            g.sent.add(key)
+            del g.outbox[key]
+        audit("notice", context, dict(batch=key, status=status, content=payload))
+
+
+def publish(context, row):
+    day = row["day"]
+    if row["preview"]:
+        queue("plan", day, g.next_day, row["preview"]["notice"])
+    account = row["account"]
+    if row["orders"] or row["rejected"] or row["plan"]["blocked"] or account["alert"] or account["arrears"]>.005:
+        lines = ["M09 %s 模拟成交/风险，勿重复操作" % day]
+        for leg in row["orders"]:
+            lines.append("%s %s %s %d股/份 %.2f元" % (
+                ("普通","信用")[leg["owner"]], m09.METHODS[leg["method"]], leg["symbol"],
+                abs(leg["qty"]),leg["amount"]))
+        blocked = [m09.SYMBOLS[j] for j in row["plan"]["blocked"]]
+        if row["rejected"] or blocked:
+            lines.append("未完成 " + ",".join(row["rejected"]+blocked))
+        if account["alert"]:
+            lines.append("风险线" if account["alert"]=="risk" else "警戒线")
+            lines.append("维持担保比例 %.2f%%，停止新增融资" % (100*account["ratio"]))
+        if account["arrears"]>.005:
+            lines.append("未付息 %.2f元" % account["arrears"])
+        queue("receipt", day, day, dict(text="\n".join(lines), orders=row["orders"]))
+    audit("close", context, row)
+    deliver(context)

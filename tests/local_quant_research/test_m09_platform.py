@@ -124,3 +124,29 @@ def test_rejected_sale(repo_root, monkeypatch):
     h.callbacks["open"].__globals__["order"] = reject
     h.call("2026-01-05","open")
     assert attempts and max(attempts) < 0
+
+
+@pytest.mark.parametrize("live", [True, False])
+def test_notice(repo_root, monkeypatch, live):
+    h = Host(repo_root, monkeypatch)
+    sent = []
+    api = h.callbacks["open"].__globals__
+    api["NOTIFY"] = True
+    api["FeishuRelayTools"] = NS(report_signal_plan=lambda p: sent.append(p) or len(sent) > 1)
+    h.context.run_params.type = "sim_trade" if live else "backtest"
+    h.frame.loc[h.frame.time == "2025-12-30", "close"] = 9.
+    h.call("2025-12-30","open")
+    for _ in range(3):
+        h.call("2025-12-30","15:30")
+    assert h.g.last_row["preview"]["reason"] == "exit"
+    if not live:
+        assert not sent
+        return
+    ids = [m["batch_id"] for m in sent]
+    assert len(ids) == 3 and len(set(ids)) == 2
+    assert any("勿重复" in m["text"] for m in sent)
+    plan = next(m for m in sent if m["phase"] == "plan")
+    assert all(key in plan["text"] for key in ("信用", "普通", "目标", "元", "0.00%", "卖券还款"))
+    assert "2025-12-31" == plan["trade_date"]
+    assert len(plan["holdings"]) == 6
+    assert any("notice" in x for x in h.logs)
