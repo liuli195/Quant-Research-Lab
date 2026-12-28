@@ -67,7 +67,7 @@ def history(snapshot, start, until=None, protected=False):
                   raw.loc[:,list(SYMBOLS)].to_numpy(dtype=float)[first:stop], bars[first-100:first,:,2])
 
 
-def index_segment(m, weights, level):
+def index_segment(m, weights, level, prior=None):
     """Carry closing exposures through the gap before trading at the open."""
     rows = []
     for date, bars, previous, target in zip(m.dates, m.bars, m.previous, m.targets, strict=True):
@@ -78,9 +78,11 @@ def index_segment(m, weights, level):
             gap = weights * (opening / previous)
             level *= gap.sum()
             weights = gap / gap.sum()
-        scheduled = not np.isnan(target[0])
+        # Account opening forces a target. A warmed index continues the same week.
+        scheduled = not np.isnan(target[0]) and (
+            prior is None or date.to_period("W-FRI") != prior.to_period("W-FRI"))
         before = weights.tolist() if weights is not None else None
-        trade = scheduled and (weights is None or np.abs(weights-target).sum() > .10)
+        trade = scheduled and (weights is None or np.abs(weights-target).sum() > .10 + 1e-12)
         if trade:
             weights = target
         opened = weights.tolist()
@@ -90,6 +92,7 @@ def index_segment(m, weights, level):
         rows.append(dict(day=str(date.date()), value=float(level), before=before,
                          target=target.tolist() if scheduled else None, traded=bool(trade),
                          opening=opened, weights=weights.tolist()))
+        prior = date
     return rows, weights
 
 
@@ -100,7 +103,7 @@ def pure_index(m):
         scale = 1000. / warm[-1]["value"]
         for row in warm:
             row["value"] *= scale
-    daily, _ = index_segment(m, weights, 1000.)
+    daily, _ = index_segment(m, weights, 1000., m.warm.dates[-1] if warm else None)
     prices = pd.Series([r["value"] for r in warm + daily])
     for window in (20, 60, 100, 120):
         means = prices.rolling(window).mean().iloc[len(warm):]
