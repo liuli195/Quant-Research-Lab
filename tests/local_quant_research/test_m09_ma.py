@@ -185,6 +185,8 @@ def test_ma_plan(allocation):
         assert plan["references"]==1000 and plan["logical"]==1000*count
         assert set(plan["cases"])=={"base",*(stage+str(i+1) for i in range(count))}
     assert "requires" in cli(root,ANALYSIS,*args,"A","--first-cut",ok=False)
+    for stage in ("A","B"):
+        assert "duplicate" in cli(root,ANALYSIS,*args,"A","--ma-stage",stage,ok=False)
 
 
 def test_batch_ma(allocation):
@@ -230,3 +232,6 @@ def test_stage_guard(allocation):
     reason = run_paths(root,"unused",root/"new",10,"--sample","--seed","1","--protected",
                        "--ma-stage","A","--reuse",root/"old","--matrix-report",root/"previous.json",ok=False)
     assert "previous.json" in reason
+    reason = run_paths(root,"unused",root/"new",10,"--sample","--seed","1","--protected",
+                       "--ma-stage","A","--ma-stage","B",ok=False)
+    assert "duplicate" in reason

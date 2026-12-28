@@ -1,4 +1,5 @@
 """Paired diagnostic scenarios, separate from archived research packages."""
+from argparse import Action
 from itertools import product
 from pathlib import Path
 
@@ -166,6 +167,13 @@ def plan(args):
     return result
 
 
+class SingleStage(Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        if getattr(namespace, self.dest) is not None:
+            parser.error("duplicate ma-stage")
+        setattr(namespace, self.dest, values)
+
+
 def register(commands):
     from .guard_report import report
     cmd = commands.add_parser("guard-report")
@@ -183,7 +191,7 @@ def register(commands):
     cmd.add_argument("--matrix97",action="store_true")
     cmd.add_argument("--reentry",action="store_true")
     cmd.add_argument("--first-cut",action="store_true")
-    cmd.add_argument("--ma-stage",choices=tuple("ABC"))
+    cmd.add_argument("--ma-stage",choices=tuple("ABC"),action=SingleStage)
     cmd.set_defaults(handler=plan)
 
     cmd = commands.add_parser("guard-batch")
@@ -204,7 +212,7 @@ def register(commands):
     cmd.add_argument("--matrix97",action="store_true")
     cmd.add_argument("--reentry",action="store_true")
     cmd.add_argument("--first-cut",action="store_true")
-    cmd.add_argument("--ma-stage",choices=tuple("ABC"))
+    cmd.add_argument("--ma-stage",choices=tuple("ABC"),action=SingleStage)
     cmd.add_argument("--matrix-report",type=Path)
     cmd.add_argument("--five-report",type=Path)
     cmd.set_defaults(handler=run)
