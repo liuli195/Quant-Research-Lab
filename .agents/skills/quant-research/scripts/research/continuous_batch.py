@@ -43,8 +43,9 @@ CONFIRM = {f"R{rule}-{days}":[rule,8,0,0,days] for rule in (2,6) for days in (10
 IMPORTED = set(REENTRY.values())-CONFIRM.keys()
 
 
-FIRST = {"cut:"+k:[k] for k in "ABCDEF"}
-CUT_CASES = {"base":BASE, **{k:"cut:"+k for k in "ABCDEF"}}
+THRESHOLDS = dict(A=.08,B=.07,C=.06,D=.06,E=.06,F=.05)
+CUT_CASES = {"base":BASE, **{k:"cut:"+k for k in THRESHOLDS}}
+FIRST = {CUT_CASES[k]:[k] for k in THRESHOLDS}
 
 
 def protection_plan(expanded=False,reentry=False,first_cut=False):
@@ -52,7 +53,8 @@ def protection_plan(expanded=False,reentry=False,first_cut=False):
     info = design()
     count = len(info["paths"]["10"])
     if first_cut:
-        return dict(logical=6*count, references=count, max_new=6*count, cases=CUT_CASES,
+        return dict(logical=len(FIRST)*count, references=count, max_new=len(FIRST)*count,
+                    cases=CUT_CASES, thresholds=THRESHOLDS,
                     policies=FIRST, matrix_report=MATRIX_REPORT, sources=identity(),
                     paths=info["paths"]["10"],reuse="verified untriggered reference only")
     if reentry:
@@ -220,8 +222,7 @@ def check_calendar(row):
 
 def unaffected(drawdown):
     # Strictly below first cut, including a conservative margin for rounding.
-    return [key for key,point in zip(FIRST,(.08,.07,.06,.06,.06,.05),strict=True)
-            if drawdown < point-1e-10]
+    return {CUT_CASES[k]:BASE for k,point in THRESHOLDS.items() if drawdown < point-1e-10}
 
 
 def worker(request,strategy):
@@ -304,6 +305,8 @@ def calculate(header,paths,detail=False, checkpoint=None):
 
 def check(row,header,path):
     fields = {"batch","path","rows","market"}
+    if header.get("first_cut"):
+        fields.add("equivalent")
     if header.get("reentry"):
         fields.update(("calendar","equivalent"))
         check_calendar(row)
@@ -353,8 +356,12 @@ def check_reference(row, prior):
             or row["audit"][BASE]!=prior["audit"][BASE]):
         raise ValueError("first-cut reference mismatch")
     aliases = unaffected(row["audit"][BASE]["portfolio_drawdown"])
+    if row["equivalent"] != aliases:
+        raise ValueError("first-cut source mismatch")
     for key in aliases:
-        if (row["rows"][key]["ledger"]!=base["ledger"]
+        expected = dict(base,key=key)
+        del expected["proof"]
+        if (row["rows"][key]!=dict(expected,proof=digest(expected))
                 or row["audit"][key]!=row["audit"][BASE]):
             raise ValueError("untriggered reference mismatch")
     return len(aliases)
@@ -396,7 +403,10 @@ def reproduce(args,header):
     del expected["batch"]
     if result["results"][str(args.seed)]!=expected:
         raise ValueError("continuous replay mismatch")
-    return dict(daily=result["daily"],evidence=expected)
+    response = dict(daily=result["daily"],evidence=expected)
+    if header.get("first_cut"):
+        response["source"] = record["equivalent"].get(key,key)
+    return response
 
 
 def calibration(folder,header):
@@ -482,15 +492,13 @@ def run(args):
         chunk = todo[i:i+8]
         pending = iter(chunk)
         request = header
-        if args.first_cut:
+        if args.first_cut or args.reentry:
             imported = {p["seed"]:matrix_record(header,p["seed"]) for p in chunk}
             request = dict(header,expected={str(k):v["rows"][BASE]["proof"] for k,v in imported.items()})
-        elif args.reentry:
-            imported = {p["seed"]:matrix_record(header,p["seed"]) for p in chunk}
-            skip = {str(k):list(equivalents(v)) for k,v in imported.items()}
-            equivalent += sum(map(len,skip.values()))
-            request = dict(header,cases={k:k for k in CONFIRM},skip=skip,
-                           expected={str(k):v["rows"][BASE]["proof"] for k,v in imported.items()})
+            if args.reentry:
+                skip = {str(k):list(equivalents(v)) for k,v in imported.items()}
+                equivalent += sum(map(len,skip.values()))
+                request.update(cases={k:k for k in CONFIRM},skip=skip)
         elif args.matrix97:
             imported = {p["seed"]:five_record(header,p["seed"]) for p in chunk}
             request = dict(header,cases=EXTRA,
@@ -520,6 +528,8 @@ def run(args):
                     raise ValueError("matrix result mismatch")
                 for section in ("rows","audit"):
                     row[section].update(prior[section])
+            if args.first_cut:
+                row["equivalent"] = unaffected(row["audit"][BASE]["portfolio_drawdown"])
             check(row,header,path)
             if args.first_cut:
                 equivalent += check_reference(row,imported[path["seed"]])

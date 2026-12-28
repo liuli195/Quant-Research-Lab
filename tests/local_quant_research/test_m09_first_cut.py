@@ -101,6 +101,7 @@ def test_cut_plan(allocation):
     plan = cli(root, ANALYSIS, *args)
     assert (plan["logical"], plan["references"], plan["max_new"]) == (6000,1000,6000)
     assert set(plan["cases"]) == {"base", *"ABCDEF"}
+    assert plan["thresholds"] == dict(A=.08,B=.07,C=.06,D=.06,E=.06,F=.05)
     assert "requires" in cli(root, ANALYSIS, *args, "--reentry", ok=False)
 
 
@@ -111,26 +112,40 @@ def test_first_batch(allocation):
     root, _ = allocation
     source = snapshot(root)
     folder, proof = root/"first", root/"matrix-proof.json"
-    args = ("--sample","--seed","703")
+    args = ("--sample","--seed","13")
     def run(ok=True):
         return run_paths(root,source,folder,10,*args,"--protected","--first-cut",
                          "--reuse",root/"matrix97","--matrix-report",proof,ok=ok)
     assert "matrix" in run(ok=False)
-    matrix,_,expand = matrix_sample(root,source,[703])
-    expand(703)
+    matrix,_,expand = matrix_sample(root,source,[13])
+    expand(13)
     report(root,matrix,proof,*args)
-    raw = (matrix/"703.json").read_bytes()
+    raw = (matrix/"13.json").read_bytes()
     counts = run()
     assert counts["references"] == 1 and counts["new"]+counts["equivalent"] == 6
     assert run()["executions"] == 0
-    row = json.loads((folder/"703.json").read_bytes())
-    assert len(row["rows"]) == 7 and raw == (matrix/"703.json").read_bytes()
-    days = replay(root,folder,703,"D")["daily"]
-    assert days[-1]["equity"] == row["rows"]["cut:D"]["net"]
-    assert not any(d.get("guard",{}).get("action",0)>0 for d in days)
-    alter(matrix/"703.json", lambda d:d["rows"].pop("C"))
+    row = json.loads((folder/"13.json").read_bytes())
+    assert row["equivalent"]["cut:A"] == "capacity:C"
+    assert "cut:E" not in row["equivalent"]
+    file = folder/"13.json"
+    original = file.read_bytes()
+    def tamper(record):
+        from hashlib import sha256
+        entry = record["rows"]["cut:A"]
+        entry["minimum"] -= 1
+        entry.pop("proof")
+        entry["proof"] = sha256(json.dumps(entry,sort_keys=True).encode()).hexdigest()
+    alter(file,tamper)
     assert "mismatch" in run(ok=False)
-    (matrix/"703.json").write_bytes(raw)
+    file.write_bytes(original)
+    assert len(row["rows"]) == 7 and raw == (matrix/"13.json").read_bytes()
+    days = replay(root,folder,13,"D")["daily"]
+    assert days[-1]["equity"] == row["rows"]["cut:D"]["net"]
+    assert replay(root,folder,13,"A")["source"] == "capacity:C"
+    assert not any(d.get("guard",{}).get("action",0)>0 for d in days)
+    alter(matrix/"13.json", lambda d:d["rows"].pop("C"))
+    assert "mismatch" in run(ok=False)
+    (matrix/"13.json").write_bytes(raw)
     assert run()["reused"] == 1
 
 
