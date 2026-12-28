@@ -262,9 +262,10 @@ def compact_path(rows):
 
 
 def report(args,header):
+    from .continuous_batch import prior_cut
     if args.sample!=header["sample"] or bool(args.seed)!=args.sample or header["calibrate"]:
         raise ValueError("sample or calibration mismatch")
-    if (header["sources"]!=identity() or header["start"]!="2024-01-02"
+    if ((header["sources"]!=identity() and not prior_cut(header)) or header["start"]!="2024-01-02"
             or not args.sample and header["snapshot"]!=SOURCE):
         raise ValueError("source mismatch")
     if header.get("first_cut"):

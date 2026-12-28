@@ -175,3 +175,58 @@ def test_ma_flags(allocation):
         msg = cli(root,LOCAL,"guard-run","--snapshot","unused","--start",START,"--until",END,
                   "--funding","C","--facility","capacity","--ma","C2",flag,"0","--out",root/"x",ok=False)
         assert "ma needs" in msg
+
+
+def test_ma_plan(allocation):
+    root,_ = allocation
+    args = ("guard-plan","--multiyear","--protected","--ma-stage")
+    for stage,count in zip("ABC",(4,3,7)):
+        plan = cli(root,ANALYSIS,*args,stage)
+        assert plan["references"]==1000 and plan["logical"]==1000*count
+        assert set(plan["cases"])=={"base",*(stage+str(i+1) for i in range(count))}
+    assert "requires" in cli(root,ANALYSIS,*args,"A","--first-cut",ok=False)
+
+
+def test_batch_ma(allocation):
+    import json
+    from test_m09_protected import matrix_sample
+    from test_multiyear import report,run_paths,replay
+    root,_ = allocation
+    source = snapshot(root)
+    proof = root/"proof.json"
+    seeds = ("--sample","--seed","13","--seed","703")
+    def run(stage,ok=True):
+        return run_paths(root,source,root/stage,10,*seeds,"--protected","--ma-stage",stage,
+                         "--reuse",root/"matrix97","--matrix-report",proof,ok=ok)
+    assert "proof.json" in run("A",ok=False)
+    old,_,expand = matrix_sample(root,source,[13,703])
+    expand(13,703)
+    report(root,old,proof,*seeds)
+    fingerprints = set()
+    for stage,n in zip("ABC",(4,3,7)):
+        counts = run(stage)
+        assert counts["references"]==2 and counts["new"]==counts["equivalent"]==n
+        assert run(stage)["executions"]==0
+        row = json.loads((root/stage/"703.json").read_bytes())
+        fingerprints.add(row["index"]["digest"])
+    assert len(fingerprints)==1
+    assert replay(root,root/"A",13,"A1")["source"]=="capacity:C"
+    history = replay(root,root/"A",703,"A1")
+    out = root/"single.json"
+    cli(root,LOCAL,"guard-run","--snapshot",source,"--start",START,"--until",END,"--funding","C",
+        "--facility","capacity","--ma","A1","--seed","703","--out",out)
+    assert history["daily"] == json.loads(out.read_bytes())["daily"]
+    path = root/"A/703.json"
+    raw = path.read_bytes()
+    alter(path,lambda r:r["index"].update(digest="0"*64))
+    assert "mismatch" in run("A",False)
+    path.write_bytes(raw)
+    assert run("A")["reused"]==2
+
+
+def test_stage_guard(allocation):
+    root,_=allocation
+    from test_multiyear import run_paths
+    reason = run_paths(root,"unused",root/"new",10,"--sample","--seed","1","--protected",
+                       "--ma-stage","A","--reuse",root/"old","--matrix-report",root/"previous.json",ok=False)
+    assert "previous.json" in reason

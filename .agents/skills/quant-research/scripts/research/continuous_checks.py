@@ -115,13 +115,14 @@ def fully_invested(cap, held, reference):
     return cap == 1 and reference > 0 and held >= .98 * reference
 
 
-def exit_totals(episodes, first_cut, closing):
+def exit_totals(episodes, first_cut, closing, same_day=False):
     last = first_cut
     for e in episodes:
         if (not last or last >= e["exit"]
                 or (e["complete"] is None)!=(e["sessions"] is None)
                 or (e["complete"] and (not e["cash"] or e["cash"]>e["complete"] or e["sessions"]<=0))
-                or (e["loan"] and (not e["cash"] or e["loan"]<=e["cash"]))
+                or (e["loan"] and (not e["cash"] or e["loan"]<e["cash"]
+                                   or (not same_day and e["loan"]==e["cash"])))
                 or (e["cash"] and e["cash"]<=e["exit"]) or e["missed"]<0):
             raise ValueError("episode mismatch")
         last = max(e[k] for k in ("exit","cash","loan","complete") if e[k])
@@ -130,7 +131,7 @@ def exit_totals(episodes, first_cut, closing):
                 missed=fsum(e["missed"] for e in episodes))
 
 
-def protection_history(days, reference):
+def protection_history(days, reference, same_day=False):
     """Measure actual flat-to-reentry periods; a blocked sale never starts a clock."""
     debt = 1000000.
     values = np.array([PRINCIPAL+debt] + [d["equity"]+debt+d["bank_interest"]+d["broker_interest"]
@@ -156,7 +157,7 @@ def protection_history(days, reference):
     return dict(portfolio_drawdown=recoveries(values)["drawdown"],triggered=bool(cut),
                 first_cut=first_cut,
                 blocked_days=sum(bool(d["rejected"] or d["overdue"]>.005) for d in days),
-                closing=closing,episodes=episodes,**exit_totals(episodes,first_cut,closing))
+                closing=closing,episodes=episodes,**exit_totals(episodes,first_cut,closing,same_day))
 
 
 def recovery_examples():

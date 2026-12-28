@@ -8,7 +8,7 @@ from .continuous_checks import metrics, validate, protection_history, exit_total
 
 from .guard_cli import diagnostic, digest, save, verified
 from .guard_batch import identity, matrix, policies
-from .continuous_paths import END, SOURCE, fingerprint, generate, scenario
+from .continuous_paths import END, SOURCE, MA, fingerprint, generate, scenario
 
 
 FIXED = {0:"A",350000:"B",700000:"C"}
@@ -17,6 +17,14 @@ FIXED = {0:"A",350000:"B",700000:"C"}
 # The original ten-year manifest binds the old sources, price snapshot and full case map.
 ORIGINAL = "017d01a4015e0d8248a40c7347a72d7434059e89d1a34d2664451061d3695694"
 BASE = "capacity:C"
+# Only the exact previously delivered 03 manifest may be replayed across this upgrade.
+PRIOR_CUT = "430161113062539bcc4f487ceb16ce9d9129643a97a814a292ffd05f621654c3"
+
+
+def prior_cut(header):
+    return header.get("first_cut") and digest(header)==PRIOR_CUT
+
+
 WAITS = {"B":[20,20],"C":[20,0],"D":[0,20],"E":[0,0]}
 PROTECTED = {"A":BASE, **{key:key for key in WAITS}}
 
@@ -49,10 +57,21 @@ CUT_CASES = {"base":BASE, **{k:"cut:"+k for k in THRESHOLDS}}
 FIRST = {CUT_CASES[k]:[k] for k in THRESHOLDS}
 
 
-def protection_plan(expanded=False,reentry=False,first_cut=False):
+def ma_cases(stage):
+    if stage not in ("A","B","C"):
+        raise ValueError("invalid ma stage")
+    return {"base":BASE, **{k:k for k in MA if k.startswith(stage)}}
+
+
+def protection_plan(expanded=False,reentry=False,first_cut=False,stage=None):
     from .continuous_paths import design
     info = design()
     count = len(info["paths"]["10"])
+    if stage:
+        cases = ma_cases(stage)
+        return dict(logical=(len(cases)-1)*count, references=count, cases=cases,
+                    policies={k:MA[k] for k in cases if k in MA}, stage=stage,
+                    paths=info["paths"]["10"], matrix_report=MATRIX_REPORT, sources=identity())
     if first_cut:
         return dict(logical=len(FIRST)*count, references=count, max_new=len(FIRST)*count,
                     cases=CUT_CASES, thresholds=THRESHOLDS,
@@ -148,7 +167,9 @@ def attach_matrix(header,args):
         raise ValueError("matrix report mismatch")
     if any(str(seed) not in report["fingerprints"] for seed in args.seed):
         raise ValueError("missing matrix seed")
-    if args.first_cut:
+    if args.ma_stage:
+        header.update(ma_stage=args.ma_stage,cases=ma_cases(args.ma_stage))
+    elif args.first_cut:
         header.update(first_cut=True,cases=CUT_CASES,policies=FIRST)
     else:
         header.update(reentry=True,cases=REENTRY,policies=CONFIRM)
@@ -164,13 +185,15 @@ def attach_matrix(header,args):
 
 
 def matrix_header(header):
-    if bool(header.get("first_cut")) == bool(header.get("reentry")):
+    if sum(bool(header.get(k)) for k in ("first_cut","reentry","ma_stage")) != 1:
         raise ValueError("matrix mode mismatch")
     cases, policies = (CUT_CASES,FIRST) if header.get("first_cut") else (REENTRY,CONFIRM)
+    if header.get("ma_stage"):
+        cases, policies = ma_cases(header["ma_stage"]), None
     old = verified(Path(header["prior"])/"manifest.json")
     if (not old.get("matrix97") or header.get("matrix97") or header["calibrate"]
-            or not header["protected"] or header["sources"]!=identity()
-            or header["cases"]!=cases or header["policies"]!=policies
+            or not header["protected"] or (header["sources"]!=identity() and not prior_cut(header))
+            or header["cases"]!=cases or header.get("policies")!=policies
             or header["origin"]!=digest(old) or old["years"]!=10 or old["cost"]!="normal"
             or any(header[k]!=old[k] for k in ("sample","years","snapshot","start","cost","multiyear"))
             or (header["sample"] and old["sources"]!=identity())
@@ -229,6 +252,7 @@ def unaffected(drawdown):
 def worker(request,strategy):
     from sys import platform
     protected = request.get("protected",False)
+    ma = request.get("ma_stage")
     source = strategy.market(request["snapshot"],request["start"],END,protected)
     results = {}
     for path in request["paths"]:
@@ -243,7 +267,9 @@ def worker(request,strategy):
             keys = [k for k in keys if k not in skip]
         for key in keys:
             if protected and key!=BASE:
-                if request.get("first_cut") and key in unchanged:
+                if ma:
+                    result = reference if unchanged else strategy.restore(market,index,key)
+                elif request.get("first_cut") and key in unchanged:
                     result = reference
                 else:
                     if request.get("first_cut"):
@@ -266,6 +292,10 @@ def worker(request,strategy):
                 if item["proof"]!=request["expected"][str(path["seed"])]:
                     raise ValueError("reference market or ledger mismatch")
                 shadow = strategy.shadow(market,result)
+                if ma:
+                    reference = result
+                    index = strategy.index(market)
+                    unchanged = "cut:A" in unaffected(float((1-shadow[:,0]/shadow[:,1]).max()))
                 if request.get("first_cut"):
                     reference = result
                     window = decline.period(reference["daily"],shadow)
@@ -273,7 +303,7 @@ def worker(request,strategy):
                 if BASE not in request["cases"].values():
                     continue
             if protected:
-                stats = protection_history(result["daily"],shadow)
+                stats = protection_history(result["daily"],shadow,same_day=bool(ma and key!=BASE))
                 audit[key] = dict(stats,proof=digest([item["ledger"],stats]))
             if request.get("first_cut"):
                 observations[key] = decline.observe(result["daily"],window)
@@ -283,7 +313,9 @@ def worker(request,strategy):
             results[str(path["seed"])]["audit"] = audit
         if request.get("first_cut"):
             results[str(path["seed"])].update(period=window,observations=observations)
-        if request.get("reentry"):
+        if ma:
+            results[str(path["seed"])]["index"] = dict(digest=digest(index),warm=index["summary"]["warm"])
+        if request.get("reentry") or ma:
             results[str(path["seed"])]["calendar"] = market.dates.strftime("%Y-%m-%d").tolist()
         if request.get("stream"):
             import json
@@ -317,7 +349,11 @@ def check(row,header,path):
                 or set(row["observations"])!=set(row["rows"])
                 or any((v is None)!=(row["period"] is None) for v in row["observations"].values())):
             raise ValueError("observation mismatch")
-    if header.get("reentry"):
+    if header.get("ma_stage"):
+        fields.update(("index","index_proof"))
+        if row["index_proof"] != index_proof(row):
+            raise ValueError("ma index mismatch")
+    if header.get("reentry") or header.get("ma_stage"):
         fields.update(("calendar","equivalent"))
         check_calendar(row)
     if header.get("protected"):
@@ -351,7 +387,8 @@ def check(row,header,path):
                             raise ValueError("invalid date")
             except (ValueError,TypeError) as exc:
                 raise ValueError("episode date mismatch") from exc
-            totals = exit_totals(stats["episodes"],stats["first_cut"],stats["closing"])
+            totals = exit_totals(stats["episodes"],stats["first_cut"],stats["closing"],
+                                 same_day=bool(header.get("ma_stage") and key!=BASE))
             if (audit["proof"]!=digest([item["ledger"],stats])
                     or any(stats[k]!=v for k,v in totals.items())
                     or stats["triggered"]!=(stats["first_cut"] is not None)
@@ -364,19 +401,42 @@ def observation_proof(row):
     return digest([row["period"],row["observations"],{k:v["ledger"] for k,v in row["rows"].items()}])
 
 
-def check_reference(row, prior):
+def index_proof(row):
+    return digest([row["market"],row["index"],{k:v["ledger"] for k,v in row["rows"].items()}])
+
+
+def aliases_for(row, header):
+    aliases = unaffected(row["audit"][BASE]["portfolio_drawdown"])
+    if header.get("ma_stage"):
+        return {k:BASE for k in header["cases"] if k!="base"} if "cut:A" in aliases else {}
+    return aliases
+
+
+def first_exit(stats):
+    return stats["episodes"][0]["exit"] if stats["episodes"] else None
+
+
+def check_reference(row, prior, header):
     base = row["rows"][BASE]
     if (row["market"]!=prior["market"] or base!=prior["rows"][BASE]
             or row["audit"][BASE]!=prior["audit"][BASE]):
         raise ValueError("first-cut reference mismatch")
-    aliases = unaffected(row["audit"][BASE]["portfolio_drawdown"])
+    aliases = aliases_for(row,header)
     if row["equivalent"] != aliases:
         raise ValueError("first-cut source mismatch")
+    if header.get("ma_stage"):
+        original = prior["audit"][REENTRY["01"]]
+        for key in header["cases"].values():
+            if key == BASE:
+                continue
+            new = row["audit"][key]
+            if (first_exit(new)!=first_exit(original) or new["first_cut"]!=original["first_cut"]):
+                raise ValueError("first protection mismatch")
     for key in aliases:
         expected = dict(base,key=key)
         del expected["proof"]
         if (row["rows"][key]!=dict(expected,proof=digest(expected))
-                or row["observations"][key]!=row["observations"][BASE]
+                or ("observations" in row and row["observations"][key]!=row["observations"][BASE])
                 or row["audit"][key]!=row["audit"][BASE]):
             raise ValueError("untriggered reference mismatch")
     return len(aliases)
@@ -385,8 +445,8 @@ def check_reference(row, prior):
 def load(folder,header,seed):
     row = verified(folder/f"{seed}.json")
     check(row,header,scenario(header["years"],seed,header["calibrate"]))
-    if header.get("first_cut"):
-        check_reference(row,matrix_record(header,seed))
+    if header.get("first_cut") or header.get("ma_stage"):
+        check_reference(row,matrix_record(header,seed),header)
     elif header.get("reentry"):
         prior = matrix_record(header,seed)
         aliases = equivalents(prior)
@@ -408,6 +468,8 @@ def reproduce(args,header):
     record = load(args.workspace,header,args.seed)
     key = header["cases"][args.case]
     request = dict(header,cases={args.case:key})
+    if prior_cut(header):
+        request["sources"] = identity()
     if header.get("protected"):
         request["expected"] = {str(args.seed):record["rows"][BASE]["proof"]}
     result = calculate(request,[record["path"]],True)
@@ -417,12 +479,14 @@ def reproduce(args,header):
     if header.get("first_cut"):
         expected["observations"] = {key:record["observations"][key]}
         del expected["observation_proof"]
+    if header.get("ma_stage"):
+        del expected["index_proof"]
     expected.pop("equivalent",None)
     del expected["batch"]
     if result["results"][str(args.seed)]!=expected:
         raise ValueError("continuous replay mismatch")
     response = dict(daily=result["daily"],evidence=expected)
-    if header.get("first_cut"):
+    if header.get("first_cut") or header.get("ma_stage"):
         response["source"] = record["equivalent"].get(key,key)
     return response
 
@@ -475,7 +539,7 @@ def run(args):
     paths = [scenario(args.years,s,args.calibrate) for s in seeds]
     header = dict(multiyear=True,calibrate=args.calibrate,start=args.start,snapshot=args.snapshot,cost=args.cost,
                   years=args.years,sample=args.sample,sources=identity(),cases={k:cases[k] for k in keys})
-    if args.reentry or args.first_cut:
+    if args.reentry or args.first_cut or args.ma_stage:
         attach_matrix(header,args)
     elif args.matrix97:
         attach_five(header,args)
@@ -510,7 +574,7 @@ def run(args):
         chunk = todo[i:i+8]
         pending = iter(chunk)
         request = header
-        if args.first_cut or args.reentry:
+        if args.first_cut or args.reentry or args.ma_stage:
             imported = {p["seed"]:matrix_record(header,p["seed"]) for p in chunk}
             request = dict(header,expected={str(k):v["rows"][BASE]["proof"] for k,v in imported.items()})
             if args.reentry:
@@ -548,10 +612,13 @@ def run(args):
                     row[section].update(prior[section])
             if args.first_cut:
                 row["observation_proof"] = observation_proof(row)
-                row["equivalent"] = unaffected(row["audit"][BASE]["portfolio_drawdown"])
+            if args.ma_stage:
+                row["index_proof"] = index_proof(row)
+            if args.first_cut or args.ma_stage:
+                row["equivalent"] = aliases_for(row,header)
             check(row,header,path)
-            if args.first_cut:
-                equivalent += check_reference(row,imported[path["seed"]])
+            if args.first_cut or args.ma_stage:
+                equivalent += check_reference(row,imported[path["seed"]],header)
             elif args.protected and not args.matrix97 and not args.reentry:
                 original = originals[str(path["seed"])]
                 if row["rows"][BASE]!=original:
@@ -563,8 +630,8 @@ def run(args):
             raise ValueError("incomplete worker")
         peak = max(peak,response["peak_bytes"])
     counts = dict(references=len(todo),new=len(WAITS)*len(todo),imported=len(todo)) if args.protected else {}
-    if args.first_cut:
-        counts.update(new=len(FIRST)*len(todo)-equivalent,imported=equivalent,equivalent=equivalent)
+    if args.first_cut or args.ma_stage:
+        counts.update(new=(len(header["cases"])-1)*len(todo)-equivalent,imported=equivalent,equivalent=equivalent)
     elif args.reentry:
         counts.update(new=len(CONFIRM)*len(todo)-equivalent,imported=4*len(todo),
                       baseline=len(todo),equivalent=equivalent)
