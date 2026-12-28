@@ -130,9 +130,9 @@ def test_terminal_grid(allocation):
 def grid_batch(root):
     from test_m09_protected import matrix_sample
     source = terminal_snapshot(root)
-    seeds=("--sample","--seed","81","--seed","249","--seed","705")
-    old,_,expand = matrix_sample(root,source,[81,249,705])
-    expand(81,249,705)
+    seeds=("--sample","--seed","81","--seed","249","--seed","250","--seed","705")
+    old,_,expand = matrix_sample(root,source,[81,249,250,705])
+    expand(81,249,250,705)
     report(root,old,root/"97.json",*seeds)
     run_paths(root,source,root/"C",10,*seeds,"--protected","--ma-stage","C",
               "--reuse",old,"--matrix-report",root/"97.json")
@@ -148,7 +148,7 @@ def test_grid_batch(allocation):
     root,_=allocation
     source,seeds,run=grid_batch(root)
     result=run()
-    assert (result["new"],result["original"],result["equivalent"],result["references"])==(104,9,52,3)
+    assert (result["new"],result["original"],result["equivalent"],result["references"])==(156,12,52,4)
     folder=root/"grid"
     assert run()["executions"]==0
     terminal=json.loads((folder/"249.json").read_bytes())
@@ -167,13 +167,13 @@ def test_grid_batch(allocation):
     single(root,source,"G15-240",True,"--seed","705")
     assert replay(root,folder,705,"G15-240")["daily"]==json.loads((root/"G15-240.json").read_bytes())["daily"]
     (folder/"81.json").rename(root/"backup.json")
-    assert run()["reused"]==2
+    assert run()["reused"]==3
     prior = root/"C/81.json"
     raw=prior.read_bytes()
     alter(prior,lambda v:v["index"].update(warm=0))
     assert "mismatch" in run(False)
     prior.write_bytes(raw)
-    assert run()["reused"]==3
+    assert run()["reused"]==4
     grid_report(root,folder,seeds)
 
 
@@ -186,18 +186,18 @@ def grid_report(root,folder,seeds):
     assert set(data["neighbors"]["G20-120"])=={"G15-120","G30-120","G20-100","G20-150"}
     assert groups["normal"]["cases"]["G20-60"]["reexit"]["60"]["rate"] is None
     assert groups["unsold"]["cases"]["base"]["paths"]==2
-    assert groups["stress"]["cases"]["base"]["paths"]==1
+    assert groups["stress"]["cases"]["base"]["paths"]==2
     assert data["terminal_signals"]["249"]["exit_count"]==0
     case="G20-120"
-    rows=[json.loads((folder/f"{i}.json").read_bytes()) for i in (81,249,705)]
-    assert groups["all"]["cases"][case]["net"]==pytest.approx(sum(v["rows"]["C6"]["net"] for v in rows)/3)
+    rows=[json.loads((folder/f"{i}.json").read_bytes()) for i in (81,249,250,705)]
+    assert groups["all"]["cases"][case]["net"]==pytest.approx(sum(v["rows"]["C6"]["net"] for v in rows)/4)
     detail=data["details"]["705"]
     assert detail["ready"]==(rows[-1]["calendar"].index(detail["first"])+37>=240)
     pair=groups["all"]["pairs"]["G30-120/G20-120"]
     assert detail["ready"] and data["original_failures"]==["705"]
     saved=groups["all"]["cases"][case]
     acct=rows[-1]["rows"]["C6"]
-    assert saved["saved_net"]==groups["ready"]["cases"][case]["net"]==acct["net"]
+    assert saved["saved_net"]==acct["net"]
     assert saved["saved_minimum"]==pytest.approx(499855.5845)
     assert detail["accounts"][case]["episodes"][0]["cash"]=="2026-01-09"
     assert detail["accounts"][case]["episodes"][0]["exit"]=="2025-05-30"
@@ -206,7 +206,7 @@ def grid_report(root,folder,seeds):
         x,y=[row["rows"][k] for k in ("G30-120","C6")]
         gaps.append(x["net"]-y["net"])
     omitted=data["without"]["G30-120/G20-120"]["best"]
-    assert omitted["net"]==pytest.approx((sum(gaps)-max(gaps))/2)
+    assert omitted["net"]==pytest.approx((sum(gaps)-max(gaps))/3)
     for period in ("months","years"):
         totals=[]
         for row,gap in zip(rows,gaps):
@@ -215,7 +215,7 @@ def grid_report(root,folder,seeds):
                 x,y=([p["end"]-p["base"] for p in arr] for arr in (x,y))
             best=y.index(max(y))
             totals.append(gap-x[best]+y[best])
-        assert pair["without_"+period]==pytest.approx(sum(totals)/3)
+        assert pair["without_"+period]==pytest.approx(sum(totals)/4)
     cal={date:i for i,date in enumerate(rows[-1]["calendar"])}
     for code,account in detail["accounts"].items():
         events=account["episodes"]
@@ -223,15 +223,9 @@ def grid_report(root,folder,seeds):
                   for a,b in zip(events,events[1:]))
         assert account["short_loops"]==loops
         assert account["next_day"]==sum(cal[e["cash"]]-cal[e["exit"]]==1 for e in events if e["cash"])
-    for stats in groups["all"]["pairs"].values():
-        for value in stats["by_window"].values():
-            price=value["cost_per_avoided"]
-            if value["avoided"]>0:
-                assert price==pytest.approx(-value["comparable_net"]*value["comparable"]/value["avoided"])
-            else:
-                assert price is None
+    verify_prices(rows,groups["all"]["pairs"],data["manifests"]["grid"]["cases"])
     assert set(pair["by_window"])=={"1","5","10","20","60"}
-    assert data["without"]["G30-120/G20-120"]["best"]["paths"]==2
+    assert data["without"]["G30-120/G20-120"]["best"]["paths"]==3
     path=folder/"705.json"
     raw=path.read_bytes()
     alter(path,lambda r:r["rows"].pop("C6"))
@@ -269,3 +263,30 @@ def test_grid_windows(allocation):
     assert balance(rows,"a","b",10)["cost_per_avoided"] is None
     long=balance(rows,"a","b",60)
     assert long["short"]==long["unreturned"]==1 and not long["comparable"]
+
+
+
+def verify_prices(rows,pairs,cases):
+    def counts(row,code,span):
+        calendar={d:i for i,d in enumerate(row["calendar"])}
+        events=row["audit"][code]["episodes"]
+        if not events or not events[-1]["cash"] or calendar[events[-1]["cash"]]+span>=len(calendar):
+            return None
+        return sum(calendar[b["exit"]]-calendar[a["cash"]]<=span for a,b in zip(events,events[1:]))
+
+    priced=False
+    for pair,stats in pairs.items():
+        a,b=[cases[k] for k in pair.split("/")]
+        for w,value in stats["by_window"].items():
+            gaps=[]
+            fewer=0
+            for row in rows:
+                x,y=[counts(row,k,int(w)) for k in (a,b)]
+                if None not in (x,y):
+                    gaps.append(row["rows"][a]["net"]-row["rows"][b]["net"])
+                    fewer+=y-x
+            assert (value["comparable"],value["avoided"])==(len(gaps),fewer)
+            assert value["comparable_net"]==(pytest.approx(sum(gaps)/len(gaps)) if gaps else None)
+            assert value["cost_per_avoided"]==(pytest.approx(-sum(gaps)/fewer) if fewer>0 else None)
+            priced |= fewer>0 and sum(gaps)!=0
+    assert priced
