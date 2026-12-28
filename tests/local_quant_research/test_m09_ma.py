@@ -52,7 +52,7 @@ def test_week_boundary(allocation):
     revise_prices(root, gaps)
     src = snapshot(root)
     def read(day, end="2025-03-12"):
-        out = root / (day+end+".json")
+        out = root / (day+end+src[:8]+".json")
         cli(root, LOCAL, "guard-run", "--pure-index", "--start", day, "--until", end,
             "--snapshot", src, "--out", out)
         return cli(root, LOCAL, "guard-read", "--source", out)["daily"]
@@ -66,7 +66,12 @@ def test_week_boundary(allocation):
     tuesday = read("2025-03-11")[0]
     assert tuesday["target"] is None
     assert tuesday["value"] == pytest.approx(1000.)
-    assert read("2025-03-03", "2025-03-07") == rows[:5]
+    revise_prices(root, lambda r: r.update(open=r["close"]) if r["date"]=="2025-03-10" else None)
+    (root/".local/market-data").rename(root/"original-market")
+    src = snapshot(root)
+    changed = read("2025-03-03")
+    assert changed[:5] == rows[:5]
+    assert changed[5]["value"] == pytest.approx(1000.)
 
 
 def test_bad_index_source(allocation):
