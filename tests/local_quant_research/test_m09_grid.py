@@ -152,6 +152,7 @@ def test_grid_batch(allocation):
     folder=root/"grid"
     assert run()["executions"]==0
     terminal=json.loads((folder/"249.json").read_bytes())
+    assert len(terminal["audit"])==56
     assert not terminal["equivalent"]
     assert all(a["first_cut"]==terminal["calendar"][-1] and not a["exit_count"]
                for k,a in terminal["audit"].items() if k!="capacity:C")
@@ -159,6 +160,7 @@ def test_grid_batch(allocation):
     assert history["source"]=="capacity:C"
     single(root,source,"G10-240",True,"--seed","81")
     original=json.loads((root/"G10-240.json").read_bytes())["daily"]
+    assert not any(r["guard"]["action"] for r in original)
     assert any(r["bank_paid"] and r["broker_paid"] for r in original)
     assert history["daily"]==[{k:v for k,v in r.items() if k not in ("index","guard")} for r in original]
     assert replay(root,folder,410,"G20-60")["daily"]==replay(root,root/"C",410,"C5")["daily"]
@@ -172,3 +174,63 @@ def test_grid_batch(allocation):
     assert "mismatch" in run(False)
     prior.write_bytes(raw)
     assert run()["reused"]==3
+    grid_report(root,folder,seeds)
+
+
+def grid_report(root,folder,seeds):
+    out=root/"screen.json"
+    assert report(root,folder,out,*seeds)["cases"]==55
+    data=json.loads(out.read_bytes())
+    groups=data["groups"]
+    assert len(groups["all"]["pairs"])==95
+    assert set(data["neighbors"]["G20-120"])=={"G15-120","G30-120","G20-100","G20-150"}
+    assert groups["normal"]["cases"]["G20-60"]["reexit"]["60"]["rate"] is None
+    assert groups["unsold"]["cases"]["base"]["paths"]==2
+    assert groups["stress"]["cases"]["base"]["paths"]==1
+    assert data["terminal_signals"]["249"]["exit_count"]==0
+    case="G20-120"
+    rows=[json.loads((folder/f"{i}.json").read_bytes()) for i in (81,249,410)]
+    assert groups["all"]["cases"][case]["net"]==pytest.approx(sum(v["rows"]["C6"]["net"] for v in rows)/3)
+    detail=data["details"]["410"]
+    assert detail["ready"]==(rows[-1]["calendar"].index(detail["first"])+37>=240)
+    pair=groups["all"]["pairs"]["G30-120/G20-120"]
+    assert "without_months" in pair and "without_years" in pair
+    assert set(pair["by_window"])=={"1","5","10","20","60"}
+    assert data["without"]["G30-120/G20-120"]["best"]["paths"]==2
+    path=folder/"410.json"
+    raw=path.read_bytes()
+    alter(path,lambda r:r["rows"].pop("C6"))
+    assert "mismatch" in report(root,folder,root/"bad.json",*seeds,ok=False)
+    path.write_bytes(raw)
+
+
+def test_grid_mixed_report(allocation):
+    from scripts.research.guard_cli import save
+    from scripts.research.continuous_batch import ma_cases
+    root,_=allocation
+    source=snapshot(root)
+    (root/"grid").mkdir()
+    save(root/"grid/manifest.json",dict(multiyear=True,protected=True,sample=True,calibrate=False,
+         start=START,snapshot=source,sources=cli(root,ANALYSIS,"guard-plan","--multiyear","--protected",
+         "--ma-stage","grid")["sources"],ma_stage="grid",cases=ma_cases("grid")))
+    msg=report(root,root/"grid",root/"bad.json","--sample","--seed","1","--ma-join",root/"A",
+               "--ma-join",root/"C",ok=False)
+    assert "grid report requires one batch" in msg
+
+
+def test_grid_windows(allocation):
+    from scripts.research.continuous_ma_report import cycles,balance
+    from scripts.research.continuous_reentry import recovery,WINDOWS
+    calendar={f"t{i}":i for i in range(65)}
+    def account(net,*events):
+        episodes=[dict(exit=f"t{x}",cash=f"t{y}" if y else None,loan=None) for x,y in events]
+        return dict(net=net,clock=recovery(episodes,calendar,WINDOWS+(60,)))
+    episodes=[dict(exit="t0",cash="t1"),dict(exit="t21",cash="t26"),dict(exit="t30",cash=None)]
+    assert cycles(episodes,calendar)==dict(next_day=1,short_loops=1)
+    normal=account(95,(0,1))
+    repeated=account(100,(0,1),(21,26))
+    rows=[dict(a=normal,b=repeated),dict(a=account(90,(0,None)),b=repeated)]
+    assert balance(rows,"a","b",20)["cost_per_avoided"]==5
+    assert balance(rows,"a","b",10)["cost_per_avoided"] is None
+    long=balance(rows,"a","b",60)
+    assert long["short"]==long["unreturned"]==1 and not long["comparable"]
