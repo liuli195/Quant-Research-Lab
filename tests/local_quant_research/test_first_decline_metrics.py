@@ -58,3 +58,18 @@ def test_failure_and_pairing():
     assert s["rescued"] == s["new_failed"] == 1 and s["safe_rate"] == .5
     c = contrast(rows,"A/F")["minimum"]
     assert c["mean"] == 0 and c["without_largest"] == -29
+
+
+def test_interference_uses_every_path_but_delay_requires_execution():
+    days,shadow = sample()
+    window = period(days,shadow)
+    base = observe(days,window)
+    records = [dict(seed=0,period=None,cases=dict(A=None,base=None))]
+    for lag in [1,5]:
+        a = dict(base,lag=lag,limited=lag,fees=lag,blocked=lag-1,sale_days=1)
+        records.append(dict(seed=lag,period=window,cases=dict(A=a,base=base)))
+    group = summarize(records,"A")
+    assert group["limited"]["mean"] == 2
+    assert group["lag"]["count"] == 2 and group["lag"]["maximum"] == 5
+    assert group["blocked"]["mean"] == 4/3 and group["sale_days"]["mean"] == 2/3
+    assert contrast(records,"A/base")["limited"]["mean"] == 2

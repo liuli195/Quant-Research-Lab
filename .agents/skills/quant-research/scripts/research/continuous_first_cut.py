@@ -6,7 +6,7 @@ from .guard_cli import digest, save, verified
 
 
 def period(days, shadow):
-    """Indices of first 5% breach, earliest low and recovery (inclusive)."""
+    """Dates of first 5% breach, earliest low and recovery (inclusive)."""
     start = next((i for i,(v,h) in enumerate(shadow[:,:2]) if 1-v/h >= .05-1e-12), None)
     if start is None:
         return None
@@ -48,8 +48,8 @@ def observe(days, window):
 
 def stats(data):
     if not data:
-        return dict(count=0,mean=None,median=None,worst=None)
-    return dict(count=len(data),mean=fsum(data)/len(data),median=median(data),worst=min(data))
+        return dict(count=0,mean=None,median=None,minimum=None,maximum=None)
+    return dict(count=len(data),mean=fsum(data)/len(data),median=median(data),minimum=min(data),maximum=max(data))
 
 
 def ratio(n,d):
@@ -76,7 +76,9 @@ def summarize(records,key):
         count = sum(v[field] is not None for v in rows)
         summary[label] = count
         summary[label+"_rate"] = ratio(count,len(records))
-    for field in ("limited","lag","exit_lag","fees","repaid","blocked","sale_days"):
+    for field in ("limited","blocked","sale_days"):
+        summary[field] = stats([r["cases"][key][field] if r["period"] else 0 for r in records])
+    for field in ("lag","exit_lag","fees","repaid"):
         summary[field] = stats([v[field] for v in rows if v[field] is not None])
     summary["end_delta"] = stats([v["end"]-b["end"] for v,b in pairs])
     return summary
@@ -91,6 +93,8 @@ def contrast(records,name):
     result = {}
     for field in ("minimum","at_low","end","limited","fees"):
         changes = [(v[field]-b[field],seed) for seed,v,b in pairs]
+        if field == "limited":
+            changes.extend((0,r["seed"]) for r in records if not r["period"])
         best = max(changes,default=None)
         result[field] = dict(stats([x for x,_ in changes]),more=sum(x>0 for x,_ in changes),
                              less=sum(x<0 for x,_ in changes),largest_seed=best[1] if best else None,
@@ -123,7 +127,7 @@ def report(args,header):
         groups=result,pairs=comparisons.pop("all"),by_group=comparisons,
         focus={k:v for k,v in details.items() if k in {"403","439","451","751","763"}},
         notice="只观察无保护首次回撤达到5%至收复高点或期末。金额为元。无事件计入干扰分母，"
-               "存活按区间最低净额为正，挽救分母为同期参照耗尽。原耗尽组按十年另选。"
+               "受限、受阻和卖出天数未触发记零，延迟只计已成交。存活按区间最低净额为正，挽救分母为同期参照耗尽。原耗尽组按十年另选。"
                "同日低点按参照组合价值；差值为左减右。未实际卖清不填余额。模拟频率不代表未来。"))
     if verified(args.out)["fingerprints"]!=stamps:
         raise ValueError("report mismatch")
