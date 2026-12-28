@@ -333,7 +333,7 @@ class Financing(allocation.Allocation):
         if request.get("until"):
             if "guard" in request and (
                 (request["funding"],request["facility"],request["cost"]) != ("C","capacity","normal")
-                or len(request["guard"]) not in (2, 4, 5)
+                or len(request["guard"]) not in (1, 2, 4, 5)
             ):
                 raise ValueError("continuous protection requires capacity:C normal and valid waits")
             m = history(request["snapshot"], request["start"], request["until"], "guard" in request)

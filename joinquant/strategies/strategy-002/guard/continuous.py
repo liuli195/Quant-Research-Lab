@@ -300,7 +300,7 @@ def close(view, inputs, params, state, trace, orders):
             if start >= 0 and streak < state[6][6]:
                 shadow[i,2] = 0.
         p.decide(i,clock,trace[2],shadow[:,:3],state[6][:6],held,
-                 exhausted, bool(state[2][0]) or bool(row[DEFER]))
+                 exhausted, bool(state[2][0]) or bool(row[DEFER]), state[6][7])
         if state[6][6]:
             clock[i,EXIT_INDEX], clock[i,STREAK] = start, streak
 
@@ -327,10 +327,14 @@ def execute(m, config, params, fill, shadow=None, guard_policy=None):
         active = base["decision"][:-1,0] > 1
         targets[:] = np.nan
         targets[1:][active] = base["targets"][:-1][active]
-    policy = np.zeros(7)
+    policy = np.zeros(8)
     if shadow is None:
         shadow = np.zeros((len(days),3))
     else:
+        if len(guard_policy) == 1:
+            rule, line = p.FIRST_CUT[guard_policy[0]]
+            policy[7] = 1.
+            guard_policy = (rule, line, 0, 0)
         # Two values are the original five-case request format.
         rule, line, wait, defer = (6, 8, *guard_policy) if len(guard_policy) == 2 else guard_policy[:4]
         if len(guard_policy)==5:
@@ -338,7 +342,7 @@ def execute(m, config, params, fill, shadow=None, guard_policy=None):
                 raise ValueError("invalid confirmation")
             policy[6] = guard_policy[4]
             shadow = shadow.copy()
-        if (rule not in range(1, 7) or line not in range(5, 9)
+        if (not policy[7] and rule not in range(1, 7) or line not in range(5, 9)
                 or wait not in (0, 20) or defer not in (0, 20)):
             raise ValueError("invalid continuous protection policy")
         policy[:6] = (700000,rule,line/100,wait,defer,1500000)

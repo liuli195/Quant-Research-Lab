@@ -38,6 +38,7 @@ def test_single(allocation):
     def legacy(d):
         d["request"]["guard"] = [20,20]
         d["sources"].update({
+            "protection.py":"2e1e8bf9c22a5364c3452fdb9b34bda62ac67b61c877a35ef3c041dde791c85c",
             "continuous.py":"cda11792a7a4e9852fe3e82457cdc89553e1148c4ef7703dd825345652b9e10d",
             "guard_engine.py":"bdb26f2a825e7781f2dda65d42651c7d4d49853a8059b35ff2aa6e8e897d18b7"})
     alter(out, legacy)
