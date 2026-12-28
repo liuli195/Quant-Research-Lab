@@ -5,6 +5,7 @@ import funding as dynamic
 import continuous
 import protection as p
 from scripts.research.local_quant_research.contracts import SegmentView
+from scripts.research.local_quant_research.ma_contracts import INDEX_WINDOWS, recovery_rule
 import numpy as np
 import pandas as pd
 from numba import njit
@@ -104,7 +105,7 @@ def pure_index(m):
         for row in warm:
             row["value"] *= scale
     daily, _ = index_segment(m, weights, 1000., m.warm.dates[-1] if warm else None)
-    add_means(warm, daily, (20, 60, 100, 120))
+    add_means(warm, daily, INDEX_WINDOWS)
     return dict(kind="M09-index/1", daily=daily, warm=warm,
                 summary=dict(warm=len(warm), days=len(daily), end=daily[-1]["value"]))
 
@@ -382,9 +383,8 @@ class Financing(allocation.Allocation):
         return pure_index(market)
 
     def restore(self, market, index, case):
-        from scripts.research.continuous_paths import MA, GRID, ABOVE
-        short, long = (GRID if case in GRID else MA)[case]
-        extra = sorted({short,long}-{0,20,60,100,120})
+        short, long, cross = recovery_rule(case)
+        extra = sorted({short,long}-{0,*INDEX_WINDOWS})
         if extra:
             index = dict(index,daily=[r.copy() for r in index["daily"]])
             add_means(index["warm"],index["daily"],extra)
@@ -395,7 +395,7 @@ class Financing(allocation.Allocation):
             signal[i,0] = row["value"]
             if left is not None and right is not None:
                 signal[i,2:] = (left > right, 1.)
-        result = self.protected(market, signal, (2,8,0,0,0,case not in ABOVE))
+        result = self.protected(market, signal, (2,8,0,0,0,cross))
         for day, row in zip(result["daily"], index["daily"], strict=True):
             day["index"] = row
         return result

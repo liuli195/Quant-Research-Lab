@@ -107,6 +107,10 @@ def funding_amount(scheme):
 
 
 def run(args):
+    if args.ma:
+        if len(args.ma)!=1:
+            raise ValueError("duplicate ma")
+        args.ma = args.ma[0]
     if args.ma and (not args.until or args.first_cut or args.pure_index or args.rule or args.line
                     or args.confirm or args.wait is not None or args.defer is not None
                     or (args.funding,args.facility,args.cost)!=("C","capacity","normal")):
@@ -295,7 +299,7 @@ def register_guard(commands):
     cmd.add_argument("--line", type=int, choices=(5,6,7,8), default=0)
     cmd.add_argument("--first-cut", choices=tuple("ABCDEF"))
     from .continuous_paths import MA, GRID
-    cmd.add_argument("--ma", choices=tuple(MA)+tuple(GRID))
+    cmd.add_argument("--ma", choices=tuple(MA)+tuple(GRID), action="append")
     cmd.add_argument("--confirm",type=int,choices=(10,20))
     for flag in ("--wait", "--defer"):
         cmd.add_argument(flag, type=int, choices=(0,20))

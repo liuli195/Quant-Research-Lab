@@ -45,3 +45,31 @@ def test_grid_original(allocation,old,new):
     path = root/(new+".json")
     alter(path,lambda v:v["request"].update(ma="G10-200"))
     assert "mismatch" in cli(root,LOCAL,"guard-verify","--source",path,ok=False,timeout=300)
+
+
+def test_equal_grid(allocation):
+    from test_m09_protected import revise_prices
+    root,_ = allocation
+    last = {}
+    def flat(r):
+        if r["date"] < "2026-01-07":
+            return
+        px = last.get(r["security"],float(r["open"]))
+        last[r["security"]] = px*(1.07 if r["date"]=="2026-06-01" else 1.)
+        r.update(pre_close=px,open=px,high=px*1.09,low=px*.91,low_limit=px*.9,
+                 high_limit=px*1.1,close=last[r["security"]])
+    revise_prices(root,flat)
+    source = snapshot(root)
+    single(root,source,"G10-60")
+    days=json.loads((root/"G10-60.json").read_bytes())["daily"]
+    i=next(i for i,r in enumerate(days) if r["day"]=="2026-06-01")
+    before=days[i-1]["index"]
+    assert before["ma10"]==before["ma60"] and days[i-1]["guard"]["action"]==0
+    assert not days[i]["held"] and days[i]["guard"]["action"]==1 and days[i+1]["bought"]
+    assert "duplicate" in single(root,source,"G10-60",False,"--ma","G20-60")
+
+
+def test_period_mapping(allocation):
+    from scripts.research.continuous_paths import GRID
+    assert GRID=={f"G{x}-{y}":(x,y) for x in [10,15,20,30,40,50,60]
+                  for y in [60,80,100,120,150,180,200,240] if x!=y}
