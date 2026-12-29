@@ -222,7 +222,7 @@ async ({ path, remove }) => {
   const ajax = (url, options = {}) => new Promise((resolve, reject) => {
     require(["base/js/utils"], utils => {
       utils.ajax(url, options).done(resolve).fail(response => {
-        reject(new Error(`${response.status} ${url}`));
+        reject(Object.assign(new Error(`${response.status} ${url}`), {status:response.status}));
       });
     }, reject);
   });
@@ -230,7 +230,7 @@ async ({ path, remove }) => {
   try {
     data = await ajax(`${base}api/contents/${encoded}?content=1&type=file`);
   } catch (error) {
-    return {ok: false, error: error && error.message ? error.message : String(error)};
+    return {ok: false, status:error && error.status, error: error && error.message ? error.message : String(error)};
   }
   if (data.format !== "text" || typeof data.content !== "string") {
     return {ok: false, error: `unexpected file format: ${data.format}`};
@@ -243,13 +243,26 @@ async ({ path, remove }) => {
 """
 
 
+class ResearchFileMissing(ResearchCloudError):
+    """Only the file service's explicit missing-file response."""
+
+
 def _read_research_file(frame: Frame, path: str, *, remove: bool) -> str:
     result = frame.evaluate(_FILE_JS, {"path": path, "remove": remove})
     if not result.get("ok"):
+        if result.get("status")==404:
+            raise ResearchFileMissing("file missing")
         raise ResearchCloudError(
             str(result.get("error") or "research file read failed")
         )
     return str(result["content"])
+
+
+def workspace(frame):
+    parts=urlsplit(frame.url).path.split("/")
+    if len(parts)<4 or parts[1]!="user" or not parts[2]:
+        raise ResearchCloudError("unknown workspace")
+    return parts[2]
 
 
 def fetch_research_backtest(
@@ -259,6 +272,7 @@ def fetch_research_backtest(
     attribution_path: str = "",
     after_times: dict[str, str] | None = None,
     retain_export: bool = False,
+    recover=None,
 ) -> dict[str, object]:
     export_path = f"jq_auto_exports/archive_sync_{uuid.uuid4().hex}.json"
     frame = _research_frame(page)
@@ -281,11 +295,17 @@ def fetch_research_backtest(
         raise ResearchCloudError("research export is invalid JSON") from error
     if not isinstance(bundle, dict):
         raise ResearchCloudError("research export root is not an object")
-    attribution = (
-        _read_research_file(frame, attribution_path, remove=False).encode("utf-8")
-        if attribution_path
-        else b""
-    )
+    attribution = b""
+    if attribution_path:
+        try:
+            attribution = _read_research_file(frame, attribution_path, remove=False).encode("utf-8")
+        except ResearchFileMissing:
+            if not recover:
+                raise
+            attribution = recover(workspace(frame),None)
+        else:
+            if recover:
+                attribution = recover(workspace(frame),attribution)
     return {
         "bundle": bundle,
         "raw": raw_text.encode("utf-8"),

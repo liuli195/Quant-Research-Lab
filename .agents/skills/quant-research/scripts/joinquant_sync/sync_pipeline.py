@@ -1821,10 +1821,18 @@ def sync_selected_backtest(
         raise AttributionIncomplete(
             "requested attribution path does not match target code"
         )
+    restore_options = {}
+    if existing and selected_attribution_path:
+        from .cleanup import recovery
+        restore = recovery(object_dir,selected_attribution_path,str(target["detail_url"]),
+                           hashlib.sha256(str(browser["code"]).encode()).hexdigest())
+        if restore:
+            restore_options["recover"] = restore
     research_before = fetch_research_backtest(
         page,
         str((target.get("aliases") or [""])[0]),
         attribution_path=selected_attribution_path,
+        **restore_options,
     )
     refreshed = next(
         (
@@ -1845,6 +1853,7 @@ def sync_selected_backtest(
         page,
         str((refreshed.get("aliases") or [""])[0]),
         attribution_path=selected_attribution_path,
+        **restore_options,
     )
     if _research_remote_fingerprint(research_before) != _research_remote_fingerprint(
         research_after
@@ -1898,6 +1907,14 @@ def sync_selected_backtest(
         ),
     }
 
+    if restore_options:
+        if (not existing or target["status"]!="done" or existing["fence"]!=target["fence"]
+                or existing["collection_fence"]!=target["collection_fence"]
+                or not _backtest_identity_matches(object_dir,existing,target,str(browser["code"]))
+                or verify_existing_manifest(object_dir)!=existing):
+            raise IntegrityError("cleaned archive or source changed")
+        return dict(status="unchanged",strategy_id=strategy_id,backtest_id=target["page_ordinal"],
+                    manifest=existing)
     staging_root = repository / ".local" / "joinquant-sync"
     staging_root.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(

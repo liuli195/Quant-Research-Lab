@@ -73,6 +73,11 @@ def build_parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True)
 
     commands.add_parser("backup-verify").add_argument("--object",required=True)
+    for operation in ("cleanup-preview","cleanup-execute"):
+        item=commands.add_parser(operation)
+        item.add_argument("--object",required=True)
+        if operation=="cleanup-execute":
+            item.add_argument("--confirm",required=True)
     auth = commands.add_parser("auth")
     auth.add_argument("--profile")
     auth.add_argument("--headless", action="store_true")
@@ -155,6 +160,9 @@ def main(argv: list[str] | None = None) -> int:
         args = parser.parse_args(argv)
     except SystemExit as error:
         return int(error.code) if isinstance(error.code, int) else 2
+    if args.command in ("cleanup-preview","cleanup-execute"):
+        from joinquant_sync import cleanup
+        return cleanup.run(args,_profile_path(None))
     if args.command == "backup-verify":
         from joinquant_sync import backup
         return backup.run(args)

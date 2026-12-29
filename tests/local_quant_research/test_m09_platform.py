@@ -460,7 +460,7 @@ def archive_example(repo_root,monkeypatch,tmp_path,live=False,legacy=False,missi
     start="2025-12-29"
     target=dict(status="done",page_ordinal="1",detail_url="https://www.joinquant.com/algorithm/backtest/detail?backtestId=offline",date_range=start+" "+day,fence=dict(before_sha256="a"*64,after_sha256="a"*64),collection_fence=dict(collection_before_sha256="b"*64,collection_after_sha256="b"*64))
     browser=dict(code=code,source_raw=code.encode(),official_summary=b"day\n1\n2\n",normal_log=b"",normal_log_status="complete",normal_log_rows=0,normal_log_raw_pages=[dict(offset=0,response=dict(data=dict(logArr=[])))])
-    bundle=dict(params={},status="done",results=[dict(time=d,returns=0.) for d in (start,day)],
+    bundle=dict(params=dict(start_date=start,end_date=day),status="done",results=[dict(time=d,returns=0.) for d in (start,day)],
         balances=[dict(time=d,total_value=100.,cash=12.) for d in (start,day)],
         orders=[],positions=[],records=[],risk=dict(alpha=0.),period_risks={})
     if missing_return=="date":
@@ -491,6 +491,11 @@ def archive_example(repo_root,monkeypatch,tmp_path,live=False,legacy=False,missi
         browser.update(code=code,source_raw=code.encode())
         research["attribution"]=b"".join((json.dumps(dict(token="offline",seq=i+1,event=e,current_dt=d,
             total_value=100.,cash=12.))+"\n").encode() for i,(d,e) in enumerate(((start,"run_start"),(day,"run_end"))))
+    pair=dict(browser=sync_pipeline._backtest_browser_fingerprint(browser),
+              research=sync_pipeline._research_remote_fingerprint(research))
+    fence=sync_pipeline._canonical_sha256(dict(pair,target=sync_pipeline._target_fingerprint(target)))
+    target.update(fence=dict.fromkeys(target["fence"],fence),
+                  collection_fence=dict.fromkeys(target["collection_fence"],sync_pipeline._canonical_sha256(pair)))
     manifest,_=sync_pipeline._build_backtest_batch(tmp_path,target,browser,research,archive.detect_attribution_writer(code))
     (tmp_path/"params.json").write_bytes((tmp_path/manifest["code"]["params"]["path"]).read_bytes())
     path=tmp_path/"manifest.json"
