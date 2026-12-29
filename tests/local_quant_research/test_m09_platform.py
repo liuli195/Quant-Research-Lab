@@ -291,6 +291,47 @@ def test_platform_capacity_and_expiry(repo_root,monkeypatch):
     assert any("过期计划" in x for x in host.logs)
 
 
+@pytest.mark.parametrize("case, expected", [
+    ("regular",519000), ("monthly",519000), ("no_fee_cash",40000), ("frozen",0), ("warning",0),
+    ("reserved",0), ("exhausted",0), ("maturing",0), ("overdue",0), ("margin",0),
+])
+def test_monthly_credit(repo_root, monkeypatch, case, expected):
+    host = Host(repo_root, monkeypatch)
+    host.prepare("2025-12-30")
+    book = host.g.book
+    book.cash = [0., 0.]
+    book.pos[1][1] = 100000
+    maturity = {"maturing":"2025-12-31","overdue":"2025-12-29"}.get(case,"2026-04-30")
+    book.loans = [[1,200000.,20000,maturity,0.,"2025-10-30"]]
+    book.interest[1] = 1000.
+    book.due[1] = 0. if case=="regular" else 1000.
+    if case=="frozen":
+        book.frozen = True
+    if case=="warning":
+        book.cfg.Warning = 5.
+    if case=="reserved":
+        book.reserved = 519000.
+    if case=="exhausted":
+        book.ceiling = 200000.
+    if case=="margin":
+        book.pos[1][1] = 40000
+    host.g.weekly = None
+    if case=="no_fee_cash":
+        book.ceiling = 240000.
+        host.g.weekly = [0.,1.,0.,0.,0.,0.]
+    host.call("2025-12-30","open")
+    if case=="no_fee_cash":
+        assert host.g.plan["reason"]=="invest" and host.g.plan["funding_gap"]
+        assert not host.orders
+    opening = host.g.plan["opening"]
+    # 80,000 unfinanced units at 10, haircut 90%, less 200,000 and 1,000.
+    assert opening["capacity"] == pytest.approx(expected)
+    assert opening["paid"][1] == 0
+    if case in ("regular","monthly"):
+        assert not host.orders
+        assert opening["debt"] == 200000.
+
+
 def test_maturity_orders(repo_root, monkeypatch):
     """Six isolated opening snapshots from the two archived runs, no full backtest."""
     import json
@@ -373,6 +414,32 @@ def test_archived_openings_local(repo_root, monkeypatch):
         assert all(x["owner"]==1 for x in row["orders"])
         assert [[x["j"],x["qty"],x["method"]] for x in row["orders"]] == case["orders"]
         assert row["plan"]["budget"] == pytest.approx(case["budget"],abs=.01)
+
+
+@pytest.mark.parametrize("bill", [0., 50.])
+def test_conversion_at_credit_boundary(repo_root, monkeypatch, bill):
+    # Five lots of collateral. Sell two for cash, buy one cash-only lot
+    # and finance one new lot plus the two replacements. Only the last
+    # financed order needs its fee and slippage left under the ceiling.
+    m = Host(repo_root, monkeypatch).app["m09"]
+    bars = [[10.,10.,False,11.,9.]]*6
+    for cap, feasible in ((3007.49,False),(3007.51,True)):
+        book = m.Accounts(limits={"broker":cap}, calendar=("2025-01-02","2025-01-03","2025-01-06","2025-07-02"))
+        book.begin("2025-01-02", [])
+        book.pos[1][2] = 500
+        book.cash[1] = 0.
+        book.interest[1] = book.due[1] = bill
+        book.open([10.]*6)
+        book.weights = [1/7,1/7,5/7,0,0,0]
+        orders,_,ok = m.attempt(book,bars,7000)
+        assert ok == feasible
+        if ok:
+            assert [(o["j"],o["qty"]) for o in orders] == [(2,-200),(0,100),(1,100),(2,200)]
+            for order in orders:
+                book.fill(order)
+            assert book.paid[1] == bill
+            assert book.debt() == pytest.approx(3001.5)
+            assert book.cash[1] == pytest.approx(978.5-bill)
 
 
 def test_conversion_tie_and_infeasible(repo_root, monkeypatch):

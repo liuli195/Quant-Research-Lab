@@ -180,7 +180,8 @@ class Accounts:
         debt = self.debt() + sum(self.locked)
         margin = collateral - debt*self.cfg.Margin - (self.interest[1] - self.paid[1])
         ratio = self.ratio(prices)
-        if self.due[1]-self.paid[1] > .005 or self.maturing() > .005:
+        # Monthly arrears already reduce margin. Keep the maturity block.
+        if self.maturing() > .005:
             return 0.
         if self.frozen or (ratio is not None and ratio <= self.cfg.Warning):
             return 0.
@@ -497,6 +498,72 @@ def margin_bounds(book, prices, needed, group, margin, offset, owed):
     return bounds
 
 
+def credit_lots_possible(cfg, prices, needed, sequence, group, orders, minimum, funding, credit):
+    """Relax the repayment search to a necessary whole-lot credit interval.
+
+    With a single paying account, fix the cash lots of one unchanged buy.
+    All other new loans are multiples of their common lot value. Only use
+    this shortcut on an exact price grid and a narrow funding interval.
+    """
+    from math import gcd, floor
+    s, c = cfg.Slippage, cfg.Commission
+    rate = 2*(s+c)
+    sold = {j for j,_,_,_ in group}
+    buys = [j for j in sequence if cfg.items[j]["finance"] and (needed[j] or j in sold)]
+    if not s or len(buys) < 2 or buys[0] in sold or funding <= 0 or minimum <= 0:
+        return True
+    first = buys[0]
+    unit = [p*l for p,l in zip(prices,cfg.lots)]
+    step = 0
+    for j in buys[1:]:
+        ticks = round(unit[j]*100)
+        if ticks <= 0 or ticks/100 != unit[j]:
+            return True
+        step = gcd(step, ticks)
+    step = step/100*(1+s)
+    rebate = {j:0. for j in sold}
+    for x in orders:
+        if x["owner"]==CREDIT and x["j"] in sold:
+            rebate[x["j"]] = max(0.,cfg.Minimum-c*x["amount"])
+    # Sells may reuse part of an existing minimum fee. Both sides of
+    # every extra round trip must pay at least the proportional fees.
+    lower = funding + rate*minimum + c*(1+s)*dot(prices,needed) - sum(rebate.values())
+    ceiling = credit - cfg.Minimum + .01
+    if lower > ceiling:
+        return False
+    if step <= ceiling-lower or (ceiling-lower) > rate*unit[first]*64:
+        return True
+    count = needed[first]//cfg.lots[first]
+    for cash in range(min(count, int((ceiling-lower)/(rate*unit[first])))+1):
+        anchor = (count-cash)*unit[first]*(1+s)
+        amount = anchor + floor((ceiling-anchor)/step)*step
+        # A split cash buy has its own minimum commission.
+        base = lower + cash*unit[first]*rate
+        if cash:
+            base += max(0.,cfg.Minimum-cash*unit[first]*(1+s)*c)
+        if amount+.01 < base:
+            continue
+        # Any later buy must be paid in cash or fit the last loan's
+        # slippage reserve. Bound its size and the unused minimum fees.
+        spare = max(0.,amount+.01-base)/rate
+        last = (ceiling-amount)/s
+        for j in reversed(buys[1:]):
+            financed = floor(last/unit[j])*unit[j]
+            if j in sold:
+                size = spare+financed
+                if size < unit[j]:
+                    break
+                base += max(0.,rebate[j]-size*(1-s)*c)
+                base += max(0.,cfg.Minimum-(size+needed[j]*prices[j])*(1+s)*c)
+                if base > amount+.01:
+                    break
+            if financed:
+                return True
+        else:
+            return True
+    return False
+
+
 def plan_sales_for_cash(account, book, bars, needed, orders):
     """Try sales from actual holdings, including an extension of mandatory sells."""
     from itertools import combinations
@@ -595,9 +662,17 @@ def plan_sales_for_cash(account, book, bars, needed, orders):
                 continue
             owners = {x[1] for x in group}
             minimum = outstanding-probe.cash[group[0][1]] if len(owners)==1 else gap
+            # Reserve the outstanding bill once before any credit-funded conversion.
+            sweep = max(0.,book.due[1]-book.paid[1]) if CREDIT in owners else 0.
+            if owners == {CREDIT}:
+                minimum += sweep
+                if not book.cash[ORDINARY] and not book.loans and not credit_lots_possible(
+                        cfg, prices, needed, sequence, group, orders,
+                        required_cash-book.cash[CREDIT], funding, credit):
+                    continue
             buffer = reserve
             if len(owners)>1:
-                buffer += sum(prices[j]*cfg.lots[j]*(1+cfg.Slippage)+cfg.Minimum
+                buffer += sweep + sum(prices[j]*cfg.lots[j]*(1+cfg.Slippage)+cfg.Minimum
                               for j,q in enumerate(cash_only) if q)
             # Bound new collateral by the maximum conversion proceeds. Ordinary
             # sales cannot supply credit cash. Locked principal stays unavailable.
@@ -678,7 +753,7 @@ def plan_sales_for_cash(account, book, bars, needed, orders):
                 if owners == {CREDIT} and not book.cash[ORDINARY]:
                     # Final credit cash must cover actual sell fees, the cash
                     # purchases and at least proportional commissions on buys.
-                    cash = book.cash[CREDIT]-outstanding-owed
+                    cash = book.cash[CREDIT]-outstanding-owed-sweep
                     for j,owner,q in selection:
                         prev = next((x for x in orders if x["j"]==j and x["owner"]==owner), None)
                         value = prices[j]*(1-cfg.Slippage)*q

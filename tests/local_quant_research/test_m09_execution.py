@@ -238,6 +238,9 @@ def test_same_market(market, repo_root, monkeypatch,ceiling):
     assert metrics["annual"]["2026"]["partial"]
     assert not metrics["annual"]["2025"]["partial"]
     check_total_path(rows)
+    unpaid = [r["plan"]["opening"] for r in rows
+              if r["plan"]["opening"]["due"][1] > r["plan"]["opening"]["paid"][1]+.005]
+    assert any(b["capacity"]>0 and b["cash"][1] < .005 for b in unpaid)
     assert math.prod(1+y["net_return"] for y in metrics["annual"].values()) == pytest.approx(nav[-1])
     for year, result in metrics["annual"].items():
         factors = [1+r for row,r in zip(rows,changes,strict=True) if row["day"].startswith(year)]
