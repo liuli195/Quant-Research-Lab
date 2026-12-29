@@ -114,9 +114,9 @@ def known_sessions(day, opening):
         return SESSION_RELEASES
     stamp = day+("T09:30" if opening else "T15:30")
     eligible = [v for v in PUBLICATIONS if v["known_at"]<=stamp and v["through"]>=day]
-    current = g.observed_release
-    if current and current["known_at"]<=stamp and current["through"]>=day:
-        eligible.append(current)
+    for current in (g.observed_release, g.pending_release):
+        if current and current["known_at"]<=stamp and current["through"]>=day:
+            eligible.append(current)
     return [max(eligible,key=lambda v:v["known_at"])] if eligible else []
 
 
@@ -252,7 +252,6 @@ def refresh_calendar(book, day, opening=False):
     stamp = evidence["known_at"]
     if evidence["source"]!="observed" and stamp not in g.published and (opening or g.next_day):
         evidence["sessions"] = list(book.calendar[bisect_right(book.calendar,day):])
-        g.published.add(stamp)
     return evidence
 
 
@@ -508,6 +507,8 @@ def audit_event(event, context, payload):
         flush(context)
     if g.live:
         log.info(text)
+    if (payload.get("calendar") or {}).get("sessions"):
+        g.published.add(payload["calendar"]["known_at"])
     g.sequence += 1
 
 

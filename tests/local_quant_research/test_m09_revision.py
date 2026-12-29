@@ -562,6 +562,13 @@ def test_same_session_inputs(allocation,repo_root,monkeypatch):
     row["cash_per_share"]=.8533
     row.to_csv(root/"actions.csv",index=False)
     host=Platform(home,file,monkeypatch,days=list(pd.to_datetime(sorted(set(frame.date[frame.date<START]))).date))
+    from types import SimpleNamespace as NS
+    rows=frame[frame.security.isin(host.g.cfg.codes)]
+    host.price={(v.date,v.security):dict(open=v.open,close=v.close,pre_close=v.pre_close,paused=v.paused)
+                for v in rows.itertuples()}
+    current={v.security:NS(day_open=v.open,paused=v.paused,high_limit=v.high_limit,low_limit=v.low_limit)
+             for v in rows[rows.date==START].itertuples()}
+    host.callbacks["open"].__globals__["get_current_data"]=lambda:current
     host.call("2023-12-29","15:30")
     host.call(START,"open")
     path=root/"release.json"
@@ -573,3 +580,5 @@ def test_same_session_inputs(allocation,repo_root,monkeypatch):
     for field in ("signal_date","trade_date","orders"):
         assert first["initial"][field]==host.g.forecast[field]
     assert first["plan"]["orders"]==host.g.plan["orders"]
+    assert [(v["symbol"],v["qty"]) for v in first["orders"]]==[
+        (o.security,o.amount) for o in host.orders.values()]

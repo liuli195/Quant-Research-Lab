@@ -212,7 +212,7 @@ class Platform:
 def test_dynamic_sessions(tmp_path,monkeypatch):
     home = setup_project(tmp_path)
     file = prepare(tmp_path,home,"dynamic",1).with_name("strategy.py")
-    h = Platform(home,file,monkeypatch)
+    h = Platform(home,file,monkeypatch,next_day="2024-01-03")
     h.call("2023-12-29","open")
     import pytest
     h.future=[]
@@ -225,6 +225,7 @@ def test_dynamic_sessions(tmp_path,monkeypatch):
     h.call("2023-12-29","15:30")
     import datetime
     h.future=[datetime.date(2024,1,2)]
+    assert "sessions" in h.log
     assert h.g.next_day=="2024-01-02" and h.g.forecast and not h.orders
     h.call("2023-12-29","15:40")
     h.call("2024-01-02","open")

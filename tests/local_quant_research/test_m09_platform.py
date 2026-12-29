@@ -1124,3 +1124,26 @@ def test_new_live_calendar_before_expiry(repo_root,monkeypatch):
             api["get_current_data"]=h.current
         h.callbacks[phase](h.context)
     assert h.g.next_day=="2027-01-04"
+
+
+def test_retry_clock_crosses_open(repo_root,monkeypatch):
+    h=Host(repo_root,monkeypatch)
+    h.prepare("2025-12-30")
+    api=h.callbacks["open"].__globals__
+    clock=iter(["2025-12-30T09:29","2025-12-30T09:30"])
+    sent=[]
+    api.update(NOTIFY=True,wall_time=lambda:next(clock),
+               FeishuRelayTools=NS(report_signal_plan=lambda p:sent.append(p) or True))
+    h.g.outbox={k:dict(phase="plan",trade_date="2025-12-30",batch_id=k) for k in ("a","b")}
+    h.callbacks["15:40"](h.context)
+    assert [p["phase"] for p in sent]==["plan","expired"]
+
+
+@pytest.mark.parametrize("minute,known",[("30","2027-01-04"),("31",None)])
+def test_live_cutoff(repo_root,monkeypatch,minute,known):
+    h=Host(repo_root,monkeypatch)
+    api=h.callbacks["open"].__globals__
+    api.update(SESSION_RELEASES=None,wall_time=lambda:"2026-12-31T15:"+minute)
+    h.dates=pd.DatetimeIndex(["2026-12-31","2027-01-04"])
+    api["refresh_calendar"](h.g.book,"2026-12-31")
+    assert h.g.next_day==known
