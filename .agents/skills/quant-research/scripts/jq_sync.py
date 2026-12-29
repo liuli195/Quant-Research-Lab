@@ -72,6 +72,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="jq_sync.py")
     commands = parser.add_subparsers(dest="command", required=True)
 
+    commands.add_parser("backup-verify").add_argument("--object",required=True)
     auth = commands.add_parser("auth")
     auth.add_argument("--profile")
     auth.add_argument("--headless", action="store_true")
@@ -154,6 +155,9 @@ def main(argv: list[str] | None = None) -> int:
         args = parser.parse_args(argv)
     except SystemExit as error:
         return int(error.code) if isinstance(error.code, int) else 2
+    if args.command == "backup-verify":
+        from joinquant_sync import backup
+        return backup.run(args)
     if args.command == "backtest":
         from joinquant_sync.trial import run
         return run(args, lambda: _profile_path(None))

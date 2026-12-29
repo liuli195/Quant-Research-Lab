@@ -432,6 +432,10 @@ def test_archive_limits(repo_root,monkeypatch):
 
 @pytest.mark.parametrize("live",[False,True])
 def test_replay_partial(repo_root,monkeypatch,tmp_path,live):
+    archive_example(repo_root,monkeypatch,tmp_path,live)
+
+
+def archive_example(repo_root,monkeypatch,tmp_path,live=False,legacy=False):
     import json
     from scripts.joinquant_sync import shared_log, archive, sync_pipeline, query
     h=Host(repo_root,monkeypatch)
@@ -476,10 +480,18 @@ def test_replay_partial(repo_root,monkeypatch,tmp_path,live):
         sync_pipeline.commit_simulation_evidence(dest,tmp_path/"stage",target,browser,research,writer)
         assert query.query_rows(dest/"manifest.json","audit_orders")==rows
         return
+    if legacy:
+        code='JQ_AUTO_AUDIT_TOKEN="offline"\nJQ_AUTO_AUDIT_DIR="jq_auto_audit"\ndef audit_event(): write_file()'
+        browser.update(code=code,source_raw=code.encode())
+        research["attribution"]=b"".join((json.dumps(dict(token="offline",seq=i+1,event=e,current_dt=d,
+            total_value=100.,cash=12.))+"\n").encode() for i,(d,e) in enumerate(((start,"run_start"),(day,"run_end"))))
     manifest,_=sync_pipeline._build_backtest_batch(tmp_path,target,browser,research,archive.detect_attribution_writer(code))
     (tmp_path/"params.json").write_bytes((tmp_path/manifest["code"]["params"]["path"]).read_bytes())
     path=tmp_path/"manifest.json"
     path.write_text(json.dumps(manifest),encoding="utf8")
+    if legacy:
+        archive.verify_existing_manifest(tmp_path)
+        return
     for key,values in shared_log.restore_daily(raw).items():
         assert query.query_rows(path,"audit_"+key)==values
 

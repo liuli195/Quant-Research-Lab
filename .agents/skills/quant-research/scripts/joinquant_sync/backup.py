@@ -1,0 +1,117 @@
+"""Restore one completed archive from a fresh main checkout. Never use local object stores."""
+import gzip
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+
+from . import archive, query, shared_log
+
+REMOTE = "https://github.com/liuli195/Quant-Research-Lab.git"
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def relative(folder):
+    name = "/".join(folder.parts[-5:])
+    if not re.fullmatch(r"joinquant/strategies/strategy-[0-9]+/backtests/[1-9][0-9]*", name):
+        raise ValueError("expected one numbered backtest")
+    return name
+
+
+def inspect(folder):
+    import duckdb
+    manifest = archive.verify_existing_manifest(folder)
+    obj = manifest["object"]
+    if obj != dict(kind="backtest", local_id=folder.name, status="done"):
+        raise ValueError("not a finished backtest")
+    writer = archive.detect_attribution_writer((folder/manifest["code"]["path"]).read_text(encoding="utf8"))
+    source = writer["path"]
+    if not re.fullmatch(r"(?:jq_auto_audit/)?[A-Za-z0-9_-]+\.jsonl", source) or "UNSET" in source:
+        raise ValueError("not an independent log")
+    dataset = manifest["datasets"]["attribution_log"]
+    evidence = dataset["evidence"]
+    if not evidence["run_end"] or not evidence["token"] or not evidence["evidence"]["final_balance"]:
+        raise ValueError("missing settlement")
+    item, = [x for x in dataset["files"] if x["format"]=="jsonl.gz"]
+    raw = gzip.decompress((folder/item["path"]).read_bytes())
+    if digest(raw)!=evidence["sha256"]:
+        raise ValueError("raw digest mismatch")
+    with duckdb.connect(":memory:") as connection:
+        views = query.open_views(folder/"manifest.json", connection, manifest=manifest)
+        counts = {}
+        for name in ("results","balances","positions","orders","attribution_log"):
+            data = manifest["datasets"][name]
+            if data["status"]!="complete" or (name not in views and not data.get("verified_empty")):
+                raise ValueError("missing table "+name)
+            counts[name] = data["rows"]
+        if not counts["results"] or counts["balances"]!=counts["results"]:
+            raise ValueError("missing balance history")
+        final = evidence["evidence"]["final_balance"]
+        if not all(math.isfinite(final[k]) for k in ("total_value","cash")):
+            raise ValueError("invalid terminal balance")
+        if (writer.get("shared") or {}).get("JQ_NATIVE_AUDIT"):
+            tables = shared_log.restore_daily(raw)
+            days = sorted({str(r[0])[:10] for r in connection.execute("select time from results").fetchall()})
+            if [r["time"] for r in tables["results"]] != days[1:] or len(days)<2:
+                raise ValueError("strategy and platform dates differ")
+            counts.update({"audit_"+k:len(v) for k,v in tables.items()})
+    paths = sorted(set(archive._manifest_references(manifest)) | {"params.json","manifest.json"})
+    info = dict(object=relative(folder),source=source,bytes=len(raw),sha256=digest(raw),
+                compressed=item["sha256"],manifest=digest((folder/"manifest.json").read_bytes()),
+                rows=counts,settlement=final,code=manifest["code"]["sha256"],url=manifest["source"]["url"])
+    return info, raw, paths
+
+
+def _restore(root, rel, paths):
+    env = {k:v for k,v in os.environ.items() if not k.upper().startswith("GIT_")}
+    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_TERMINAL_PROMPT="0",
+               GIT_LFS_SKIP_SMUDGE="0", GIT_ALLOW_PROTOCOL="file" if REMOTE.startswith("file:") else "https")
+
+    def git(*args):
+        result = subprocess.run(["git","-c","core.longpaths=true","-c","core.autocrlf=false","-c","credential.helper=manager",
+            "-c","filter.lfs.process=git-lfs filter-process","-c","filter.lfs.required=true",
+            *args],
+            cwd=root,env=env,capture_output=True,timeout=300,check=True)
+        return result.stdout.decode().strip()
+
+    git("clone","--no-local","--no-checkout","--depth=1","--filter=blob:none",
+        "--single-branch","--branch","main",REMOTE,"copy")
+    commit = git("-C","copy","rev-parse","refs/remotes/origin/main")
+    names = [rel+"/"+name for name in paths]
+    entries = git("-C","copy","ls-tree","-r","-z",commit,"--",rel).rstrip("\0").split("\0")
+    regular = {x.split("\t",1)[1] for x in entries if x.startswith(("100644 blob ","100755 blob "))}
+    if not set(names)<=regular or any(not re.fullmatch(r"[a-zA-Z0-9_./-]+",n) or ".." in n for n in names):
+        raise ValueError("missing regular objects")
+    if git("-C","copy","ls-tree",commit,"--",".lfsconfig"):
+        raise ValueError("unexpected external storage redirect")
+    git("-C","copy","checkout",commit,"--",".gitattributes",*names)
+    return commit, root/"copy"/rel
+
+
+def verify(folder):
+    local, _, paths = inspect(folder)
+    with tempfile.TemporaryDirectory(prefix="jq-backup-") as tmp:
+        commit, restored = _restore(Path(tmp),local["object"],paths)
+        remote, _, _ = inspect(restored)
+        if local!=remote or any((restored/p).stat().st_size!=(folder/p).stat().st_size for p in paths):
+            raise ValueError("remote content mismatch")
+        if inspect(folder)[0]!=local:
+            raise ValueError("local archive changed")
+        return dict(remote,repository=REMOTE,commit=commit,status="verified")
+
+
+def run(args):
+    try:
+        result = verify(Path(args.object).resolve())
+    except Exception as exc:
+        print(json.dumps(dict(status="blocked",reason=type(exc).__name__)))
+        return 1
+    print(json.dumps(result,sort_keys=True))
+    return 0
