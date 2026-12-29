@@ -267,23 +267,30 @@ def test_dynamic_actions(tmp_path,monkeypatch):
     h.call("2023-12-29","15:30")
     assert "511090.XSHG" in h.log
     h.call("2024-01-02","open")
+    h.callbacks["open"].__globals__["DIVIDENDS"]=[]
     h.call("2024-01-02","15:30")
     assert sum(r[-1] for _,r in h.g.book.registered)==1.5*h.g.book.quantity()[1]>0
     assert "equity_events" in h.log
-    h.events["fund"]=[cash,dict(cash,id=5)]
+    h.events["fund"]=[cash,dict(cash,ex_date="2024-01-04")]
     import datetime
     h.future.append(datetime.date(2024,1,3))
-    with pytest.raises(ValueError,match="511090"):
-        h.call("2024-01-03","open")
+    h.call("2024-01-03","open")
+    assert "511090" in h.g.equity_block and not any(o["qty"]>0 for o,_ in h.g.requests)
     h.events["fund"]=[cash]
-    h.price[("2024-01-03","511090.XSHG")]=dict(pre_close=8.5)
+    h.price[("2024-01-03","511090.XSHG")]=dict(paused=1)
+    h.price[("2024-01-04","511090.XSHG")]=dict(pre_close=8.5)
     for day in ("2024-01-03","2024-01-04","2024-01-05"):
         if day>"2024-01-03":
             h.future.append(datetime.date.fromisoformat(day))
-        h.call(day,"open")
+        if day>"2024-01-03":
+            h.call(day,"open")
         h.call(day,"15:30")
         if day<"2024-01-05":
             assert h.g.last_row["account"]["pending"]>0
+    from scripts.joinquant_sync.shared_log import restore_daily
+    report=restore_daily(h.log.encode(),active=True)
+    assert any(x["amount"]>0 and x["security"]=="511090.XSHG" and x["price"]==8.5 for x in report["positions"])
+    assert report["balances"][-1]["cash"]==sum(h.g.book.cash)
     assert h.g.last_row["account"]["pending"]==0
     assert sum(v[-1] for v in h.g.last_row["account"]["dividends"])>0
 
@@ -310,7 +317,7 @@ def test_native_split(tmp_path,monkeypatch,ratio):
         h.context.portfolio.positions[symbol]=NS(total_amount=qty*multiple)
         h.price[(day,symbol)]=dict(open=10/multiple,pre_close=10/multiple,close=10/multiple,paused=int(d==3))
         old=h.api["get_current_data"]()
-        old[symbol].day_open=10/multiple
+        old[symbol].pre_close=old[symbol].day_open=10/multiple
         old[symbol].paused=d==3
         h.callbacks["open"].__globals__["get_current_data"]=lambda:old
         h.call(day,"open")
@@ -327,3 +334,27 @@ def test_archive_switch():
         return frame[(frame.security=="513100.XSHG") & frame.time.astype(str).str[:10].isin(["2022-01-13","2022-01-14"])]
     assert list(rows("positions").sort_values("time").amount)==[24200,121000]
     assert rows("orders").empty
+
+
+@pytest.mark.parametrize("multiple,price",[(1,2.),(5,10.)])
+def test_unsynced_units(tmp_path,monkeypatch,multiple,price):
+    from types import SimpleNamespace as NS
+    import datetime
+    home=setup_project(tmp_path)
+    h=Platform(home,prepare(tmp_path,home,"switch",1).with_name("strategy.py"),monkeypatch)
+    h.events["fund"]=[dict(id=4,code="513100",pub_date="2023-12-28",event_id=404002,
+                           process_id=405002,ex_date="2024-01-03",split_ratio=5.)]
+    h.call("2023-12-29","15:30")
+    h.call("2024-01-02","open")
+    h.call("2024-01-02","15:30")
+    h.g.book.guard.action="exit"
+    symbol="513100.XSHG"
+    h.context.portfolio.positions[symbol]=NS(total_amount=h.g.book.quantity()[3]*multiple)
+    current=h.api["get_current_data"]()
+    current[symbol].pre_close=current[symbol].day_open=price
+    h.callbacks["open"].__globals__["get_current_data"]=lambda:current
+    h.future.append(datetime.date(2024,1,3))
+    h.call("2024-01-03","open")
+    assert h.g.equity_block and h.g.requests
+    assert all(leg["symbol"]!=symbol and leg["qty"]<0 for leg,oid in h.g.requests if oid)
+    assert any(oid for leg,oid in h.g.requests)
