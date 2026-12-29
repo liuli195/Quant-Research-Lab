@@ -142,6 +142,13 @@ def test_contracts(allocation, repo_root, monkeypatch):
     with pytest.raises(ValueError, match="calendar"):
         b.maturing()
     assert b.repay(2, 90) == 0
+    # Day 30 is a confirmed closure; debt due then rolls outside the window.
+    b=m09.Accounts()
+    b.begin("2026-12-01",[])
+    b.use_calendar(["2026-12-01"],[dict(known_at="2026-11-30T14:00",source="early",
+                   days=["2026-12-01","2026-12-30"],through="2026-12-31")],"2026-12-01",True)
+    b.loans=[[1,200.,0,"2026-12-31",0.,"2026-06-30"],[2,100.,0,"2027-01-02",0.,"2026-07-02"]]
+    assert b.repay(2,50.)==0 and b.loans[1][1]==50.
     for month, trade, first_due in ((10,11,15),(17,18,22)):
         b = m09.Accounts(calendar=["2026-12-%02d"%i for i in (month,trade,first_due,29)])
         b.begin("2026-12-%02d"%trade, [])

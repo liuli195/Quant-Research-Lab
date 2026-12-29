@@ -252,6 +252,9 @@ class Accounts:
         i = bisect_left(self.calendar, day)
         return self.calendar[i] if i < len(self.calendar) else day
 
+    def unknown_dates(self):
+        return [x[3] for x in self.loans if not self.calendar or x[3]>self.calendar[-1]]
+
     def calendar_gap(self):
         # Outside coverage, contractual dates are tentative, not execution dates.
         return any(not self.calendar or x[3] > self.calendar[-1] for x in self.loans)
@@ -264,7 +267,7 @@ class Accounts:
         if self.calendar_gap() and i+self.cfg.LeadDays >= len(self.calendar):
             if not hasattr(self,"evidence"):
                 raise ValueError("insufficient calendar for early repayment")
-            self.pending_dates = [x[3] for x in self.loans if x[3]>self.calendar[-1]]
+            self.pending_dates = self.unknown_dates()
         if not self.calendar:
             raise ValueError("insufficient calendar for early repayment")
         cutoff = self.calendar[min(i + self.cfg.LeadDays, len(self.calendar)-1)]
@@ -277,7 +280,8 @@ class Accounts:
             # In date order only a prefix can fall inside the 30-day window.
             end = min(near,self.calendar[-1]) if self.calendar else ""
             known = sum(x[3] <= end for x in ordered)
-            possible = sum(x[3] <= near for x in ordered)
+            through = getattr(self,"evidence",{}).get("through",end)
+            possible = known if through >= near else sum(x[3]<=near for x in ordered)
             def priority(k):
                 rest = ordered[k:]
                 return ordered[:k]+[x for x in rest if x[0]==j]+[x for x in rest if x[0]!=j]
@@ -931,11 +935,11 @@ def plan(account, bars, scheduled):
         plan["unspent"] = ("blocked" if plan["blocked"] else "funding" if plan.get("reduced_by") or plan.get("funding_gap")
                            else "target_or_lot")
     if getattr(account,"pending_dates",None) or (plan["blocked"] and account.calendar_gap()):
-        plan["pending_dates"] = [x[3] for x in account.loans if x[3]>account.calendar[-1]]
+        plan["pending_dates"] = account.unknown_dates()
     account.deferred = weekly and plan["reason"] in ("maturity","calendar")
     if plan["reason"] == "rebalance" and (action == "restore" or account.retry):
         plan["recovery"] = True
-    if plan["reason"] != "maturity":
+    if plan["reason"] not in ("maturity","calendar"):
         account.retry = bool(plan.get("recovery") and plan["blocked"])
     return plan
 

@@ -288,6 +288,9 @@ def replay_single(data):
 def inspect(args):
     data = verified(args.source)
     if data.get("kind") in ("M09-accounts/1", "M09-accounts/2", "M09-accounts/3") and args.action == "guard-read":
+        if "releases" in data.get("request",{}) or any(
+                "open_calendar" in row or "calendar" in row for row in data.get("daily",())):
+            raise ValueError("mixed M09 result versions")
         return dict(data, legacy=True, verified=False)
     if data.get("kind") in ("M09-index/1", "M09-signals/1", "M09-accounts/4"):
         if digest(replay_single(data)) != digest(data):

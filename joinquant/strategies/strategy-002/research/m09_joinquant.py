@@ -162,10 +162,15 @@ def on_open(context):
         g.opened = day
         log.warning("未有建仓前预案，延后至下一交易日，今日收盘准备")
         return
-    if not g.next_day and g.closed and not same_week(g.closed, day):
-        g.weekly, g.vol, g.risk = m09.allocation(g.valid, g.cfg)
-    if g.next_day and day != g.next_day:
-        raise ValueError("missing close or expired plan")
+    if g.closed and day != g.next_day:
+        observed = [str(d)[:10] for d in get_all_trade_days() if str(d)[:10] >= START]
+        if observed[bisect_right(observed,g.closed):bisect_right(observed,day)] != [day]:
+            raise ValueError("missing close or expired plan")
+        g.calendar = observed
+        if g.closed==g.prepared or not same_week(g.closed,day):
+            g.weekly, g.vol, g.risk = m09.allocation(g.valid, g.cfg)
+        else:
+            g.weekly = None
     current = get_current_data()
     bars = []
     for symbol in g.cfg.codes:
@@ -262,10 +267,10 @@ def on_close(context):
     signal = observe(day, bars)
     claims = [(g.cfg.codes.index(j), ex, pay, amount) for j, rec, ex, pay, amount in DIVIDENDS
               if rec == day and j in g.cfg.codes]
+    evidence = refresh_calendar(book, day)
     account = book.finish(bars[:,2].tolist(), signal, claims)
     applied = g.weekly
     vol, risk = (g.vol,g.risk) if applied is not None else (None,None)
-    evidence = refresh_calendar(book, day)
     g.weekly = None
     if g.next_day and not same_week(day,g.next_day):
         g.weekly, g.vol, g.risk = m09.allocation(g.valid, g.cfg)

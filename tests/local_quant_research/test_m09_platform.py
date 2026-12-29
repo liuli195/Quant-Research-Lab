@@ -873,3 +873,54 @@ def test_unknown_repay_order_keeps_independent_exit(repo_root,monkeypatch):
     assert h.g.plan["blocked"]==[2]
     assert h.g.plan["pending_dates"]==["2026-01-05","2026-01-06"]
     assert [o["j"] for o in h.g.plan["orders"]]==[0]
+
+def test_noon_release_updates_close_without_changing_open(repo_root, monkeypatch):
+    h=Host(repo_root,monkeypatch)
+    h.releases=[dict(source="before",known_at="2025-12-28T09:00",through="2025-12-31",
+                     days=["2025-12-30","2025-12-31"])]
+    h.prepare("2025-12-30")
+    h.call("2025-12-30","open")
+    h.releases.append(dict(source="extension",known_at="2025-12-30T12:00",
+                           through="2026-07-01",days=["2025-12-31","2026-01-05","2026-07-01"]))
+    h.call("2025-12-30","15:30")
+    assert h.g.last_row["calendar"]["source"]=="extension"
+    assert {x[3] for x in h.g.last_row["account"]["contracts"]}=={"2026-07-01"}
+
+def test_revised_session_and_delayed_restore(repo_root,monkeypatch):
+    h=Host(repo_root,monkeypatch)
+    h.releases=[dict(source="first",known_at="2025-12-29T10:00",
+                     days=["2025-12-30"],through="2025-12-30")]
+    h.prepare("2025-12-30")
+    h.releases.append(dict(source="changed",known_at="2025-12-30T08:00",
+                           days=["2025-12-31"],through="2025-12-31"))
+    h.g.calendar.remove("2025-12-30")
+    h.dates = h.dates.drop(pd.Timestamp("2025-12-30"))
+    h.g.book.retry=True
+    h.g.book.loans=[[1,100.,0,"2026-04-01",0.,"2025-10-01"]]
+    h.call("2025-12-31","open")
+    assert h.g.plan["reason"]=="calendar" and h.g.book.retry
+    h.call("2025-12-31","15:30")
+    h.releases.append(dict(source="extension",known_at="2026-01-05T08:30",
+        days=["2026-01-05","2026-01-06","2026-01-07","2026-04-01"],through="2026-04-01"))
+    h.call("2026-01-05","open")
+    assert h.g.plan["recovery"] and h.orders
+
+@pytest.mark.parametrize("lead",[0,120])
+def test_calendar_evidence_restarts(repo_root,monkeypatch,lead):
+    from copy import deepcopy
+    h=Host(repo_root,monkeypatch)
+    h.g.cfg.Months=5
+    h.g.cfg.LeadDays=lead
+    h.releases=[dict(known_at="2025-12-01T09:00",source="original",
+                     days=h.g.calendar,through=h.g.calendar[-1]),
+                dict(known_at="2026-01-06T10:00",source="future",
+                     days=["2026-01-08"],through="2026-01-08")]
+    h.prepare("2025-12-31")
+    assert h.g.forecast["trade_date"]=="2025-12-31"
+    h.call("2025-12-31","open")
+    h.call("2025-12-31","15:30")
+    h.g.book=deepcopy(h.g.book)
+    h.releases[-1]["days"]=["2026-01-07"]
+    h.call("2026-01-05","open")
+    assert h.g.book.evidence["source"]=="original"
+    assert h.g.plan["reason"]==("maturity" if lead else "invest")

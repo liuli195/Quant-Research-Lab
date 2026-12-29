@@ -19,8 +19,6 @@ def selected_market(request, cfg):
         while start < stop:
             known, evidence = m09.calendar_view(days,releases,days[start-1],False)
             if len(known)>start:
-                if known[start] != days[start]:
-                    raise ValueError("first planned session disagrees with observed day")
                 break
             start += 1
         if start == stop:
@@ -47,6 +45,7 @@ def selected_market(request, cfg):
     dates = pd.DatetimeIndex(days)
     index = m09.Index(cfg)
     rows = []
+    amended = {}
     for i in range(int(history[cfg.warm-1])+1, stop):
         if i == start:
             index.normalize()
@@ -60,8 +59,14 @@ def selected_market(request, cfg):
             rows.append(dict(row, scheduled=target, volatility=vol, portfolio_vol=risk))
         if not bars[i,:,2].any():
             history = np.append(history,i)
+        if start<=i<stop-1:
+            known,_ = m09.calendar_view(days,releases,days[i],False)
+            if len(known)>i+1 and known[i+1]!=days[i+1]:
+                expected = pd.Timestamp(known[i+1]).to_period("W-FRI")
+                amended[days[i]] = (m09.allocation(prices[history[-cfg.warm:]],cfg)[0]
+                                    if expected!=dates[i].to_period("W-FRI") else None)
     return SimpleNamespace(dates=dates[start:stop], bars=bars[start:stop], units=units[:stop-start],
-                           claims=claims[claims[:,1]<stop-start], calendar=days, releases=releases, start=start,
+                           claims=claims[claims[:,1]<stop-start], calendar=days, releases=releases, amended=amended, start=start,
                            first_split=first_split, prior=bars[start-1,:,1]), rows
 
 
@@ -204,6 +209,8 @@ class _Execution:
         pending = sum(x[2] for x in book.rights if x[0] > rows[i]["day"])
         ledger = value-reserve+pending
         m09.reconcile_recovery(book,rows[i]["plan"],rows[i]["rejected"])
+        if hasattr(market,"releases"):
+            rows[i]["calendar"] = book.use_calendar(market.calendar,market.releases,rows[i]["day"],False)
         rows[i]["account"] = book.finish(market.bars[i,:,1].tolist(), rows[i], self.events.get(i, []), ledger)
         if abs(sum(book.cash)-(cash-reserve)) > .005:
             raise ValueError("cash mismatch")
@@ -211,16 +218,15 @@ class _Execution:
         next_row = rows[i+1] if i+1 < len(rows) else None
         if hasattr(market,"releases"):
             day = rows[i]["day"]
-            rows[i]["calendar"] = book.use_calendar(market.calendar,market.releases,day,False)
             tomorrow = market.start+i+1
             if len(book.calendar)<=tomorrow:
                 rows[i]["calendar_warning"] = "missing next session"
                 next_row = None
             elif next_row and book.calendar[tomorrow]!=next_row["day"]:
-                raise ValueError("planned session disagrees with observed day")
+                next_row = dict(day=book.calendar[tomorrow], scheduled=market.amended[day])
         rows[i]["quotes"] = market.bars[i].tolist()
         rows[i]["preview"] = (m09.preview(book, rows[i], market.bars[i,:,1].tolist(),
-                                          next_row["day"], next_row["scheduled"], units[i+1]/units[i])
+                                          next_row["day"], next_row["scheduled"], units[i+1]/units[i] if next_row is rows[i+1] else np.ones(cfg.n))
                               if next_row else None)
 
 
@@ -237,8 +243,9 @@ def execute(market, rows, ordinary, limits, cfg):
     prior = market.calendar[market.start-1]
     if hasattr(market,"releases"):
         rows[0]["initial_calendar"] = book.use_calendar(market.calendar,market.releases,prior,False)
-    rows[0]["initial"] = m09.preview(book, dict(day=prior), market.prior, rows[0]["day"],
-                                     rows[0]["scheduled"], market.first_split)
+    first = book.calendar[market.start]
+    rows[0]["initial"] = m09.preview(book, dict(day=prior), market.prior, first,
+                                     rows[0]["scheduled"], market.first_split if first==rows[0]["day"] else np.ones(cfg.n))
 
     handlers = _Execution(market, rows, book, events, cfg)
     # Cash and credit are constrained by the virtual subaccounts before order submission.

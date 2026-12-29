@@ -193,6 +193,13 @@ def test_limits(market):
     assert any(r["account"]["dividends"] for r in rows)
     out = root/"--m09.json"
     alter(out, lambda data: data.update(kind="M09-accounts/2"))
+    assert "mixed" in cli(root, LOCAL, "guard-read", "--source", out, ok=False)
+    def old(data):
+        data["request"].pop("releases")
+        for row in data["daily"]:
+            for k in ("calendar","open_calendar","initial_calendar"):
+                row.pop(k,None)
+    alter(out,old)
     legacy = cli(root, LOCAL, "guard-read", "--source", out)
     assert legacy["legacy"] and not legacy["verified"]
     assert "unexpected" in cli(root, LOCAL, "guard-verify", "--source", out, ok=False)
