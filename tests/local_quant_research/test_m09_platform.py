@@ -335,3 +335,18 @@ def test_conversion_tie_and_infeasible(repo_root, monkeypatch):
         assert ok == bool(cap)
         if ok:
             assert orders[0]["j"] == 1 and orders[0]["qty"] == -100
+
+
+def test_once_per_order_day(repo_root, monkeypatch):
+    h = Host(repo_root, monkeypatch)
+    h.prepare("2025-12-30")
+    calls = []
+    h.callbacks["open"].__globals__["get_orders"] = lambda: calls.append(1) or h.orders
+    for day in ("2025-12-30", "2025-12-31"):
+        h.call(day, "open")
+        for o in h.orders.values():
+            o.filled = 0
+        calls.clear()
+        h.call(day, "15:30")
+        assert len(calls) == int(bool(h.g.requests))
+        assert bool(h.g.requests) == (day == "2025-12-30")

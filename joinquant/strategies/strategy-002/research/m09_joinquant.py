@@ -1,4 +1,5 @@
 """JoinQuant daily strategy. Co-deploy m09.py as a research library. Offline by default."""
+from bisect import bisect_right
 from copy import deepcopy
 import numpy as np
 import pandas as pd
@@ -56,6 +57,13 @@ def prices(days):
     data = get_price(list(g.cfg.codes), start_date=days[0], end_date=days[-1],
                      frequency="daily", fields=["pre_close","open","close","paused"],
                      skip_paused=False, fq=None, panel=False)
+    if len(days) == 1 and list(data["code"]) == list(g.cfg.codes):
+        # Do not trust ordering or dates returned by the data provider.
+        if all(str(stamp)[:10] == days[0] for stamp in data["time"]):
+            raw = np.asarray(data[["pre_close","open","close","paused"]],dtype=float)
+            if not np.isfinite(raw).all() or raw[:,:3].min() <= 0:
+                raise ValueError("incomplete M09 close")
+            return raw[None,:,:]
     data = data.copy()
     data["time"] = pd.to_datetime(data.time).dt.strftime("%Y-%m-%d")
     frame = data.set_index(["time","code"]).reindex(pd.MultiIndex.from_product([days, g.cfg.codes]))
@@ -94,6 +102,11 @@ def splits(day):
     return [SPLITS.get(day, {}).get(code,1) for code in g.cfg.codes]
 
 
+def next_session(day):
+    i = bisect_right(g.calendar,day)
+    return g.calendar[i] if i < len(g.calendar) else None
+
+
 def prepare(context, day):
     days = g.calendar[:g.calendar.index(day)+1]
     if len(days) < g.cfg.warm:
@@ -106,7 +119,7 @@ def prepare(context, day):
         observe(d, bars)
     g.index.normalize()
     g.weekly, g.vol, g.risk = m09.allocation(g.valid, g.cfg)
-    g.next_day = next((d for d in g.calendar if d > day), None)
+    g.next_day = next_session(day)
     if not g.next_day:
         raise ValueError("missing next trading date")
     g.forecast = m09.preview(g.book, dict(day=day), g.previous, g.next_day, g.weekly, splits(g.next_day))
@@ -143,7 +156,7 @@ def on_open(context):
     g.book, g.opened, g.plan, g.requests = book, day, plan, []
     # Never fund purchases from assumed sale proceeds. Reserve pending buys at
     # their planned cost and stop new purchases on any sale shortfall.
-    available = deepcopy(book)
+    available = deepcopy(book) if plan["orders"] else None
     prices_now = [bar[0] for bar in bars]
     shortfall = False
     platform_cash = getattr(getattr(context,"portfolio",None),"available_cash",None)
@@ -185,7 +198,7 @@ def on_open(context):
 
 def reconcile():
     fills, rejected = [], []
-    orders = get_orders()
+    orders = get_orders() if g.requests else {}
     for leg, identifier in g.requests:
         result = orders.get(identifier)
         if identifier is not None and result is None:
@@ -196,7 +209,7 @@ def reconcile():
         if size:
             fills.append(m09.ticket(leg["owner"], leg["j"], size if leg["qty"]>0 else -size,
                                     float(result.price), leg["method"], g.cfg))
-    return fills, rejected
+    return fills, rejected, orders
 
 
 def on_close(context):
@@ -210,7 +223,7 @@ def on_close(context):
     if g.opened != day:
         raise ValueError("opening not processed")
     bars = prices([day])[0]
-    fills, rejected = reconcile()
+    fills, rejected, statuses = reconcile()
     book = deepcopy(g.book)
     for leg in fills:
         book.fill(leg)
@@ -222,7 +235,7 @@ def on_close(context):
     account = book.finish(bars[:,2].tolist(), signal, claims)
     applied = g.weekly
     vol, risk = (g.vol,g.risk) if applied is not None else (None,None)
-    g.next_day = next((d for d in g.calendar if d > day), None)
+    g.next_day = next_session(day)
     g.weekly = None
     if g.next_day and not same_week(day,g.next_day):
         g.weekly, g.vol, g.risk = m09.allocation(g.valid, g.cfg)
@@ -231,7 +244,7 @@ def on_close(context):
     forecast = m09.preview(book, signal, bars[:,2].tolist(), g.next_day, g.weekly, splits(g.next_day))
     g.last_row.update(preview=forecast, volatility=vol, portfolio_vol=risk,
                       scheduled=applied, quotes=bars.tolist(), requests=g.requests)
-    publish(context, g.last_row)
+    publish(context, g.last_row, statuses)
 
 
 # Off unless explicitly enabled at the simulation stage. No credentials in source.
@@ -279,7 +292,7 @@ def deliver(context):
         audit("notice", context, dict(batch=key, status=status, content=payload))
 
 
-def publish(context, row):
+def publish(context, row, statuses):
     day = row["day"]
     prior = g.forecast
     g.forecast = row["preview"]
@@ -314,7 +327,7 @@ def publish(context, row):
             lines.append("未完成 "+g.cfg.codes[j])
         for leg, identifier in row["requests"]:
             if leg["symbol"] in row["rejected"]:
-                result = get_orders().get(identifier)
+                result = statuses.get(identifier)
                 left = abs(leg["qty"])-(int(abs(result.filled)) if result else 0)
                 if left:
                     lines.append("未完成 %s %s %s 剩余%d股/份" % (
