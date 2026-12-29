@@ -58,12 +58,16 @@ def check(code):
                     dest = node.args[offset]
                     if isinstance(dest, ast.Name):
                         for stmt in methods[name].body:
-                            if stmt.lineno >= node.lineno:
+                            if (stmt.lineno, stmt.col_offset) >= (node.lineno, node.col_offset):
                                 break
-                            if isinstance(stmt, ast.Assign) and any(
-                                    isinstance(x, ast.Name) and x.id == node.args[offset].id
-                                    for x in stmt.targets):
+                            targets = (stmt.targets if isinstance(stmt, ast.Assign) else
+                                       [stmt.target] if isinstance(stmt, ast.AnnAssign) and stmt.value else [])
+                            if any(isinstance(x, ast.Name) and x.id == node.args[offset].id
+                                   for x in targets):
                                 dest = stmt.value
+                            elif any(isinstance(x, ast.Name) and isinstance(x.ctx, ast.Store)
+                                     and x.id == node.args[offset].id for x in ast.walk(stmt)):
+                                dest = node.args[offset]  # Conditional assignment needs runtime evidence.
                     if isinstance(dest, ast.Constant) and dest.value != path:
                         raise ValueError("wrong log destination")
                     sink = call
