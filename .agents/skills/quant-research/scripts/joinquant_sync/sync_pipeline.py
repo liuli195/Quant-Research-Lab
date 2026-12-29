@@ -1981,6 +1981,13 @@ def sync_selected_backtest(
             )
             and _backtest_archive_current(object_dir, existing)
         ):
+            if execution and "history" in proof:
+                aliases = existing["source"]["aliases"]
+                additions = [item for item in manifest["source"]["aliases"] if item not in aliases]
+                if additions:
+                    # Publish only the extended alias list. Keep every original file and source URL.
+                    existing["source"]["aliases"] = aliases + additions
+                    commit_manifest(object_dir, existing, [])
             _update_backtest_params_pointer(object_dir, existing)
             _cleanup_unreferenced_backtest_files(object_dir, existing)
             if not execution:

@@ -414,6 +414,8 @@ def _build(source, out, config, snapshot, proof):
             raise ValueError("wrong project")
         raw = out / "source"
         refs = list(references(original["code"])) + list(references(original["datasets"]))
+        if proof and "history" in proof:
+            refs.append(original["research_response"])
         for item in refs:
             path = safe(source, item["path"])
             if sha(path) != item["sha256"]:

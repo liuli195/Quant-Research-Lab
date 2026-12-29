@@ -434,6 +434,9 @@ class Trial:
         finally:
             other.close()
 
+    def submission_binding(self):
+        return fingerprint([self.name, self.token, read(self.out/"plan.json")["account"]])
+
     def write_trial(self, page, op, doc):
         expected = self.form
         if (self.out / "submit-intent.json").exists():
@@ -474,7 +477,7 @@ class Trial:
                 expected,
                 lambda: self.save(
                     "submit-intent.json", dict(strategy=self.name, time=time.time(),
-                        binding=fingerprint([self.name,self.token,read(self.out/"plan.json")["account"]]))
+                        binding=self.submission_binding())
                 ),
             )
             executed = hashlib.sha256(self.form["code"].replace("\r\n", "\n").strip().encode()).hexdigest()
@@ -503,8 +506,7 @@ class Trial:
             raise ValueError("receipt_mismatch")
         if self.shared:
             intent = read(self.out/"submit-intent.json")
-            if not intent.get("binding") or intent["binding"] != fingerprint(
-                    [self.name, self.token, read(self.out/"plan.json")["account"]]):
+            if not intent.get("binding") or intent["binding"] != self.submission_binding():
                 raise ValueError("unbound submission receipt")
             if intent["strategy"] != self.name:
                 raise ValueError("wrong target receipt")

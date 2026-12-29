@@ -254,6 +254,12 @@ def verify_archived(proof, params, doc, raw):
     payload = gzip.decompress(file.read_bytes())
     if "history" in proof and hashlib.sha256(payload).hexdigest() != proof["history"]["audit"]:
         raise ValueError("wrong execution log")
+    if "history" in proof:
+        from scripts.joinquant_sync.sync_pipeline import _research_remote_fingerprint
+        response = safe(raw, doc["research_response"]["path"])
+        bundle = json.loads(gzip.decompress(response.read_bytes()))
+        if _research_remote_fingerprint(dict(bundle=bundle, attribution=payload)) != proof["history"]["facts"]:
+            raise ValueError("trial result changed")
     if log["status"] != "complete" or json.loads(json.loads(payload.splitlines()[0])["config_json"]) != params:
         raise ValueError("wrong frozen scenario")
     replay(payload, detect_attribution_writer(text), form["settings"]["start_date"],form["settings"]["end_date"])

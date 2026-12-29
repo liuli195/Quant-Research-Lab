@@ -666,6 +666,13 @@ def test_same_session_inputs(allocation,repo_root,monkeypatch,tier,request):
             obj.history(page,"collect")
     obj.history(page,"status")
     target.update(detail_url=receipt.split("=")[0]+"="+"a"*32,aliases=["a"*32])
+    if tier == 2:
+        # A previous interruption after requesting collection must never submit again.
+        obj.save("collect-intent.json", {})
+        with pytest.raises(ValueError, match="partial_collection"):
+            obj.history(page,"collect")
+        assert not plan.with_name("execution.json").exists()
+        plan.with_name("collect-intent.json").unlink()  # reset the isolated failure fixture
     obj.history(page,"collect")
     path=plan.with_name("execution.json")
     proof=json.loads(path.read_bytes())
@@ -684,9 +691,22 @@ def test_same_session_inputs(allocation,repo_root,monkeypatch,tier,request):
     with pytest.raises(ValueError):
         archive_target(fake,offline,browser["code"])
     result=pipeline.sync_selected_backtest(None,root,target["name"],proof["receipt"],execution=path)
-    assert pipeline.sync_selected_backtest(None,root,target["name"],"1",execution=path)["status"]=="unchanged"
+    target.update(detail_url=receipt.split("=")[0]+"="+"c"*32,aliases=["c"*32])
+    repeat = pipeline.sync_selected_backtest(None,root,target["name"],"1",execution=path)
+    assert repeat["status"]=="unchanged"
+    aliases = json.loads((folder/"manifest.json").read_bytes())["source"]["aliases"]
+    assert {"b"*32, "c"*32} <= {v["remote_id"] for v in aliases}
     assert result["strategy_id"]=="strategy-004" and result["backtest_id"]==folder.name
     command(root,"verify","--object",folder)
+    import gzip
+    doc=json.loads((folder/"manifest.json").read_bytes())
+    drift=json.loads(research["raw"])
+    drift["orders"][0]["commission"] += .01
+    (folder/"other.gz").write_bytes(gzip.compress(json.dumps(drift).encode()))
+    doc["research_response"]["path"]="other.gz"
+    with pytest.raises(ValueError,match="trial result changed"):
+        deployment.verify_archived(proof,proof["scenario"],doc,folder)
+    (folder/"other.gz").unlink()
 
     command(root,"deliver","--source",folder,"--execution",path,"--config",root/"matching.json",
             "--out",root/"package",entry=entry)
