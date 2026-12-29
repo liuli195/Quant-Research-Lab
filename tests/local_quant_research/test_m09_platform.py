@@ -292,7 +292,7 @@ def test_platform_capacity_and_expiry(repo_root,monkeypatch):
 
 
 @pytest.mark.parametrize("case, expected", [
-    ("regular",519000), ("monthly",519000), ("no_fee_cash",40000), ("frozen",0), ("warning",0),
+    ("regular",519000), ("monthly",519000), ("no_fee_cash",40000), ("partial_fee",75500), ("frozen",0), ("warning",0),
     ("reserved",0), ("exhausted",0), ("maturing",0), ("overdue",0), ("margin",0),
 ])
 def test_monthly_credit(repo_root, monkeypatch, case, expected):
@@ -316,13 +316,16 @@ def test_monthly_credit(repo_root, monkeypatch, case, expected):
     if case=="margin":
         book.pos[1][1] = 40000
     host.g.weekly = None
-    if case=="no_fee_cash":
-        book.ceiling = 240000.
+    if case=="partial_fee":
+        book.cash[1] = 5.
+        book.due[1] = 0.
+    if case in ("no_fee_cash","partial_fee"):
+        book.ceiling = 275500. if case=="partial_fee" else 240000.
         host.g.weekly = [0.,1.,0.,0.,0.,0.]
     host.call("2025-12-30","open")
-    if case=="no_fee_cash":
+    if case in ("no_fee_cash","partial_fee"):
         assert host.g.plan["reason"]=="invest" and host.g.plan["funding_gap"]
-        assert not host.orders
+        assert [x.filled for x in host.orders.values()] == ([4900] if case=="partial_fee" else [])
         host.call("2025-12-30","15:30")
         from scripts.joinquant_sync.shared_log import restore_daily
         records = restore_daily(host.files[host.g.audit_path].encode(), active=True)["events"]
@@ -366,25 +369,28 @@ def test_maturity_orders(repo_root, monkeypatch):
         assert elapsed < 2  # broad regression guard, not the production target
 
 
-def test_bill_precedes_partial_same_security_repayment(repo_root, monkeypatch):
+@pytest.mark.parametrize("mandatory", [True,False])
+def test_bill_precedes_partial_same_security_repayment(repo_root, monkeypatch,mandatory):
     m = Host(repo_root, monkeypatch).app["m09"]
     book = m.Accounts(calendar=("2025-01-02","2025-01-03","2025-01-06","2025-07-02"))
     book.begin("2025-01-02", [])
     book.cash = [0.,0.]
     book.pos[1][:3] = [500,100,100]
-    book.loans = [[1,993.5,100,"2025-07-02",0.,"2025-01-02"]]
+    book.loans = [[1,1000. if mandatory else 993.5,100,"2025-07-02",0.,"2025-01-02"]]
     book.interest[1] = book.due[1] = 15.
     prices = [9.76,10.,10.,10.,10.,10.]
     book.open(prices)
     bars = [[p,p,False,11.,9.] for p in prices]
     book.weights = [5856/7856,1000/7856,1000/7856,0,0,0]
-    orders,_,ok = m.attempt(book,bars,7856)
-    assert ok and [x["qty"] for x in orders] == [-100,-100,100,100,100]
+    if mandatory:
+        book.weights = [5856/6856,1000/6856,0,0,0,0]
+    orders,_,ok = m.attempt(book,bars,6856 if mandatory else 7856)
+    assert ok and [x["qty"] for x in orders] == [-100,-100,100,100]+([] if mandatory else [100])
     for order in orders:
         book.fill(order)
     assert book.paid[1] == 15.
-    assert book.loans[0][1] == pytest.approx(14.)
-    assert book.cash[1] == pytest.approx(3.012)
+    assert book.loans[0][1] == pytest.approx(20.5 if mandatory else 14.)
+    assert book.cash[1] == pytest.approx(8.012 if mandatory else 3.012)
 
 
 def test_bill_can_be_cleared_without_full_same_symbol_repayment(repo_root, monkeypatch):

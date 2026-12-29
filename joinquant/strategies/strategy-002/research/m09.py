@@ -431,9 +431,10 @@ def purchases(book, prices, needed, orders, diagnostics=None):
             finance = method == "finance"
             lots = affordable_lots(lot*price, limit, book.cash[owner], j, book.cfg,
                                    finance, lot*(price-prices[j]) if finance else 0.)
-            if finance and diagnostics is not None and not lots:
-                fee = charge(j, lot*price, False, book.cfg)
-                if book.cash[owner] < fee and limit >= lot*(2*price-prices[j])+fee:
+            if finance and diagnostics is not None and lots*lot < needed[j]:
+                next_qty = (lots+1)*lot
+                fee = charge(j, next_qty*price, False, book.cfg)
+                if book.cash[owner] < fee and limit >= next_qty*(2*price-prices[j])+fee:
                     diagnostics["fee_cash_shortage"] = True
             qty = min(needed[j], lots*lot, int(limit/(lot*price))*lot)
             while qty:
@@ -592,7 +593,9 @@ def plan_sales_for_cash(account, book, bars, needed, orders):
         return None
     candidates = []
     partial_sales = set()
-    unpaid = max(0., book.due[1]-book.paid[1])
+    # Additional sales merge into the original order by security. A new
+    # earlier sale can absorb a bill previously paid by a later one.
+    unpaid = max(0., account.due[1]-account.paid[1])
     for j,(price,_,paused,high,low) in enumerate(bars):
         if paused or not low < price < high or not cfg.items[j]["finance"]:
             continue
@@ -604,7 +607,9 @@ def plan_sales_for_cash(account, book, bars, needed, orders):
                 continue
             owed = sum(x[1]+x[4] for x in book.loans if x[0]==j) if owner else 0.
             net = qty*price*(1-cfg.Slippage)
-            if owed and unpaid:
+            earlier = sum(x["amount"]-x["fee"] for x in orders
+                          if x["owner"] == CREDIT and x["j"] <= j) if unpaid else 0.
+            if owed and unpaid > earlier:
                 # One sale may just clear the bill and part of this loan,
                 # freeing the *next* security's proceeds. Include lot sizes
                 # through the first that covers the bill; any larger sale
@@ -613,7 +618,7 @@ def plan_sales_for_cash(account, book, bars, needed, orders):
                 while low_lot < high_lot:
                     mid = (low_lot+high_lot)//2
                     amount = mid*lot*price*(1-cfg.Slippage)
-                    if amount-charge(j,amount,True,cfg) >= unpaid:
+                    if amount-charge(j,amount,True,cfg) >= unpaid-earlier:
                         high_lot = mid
                     else:
                         low_lot = mid+1
@@ -674,6 +679,17 @@ def plan_sales_for_cash(account, book, bars, needed, orders):
         for group in combinations(candidates,n):
             if partial_sales and len({(j,o) for j,o,_,_ in group}) != n:
                 continue
+            if partial_sales:
+                # Through the last partial repayment no credit sale releases
+                # cash. Later mandatory sales can recover at most the bill
+                # redirected to that prefix. Productive lots have a separate
+                # full-debt candidate, so never count their proceeds twice.
+                last_partial = max((x[0] for x in group if x in partial_sales), default=-1)
+                if last_partial >= 0:
+                    later = sum(prices[j]*qty for j,o,qty,_ in group
+                                if o == ORDINARY or j > last_partial)
+                    if later + unpaid + .01 < gap:
+                        continue
             if (not book.cash[CREDIT] and cfg.Minimum and all(o==ORDINARY for _,o,_,_ in group)):
                 continue
             if funding+sum(x[3] for x in group) > credit:
@@ -726,9 +742,8 @@ def plan_sales_for_cash(account, book, bars, needed, orders):
             # Pledged financed shares already excluded from collateral must
             # not generate a second haircut release when their loan is repaid.
             offset = sum((1-cfg.haircuts[j])*min(x[1],prices[j]*x[2])
-                         for j,o,_,_ in group if o==CREDIT for x in book.loans if x[0]==j)
-            if partial_value:
-                offset = 0.
+                         for j,o,_,debt in group if o==CREDIT and debt
+                         for x in book.loans if x[0]==j)
             bounds = margin_bounds(book, prices, needed, group, margin_room, offset, owed)
             if bounds is None:
                 continue
