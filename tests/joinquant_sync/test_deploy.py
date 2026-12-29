@@ -165,12 +165,12 @@ def test_missing_rules_and_mixed_plan(tmp_path):
 
 
 class Platform:
-    def __init__(self, home, file, monkeypatch, end="2023-12-29", next_day="2024-01-02"):
+    def __init__(self, home, file, monkeypatch, end="2023-12-29", next_day="2024-01-02",days=None):
         import runpy
         import pandas as pd
         from types import SimpleNamespace as NS
         monkeypatch.syspath_prepend(str(home.parents[2]/"libraries"))
-        self.days = list(pd.bdate_range(end=end,periods=136).date)
+        self.days = days or list(pd.bdate_range(end=end,periods=136).date)
         self.future = [pd.Timestamp(next_day).date()]
         self.g, self.callbacks, self.orders, self.messages = NS(), {}, {}, []
         self.context = NS(run_params=NS(type="full_backtest"),
@@ -214,7 +214,17 @@ def test_dynamic_sessions(tmp_path,monkeypatch):
     file = prepare(tmp_path,home,"dynamic",1).with_name("strategy.py")
     h = Platform(home,file,monkeypatch)
     h.call("2023-12-29","open")
+    import pytest
+    h.future=[]
+    for d in h.days[:60]:
+        h.price[(str(d),h.g.cfg.codes[0])]=dict(paused=1)
+    with pytest.raises(ValueError,match="历史"):
+        h.call("2023-12-29","15:30")
+    h.call("2023-12-29","15:40")
+    h.price={key:v for key,v in h.price.items() if "paused" not in v}
     h.call("2023-12-29","15:30")
+    import datetime
+    h.future=[datetime.date(2024,1,2)]
     assert h.g.next_day=="2024-01-02" and h.g.forecast and not h.orders
     h.call("2023-12-29","15:40")
     h.call("2024-01-02","open")

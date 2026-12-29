@@ -534,3 +534,42 @@ def test_end_at_registration(allocation):
         "--until","2024-01-04","--m09",*calendar_args(root),"--out",out)
     assert json.loads(out.read_bytes())["daily"][-1]["account"]["pending"]==0
     assert cli(root,LOCAL,"guard-verify","--source",out)["verified"]
+
+
+def test_same_session_inputs(allocation,repo_root,monkeypatch):
+    import pandas as pd
+    import shutil
+    monkeypatch.syspath_prepend(str(repo_root/"tests/joinquant_sync"))
+    from test_deploy import Platform, prepare, cli as command, LOCAL as entry
+    root,_=allocation
+    home=root/"joinquant/strategies/strategy-004/research"
+    shutil.copytree(repo_root/"joinquant/libraries",root/"joinquant/libraries")
+    (root/".local").mkdir(exist_ok=True)
+    command(root,"study","question","--id","compare","--strategy","strategy-004","--text","compare",entry=entry)
+    file=prepare(root,home,"matching",1).with_name("strategy.py")
+    frame=pd.read_csv(root/"prices.csv")
+    for col in ("open","close","pre_close","high","low"):
+        frame[col]=10.
+    stock=frame.security=="600900.XSHG"
+    frame.loc[stock & (frame.date=="2023-07-21"),"pre_close"]=9.15
+    frame.to_csv(root/"prices.csv",index=False)
+    actions=pd.read_csv(root/"actions.csv")
+    row=actions[actions.security=="600900.XSHG"].copy()
+    row["announcement_date"]="2023-07-12"
+    row["record_date"]="2023-07-20"
+    for name in ("ex_date","effective_date","pay_date"):
+        row[name]="2023-07-21"
+    row["cash_per_share"]=.8533
+    row.to_csv(root/"actions.csv",index=False)
+    host=Platform(home,file,monkeypatch,days=list(pd.to_datetime(sorted(set(frame.date[frame.date<START]))).date))
+    host.call("2023-12-29","15:30")
+    host.call(START,"open")
+    path=root/"release.json"
+    path.write_bytes(json.dumps(host.app["PUBLICATIONS"]).encode())
+    out=root/"session.json"
+    cli(root,LOCAL,"guard-run","--snapshot",snapshot(root),"--start",START,"--until",START,
+        "--m09","--calendar",path,"--scenario",root/"matching.json","--out",out)
+    first=cli(root,LOCAL,"guard-read","--source",out)["daily"][0]
+    for field in ("signal_date","trade_date","orders"):
+        assert first["initial"][field]==host.g.forecast[field]
+    assert first["plan"]["orders"]==host.g.plan["orders"]

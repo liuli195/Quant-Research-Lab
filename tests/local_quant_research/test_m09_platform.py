@@ -74,7 +74,7 @@ class Host:
             dict(known_at="2000-01-01T00:00",source="fixture",through=self.g.calendar[-1],
                  days=self.g.calendar)])
         self.context.current_dt = dt.datetime.combine(pd.Timestamp(day).date(),
-            dt.time(9,30) if time == "open" else dt.time(15,30))
+            dt.time(9,30) if time == "open" else dt.time.fromisoformat(time))
         if not self.g.audit_count and not getattr(self.g,"activation",None):
             self.callbacks[time].__globals__["JQ_ORIGINAL_START"] = day
         self.callbacks[time].__globals__["wall_time"] = lambda: getattr(self,"clock",day+"T15:40")
@@ -1106,3 +1106,21 @@ def test_delayed_clock(repo_root,monkeypatch,clock,phase):
     h.prepare("2025-12-30")
     h.call("2025-12-29","15:40")
     assert [p["phase"] for p in sent]==[phase]
+
+
+def test_new_live_calendar_before_expiry(repo_root,monkeypatch):
+    h=Host(repo_root,monkeypatch)
+    api=h.callbacks["open"].__globals__
+    api["SESSION_RELEASES"]=None
+    h.dates=pd.bdate_range(end="2026-12-31",periods=136).append(pd.DatetimeIndex(["2027-01-04"]))
+    h.frame=pd.DataFrame([dict(time=d,code=s,open=10.,close=10.,pre_close=10.,paused=0)
+                          for d in h.dates for s in h.codes])
+    api["JQ_ORIGINAL_START"]="2026-12-30"
+    api["wall_time"]=lambda:"2026-12-31T03:00"
+    for day,phase in (("2026-12-30","15:30"),("2026-12-31","open"),("2026-12-31","15:30")):
+        h.context.current_dt=pd.Timestamp(day+(" 09:30" if phase=="open" else " 15:30"))
+        if phase=="open":
+            h.current=lambda:{s:NS(day_open=10.,high_limit=11.,low_limit=9.,paused=False) for s in h.codes}
+            api["get_current_data"]=h.current
+        h.callbacks[phase](h.context)
+    assert h.g.next_day=="2027-01-04"
