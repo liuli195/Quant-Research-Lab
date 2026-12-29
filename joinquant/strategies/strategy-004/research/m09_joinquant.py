@@ -143,6 +143,13 @@ OLD_UNITS = {
 }
 
 
+# STK_XR_XD implementation notices. The 2005 row has no XR date.
+OLD_TRANSFERS = {
+    "141322": ("2005-08-09","2005-08-11",None,"2005-08-17",.421,1.74),
+    "141331": ("2010-07-14","2010-07-19","2010-07-20","2010-07-23",5.,3.2199),
+}
+
+
 def native_events(day,only=None):
     from jqdata import finance, query
     for stock in (False, True):
@@ -176,19 +183,19 @@ def native_events(day,only=None):
                 rec, ex, pay = map(stamp,("a_registration_date","a_xr_date","a_bonus_date"))
                 if "取消" in str(field(row,"plan_progress")) and not cancelled:
                     raise ValueError(code+" 撤销日期缺失")
-                if rec and pay and released <= rec <= pay < START:
-                    if ex and rec <= ex <= pay:
+                transfer = field(row,"transfer_ratio")
+                shares = field(row,"dividend_ratio")
+                if transfer or shares:
+                    old = OLD_TRANSFERS.get(str(field(row,"id")))
+                    if (code == "600900.XSHG" and not shares and not cancelled
+                            and field(row,"plan_progress") == "实施方案" and pay and pay < START
+                            and old == (released,rec,ex,pay,transfer,field(row,"bonus_ratio_rmb"))):
                         continue
-                    # Historical bonus share records lack an XR date. Their
-                    # registration and distribution both precede this window.
-                    if (not ex and code == "600900.XSHG" and rec[:4] == pay[:4]
-                            and rec[:4] in ("2005","2010") and
-                            (field(row,"transfer_ratio") or field(row,"dividend_ratio"))):
-                        continue
+                    raise ValueError(code+" 请核实送转或撤销记录")
+                if rec and ex and pay and released < rec < ex <= pay < START:
+                    continue
                 if not ex and not rec and field(row,"note_of_no_dividend"):
                     continue
-                if field(row,"transfer_ratio") or field(row,"dividend_ratio"):
-                    raise ValueError(code+" 请核实送转或撤销记录")
                 amount = float(field(row,"bonus_ratio_rmb") or 0)/10
                 ratio = None
             else:
@@ -197,10 +204,15 @@ def native_events(day,only=None):
                 pay = stamp("pay_date") or stamp("fund_paid_date")
                 status = field(row,"process_id")
                 old = OLD_UNITS.get(str(field(row,"id")))
-                if (old and old[:-1] == (code, rec, ex, released, field(row,"split_ratio"))
-                        and old[-1] <= START and not pay and not cancelled
+                identity, first_quote = (old[:5], old[5]) if old else (None, None)
+                if (identity == (code, rec, ex, released, field(row,"split_ratio"))
+                        and first_quote <= START and not pay and not cancelled
                         and field(row,"event_id") in (404002,404003,404004,404005)
                         and (status is None or int(status) == 405002)):
+                    if first_quote == START:
+                        if field(row,"event_id") != 404003:
+                            raise ValueError(code+" 折算类型不符")
+                        g.check_first_quote = True
                     continue
                 if status is None or (int(status)==405003 and not cancelled):
                     raise ValueError(code+" 缺少权益状态或撤销日期")
@@ -376,6 +388,10 @@ def prices(days):
     data = data.copy()
     data["time"] = pd.to_datetime(data.time).dt.strftime("%Y-%m-%d")
     frame = data.set_index(["time","code"]).reindex(pd.MultiIndex.from_product([days, g.cfg.codes]))
+    if START in days and getattr(g, "check_first_quote", False):
+        first = frame.loc[(START, "511090.XSHG")]
+        if first["paused"] or first["pre_close"] != 100.597:
+            raise ValueError("511090.XSHG 折算后首日价格未核实")
     if check_ex:
         stock = frame.xs("600900.XSHG", level=1)
         if (stock.loc["2023-07-20","close"] != 22.4 or
@@ -484,6 +500,8 @@ def prepare(context, day):
     g.cash_offsets = {}
     g.index = m09.Index(g.cfg)
     events = update_events(day)
+    if getattr(g, "check_first_quote", False) and START not in days:
+        raise ValueError("511090.XSHG 缺少首日行情")
     for d, bars in zip(days, prices(days)):
         confirm_splits(d,bars=bars)
         observe(d, bars)

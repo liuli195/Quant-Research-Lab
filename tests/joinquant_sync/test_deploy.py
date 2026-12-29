@@ -611,15 +611,31 @@ def test_sender_timeout(tmp_path, monkeypatch):
 def test_old_rights(tmp_path, monkeypatch):
     home = setup_project(tmp_path)
     file = prepare(tmp_path, home, "rights", 1).with_name("strategy.py")
-    h = Platform(home, file, monkeypatch)
+    import pandas as pd
+    h = Platform(home, file, monkeypatch, days=list(pd.bdate_range("2023-06-13","2023-12-29").date))
     h.events["fund"].append(dict(id=99335, code="511090", pub_date="2023-05-31",
-        record_date="2023-05-29", ex_date="2023-05-30", event_id=404002, split_ratio=.01))
-    for year in ("2005", "2010"):
-        h.events["stock"].append(dict(id=int(year), code="600900.XSHG", implementation_pub_date=year+"-06-01",
-            a_registration_date=year+"-06-05", a_bonus_date=year+"-06-08", transfer_ratio=1))
+        record_date="2023-05-29", ex_date="2023-05-30", event_id=404003, split_ratio=.01))
+    h.events["stock"].extend([
+        dict(id=141322,code="600900.XSHG",implementation_pub_date="2005-08-09",
+             a_registration_date="2005-08-11",a_bonus_date="2005-08-17",
+             transfer_ratio=.421,bonus_ratio_rmb=1.74,plan_progress="实施方案"),
+        dict(id=141331,code="600900.XSHG",implementation_pub_date="2010-07-14",
+             a_registration_date="2010-07-19",a_xr_date="2010-07-20",a_bonus_date="2010-07-23",
+             transfer_ratio=5.,bonus_ratio_rmb=3.2199,plan_progress="实施方案")])
+    h.price[("2023-06-13","511090.XSHG")] = dict(pre_close=100.597)
     h.events["stock"][0].update(implementation_pub_date="2023-07-17", id=268802)
     h.call("2023-12-29", "15:30")
     assert h.g.event_inputs[0][0][-1] == pytest.approx(.8533)
+    paused = Platform(home, file, monkeypatch, days=h.days)
+    paused.events["fund"] = h.events["fund"]
+    paused.price[("2023-06-13","511090.XSHG")] = dict(paused=1, pre_close=100.597)
+    with pytest.raises(ValueError, match="511090"):
+        paused.call("2023-12-29", "15:30")
+    for change in (dict(id=123), dict(transfer_ratio=.4), dict(plan_progress="取消")):
+        bad = Platform(home, file, monkeypatch)
+        bad.events["stock"].append(dict(h.events["stock"][1], **change))
+        with pytest.raises(ValueError, match="600900"):
+            bad.call("2023-12-29", "15:30")
     for change in (dict(id=123), dict(pay_date="2023-06-14"), dict(process_id=405003),
                    dict(ex_date=None), dict(split_ratio=2)):
         bad = Platform(home, file, monkeypatch)
