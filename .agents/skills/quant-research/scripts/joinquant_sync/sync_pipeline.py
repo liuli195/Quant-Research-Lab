@@ -1824,6 +1824,12 @@ def sync_selected_backtest(
                           or ("history" not in proof and existing["source"]["url"]!=proof["receipt"])
                           or existing["object"]["local_id"]!=local_id):
             raise IntegrityError("conflicting existing project archive")
+        if execution and existing["gate"]["status"] == "pass":
+            from scripts.research.deployment import verify_archived
+            try:
+                verify_archived(proof, proof["scenario"], existing, object_dir)
+            except (OSError, ValueError, KeyError, TypeError) as error:
+                raise IntegrityError("conflicting existing project archive") from error
         if contract_current:
             existing = _ensure_queryable_attribution(object_dir, existing)
         source = existing.get("source")

@@ -692,6 +692,13 @@ def test_same_session_inputs(allocation,repo_root,monkeypatch,tier,request):
         archive_target(fake,offline,browser["code"])
     result=pipeline.sync_selected_backtest(None,root,target["name"],proof["receipt"],execution=path)
     target.update(detail_url=receipt.split("=")[0]+"="+"c"*32,aliases=["c"*32])
+    saved_manifest = (folder/"manifest.json").read_bytes()
+    wrong_time = json.loads(saved_manifest)
+    wrong_time["source"]["created_at"] = "2026-12-30 05:42:50"
+    (folder/"manifest.json").write_bytes(json.dumps(wrong_time).encode())
+    with pytest.raises(pipeline.IntegrityError, match="existing project archive"):
+        pipeline.sync_selected_backtest(None,root,target["name"],"1",execution=path)
+    (folder/"manifest.json").write_bytes(saved_manifest)
     repeat = pipeline.sync_selected_backtest(None,root,target["name"],"1",execution=path)
     assert repeat["status"]=="unchanged"
     aliases = json.loads((folder/"manifest.json").read_bytes())["source"]["aliases"]
