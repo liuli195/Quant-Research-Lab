@@ -239,6 +239,9 @@ def test_same_market(market, repo_root, monkeypatch,ceiling):
     assert not metrics["annual"]["2025"]["partial"]
     check_total_path(rows)
     assert math.prod(1+y["net_return"] for y in metrics["annual"].values()) == pytest.approx(nav[-1])
+    for year, result in metrics["annual"].items():
+        factors = [1+r for row,r in zip(rows,changes,strict=True) if row["day"].startswith(year)]
+        assert result["net_return"] == pytest.approx(math.prod(factors)-1)
     risk = statistics.stdev(changes)*math.sqrt(252)
     mean = statistics.mean(changes)*252
     assert metrics["annualized_volatility"] == pytest.approx(risk)
