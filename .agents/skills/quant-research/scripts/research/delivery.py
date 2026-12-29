@@ -238,6 +238,11 @@ def verified_execution(proof, params, doc, raw):
 
 
 def check_scenario(params, doc, raw, proof=None):
+    if proof and proof["token"].startswith("jq93"):
+        from .deployment import verify_archived
+        if doc["object"]["kind"] != "backtest":
+            raise ValueError("not a deployed backtest")
+        return verify_archived(proof, params, doc, raw)
     if not {"scenario_id","universe","logic_sha256","project_id","start_date","end_date"} <= params.keys():
         raise ValueError("missing scenario fields")
     if not is_valid_scenario_id(params["scenario_id"]) or not params["universe"]:

@@ -100,7 +100,7 @@ def test_settlement(allocation):
 
 
 def test_contracts(allocation, repo_root, monkeypatch):
-    monkeypatch.syspath_prepend(str(repo_root/"joinquant/strategies/strategy-002/research"))
+    monkeypatch.syspath_prepend(str(repo_root/"joinquant/strategies/strategy-004/research"))
     import m09
     b = m09.Accounts(calendar=["2024-01-01","2024-01-31","2024-02-01"])
     b.begin("2024-01-01", [])
@@ -173,7 +173,7 @@ def test_reinvest(allocation):
 
 
 def test_conversion(allocation, repo_root, monkeypatch):
-    monkeypatch.syspath_prepend(str(repo_root/"joinquant/strategies/strategy-002/research"))
+    monkeypatch.syspath_prepend(str(repo_root/"joinquant/strategies/strategy-004/research"))
     import m09
     bars = [[10.,10.,False,11.,9.]]*6
     assert not m09.adjust([.5,.5],[.45,.55])
@@ -203,7 +203,7 @@ def test_conversion(allocation, repo_root, monkeypatch):
 
 
 def test_split_cash(allocation, repo_root, monkeypatch):
-    monkeypatch.syspath_prepend(str(repo_root/"joinquant/strategies/strategy-002/research"))
+    monkeypatch.syspath_prepend(str(repo_root/"joinquant/strategies/strategy-004/research"))
     import m09
     bars = [[10.,10.,False,11.,9.]]*6
     book = m09.Accounts(calendar=["2024-01-02","2024-01-03","2024-01-04"])
@@ -238,7 +238,7 @@ def test_split_cash(allocation, repo_root, monkeypatch):
 
 
 def test_collateral_conversion(allocation,repo_root,monkeypatch):
-    monkeypatch.syspath_prepend(str(repo_root/"joinquant/strategies/strategy-002/research"))
+    monkeypatch.syspath_prepend(str(repo_root/"joinquant/strategies/strategy-004/research"))
     import m09
     cfg = m09.Settings({"parameters":{"Haircut_159985_XSHE":.6}})
     book = m09.Accounts(cfg=cfg,calendar=["2024-01-02","2024-01-03","2024-01-04"])
@@ -421,7 +421,7 @@ def observe_effect(cfg):
 
 
 def test_rejected_axes(allocation,repo_root,monkeypatch):
-    monkeypatch.syspath_prepend(str(repo_root/"joinquant/strategies/strategy-002/research"))
+    monkeypatch.syspath_prepend(str(repo_root/"joinquant/strategies/strategy-004/research"))
     from scripts.research.parameters import preview
     from m09_config import ASSETS, Settings
     base = dict(project_id="m09")

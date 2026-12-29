@@ -1,0 +1,11 @@
+{
+  "project_id": "strategy-004",
+  "modules": [
+    "m09_config",
+    "m09",
+    "m09_joinquant"
+  ],
+  "start_date": "2023-12-29",
+  "end_date": "2026-12-23",
+  "capital": 2150000
+}

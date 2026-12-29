@@ -46,3 +46,86 @@ def test_readiness(tmp_path):
     failed = cli(tmp_path, "backtest", "prepare", "--run", "bad", "--archive",
                  tmp_path/"audit-missing", "--study", "a", "--account", "b", status=2)
     assert failed["next"] == failed["checks"]["inputs"]["next"]
+
+
+LOCAL = "research/local_quant_research/cli.py"
+
+
+def test_portable_axes(tmp_path):
+    import shutil
+    skill = tmp_path / "copy"
+    shutil.copytree(SKILL, skill, ignore=shutil.ignore_patterns("__pycache__"))
+    baseline = tmp_path/"input.json"
+    config = dict(project_id="orchard", universe=["a","b"],
+                  parameters=dict(speed=-2, ceiling=4),
+                  expansion=dict(fields={"parameters.speed": [-5,5], "parameters.ceiling":[1,8]},
+                                 pool=["a","b","c"], constraints=[["parameters.speed","<","parameters.ceiling"]]))
+    baseline.write_text(json.dumps(config))
+    def expand(*args, cwd=tmp_path, status=0):
+        return cli(cwd, "expand", "--baseline", baseline, *args, entry=LOCAL, skill=skill, status=status)
+    axes = ["--axis","parameters.speed=-2:0:2","--axis",'universe={"choose":{"from":["a","b","c"],"count":2}}']
+    assert expand(*axes)["count"] == 5
+    first = expand(*axes, "--product")
+    assert first["unique"] == 6 and first == expand(*axes,"--product",cwd=skill)
+    assert expand("--axis",'universe=[["a","b"],["b","a"]]')["unique"] == 1
+    for op in ['{"add":["c"]}', '{"remove":["a"]}', '{"replace":[["b","c"]]}']:
+        assert expand("--axis","universe="+op)["count"] == 1
+    out = tmp_path/"case.json"
+    expand(*axes,"--select","case-2","--out",out)
+    assert json.loads(out.read_text())["parameters"]["speed"] == 0
+    for bad in ['parameters.speed=[4]', 'parameters.speed=[-6]', 'parameters.speed=[0.5]',
+                'parameters.no=[1]', 'universe=[["z"]]', 'parameters.speed=1:2000:1']:
+        assert expand("--axis",bad,status=2)["reason"]
+
+
+def setup_project(tmp_path):
+    import shutil
+    (tmp_path/".local").mkdir(exist_ok=True)
+    project = "strategy-004"
+    home = tmp_path/"joinquant"/"strategies"/project/"research"
+    shutil.copytree(ROOT/"joinquant/strategies"/project/"research", home)
+    shutil.copytree(ROOT/"joinquant/libraries", tmp_path/"joinquant/libraries")
+    cli(tmp_path,"study","question","--id","compare","--strategy",project,"--text","compare",entry=LOCAL)
+    return home
+
+
+def prepare(root, home, run, index):
+    case = root/(run+".json")
+    cli(root, "expand","--baseline",home/"baseline.json","--axis",
+        "parameters.FacilityLimit=[700000,1350000]", "--select","case-"+str(index),"--out",case,entry=LOCAL)
+    cli(root,"backtest","prepare","--run",run,"--project",home/"deployment.json",
+        "--scenario",case,"--account","offline","--study","compare")
+    return root/".local"/("backtest-"+run)/"plan.json"
+
+
+def test_source_deployment(tmp_path):
+    home = setup_project(tmp_path)
+    for i, cap in enumerate((700000,1350000),1):
+        run = "trial"+str(i)
+        path = prepare(tmp_path,home,run,i)
+        plan = json.loads(path.read_text("utf8"))
+        code = plan["form"]["code"]
+        artifact = path.with_name("strategy.py")
+        assert artifact.read_text("utf8") == code
+        assert "import m09" not in code
+        assert plan["scenario"]["parameters"]["FacilityLimit"] == cap
+        assert plan["token"]+".jsonl" in code
+        assert cli(tmp_path,"backtest","rehearse","--run",run)["offline"]
+        artifact.write_text(code+"# changed")
+        assert cli(tmp_path,"backtest","rehearse","--run",run,status=2)["reason"]
+        artifact.write_bytes(code.encode())
+        plan["scenario"]["parameters"]["FacilityLimit"] = 99
+        path.write_text(json.dumps(plan))
+        assert cli(tmp_path,"backtest","rehearse","--run",run,status=2)["reason"]
+
+
+def test_baseline_export():
+    import runpy
+    home = ROOT/"joinquant/strategies/strategy-004/research"
+    raw = json.loads((home/"baseline.json").read_text("utf8"))
+    spec = raw.pop("expansion")
+    cfg = runpy.run_path(str(home/"m09_config.py"))["Settings"]({"project_id":"strategy-004"})
+    assert raw == cfg.data and sorted(spec["pool"]) == list(cfg.codes)
+    fields = cfg.describe()
+    assert spec["fields"] == {"parameters."+n:[d["minimum"],d["maximum"]] for n,d in fields.items()}
+    assert spec["units"] == {"parameters."+n:d["unit"] for n,d in fields.items()}

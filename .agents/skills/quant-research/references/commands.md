@@ -45,3 +45,9 @@
 2. cleanup-preview 只读预览。只有存储服务能核对账号、完整路径、内容版本、唯一归属、活动引用并在删除时一并复查，才给出确认值。现有聚宽接口只能按路径删除，无法证明上述条件。当前线上预览显示 blocked（保留原件），没有可用的线上删除通道。不要手工跳过。
 3. cleanup-execute 还需 --confirm 指定本场预览值及用户明确授权。工具会再次核验，单独记录意图与回执。服务端结果不明时只按原编号查证，不能重复删除。回收站和永久删除分别记账，均不代表已确认释放空间。当前仅用离线替身验证执行流程。
 4. 证据位于仓库 .local/joinquant-sync/cleanup/ 下的同名相对目录。移交时连同原件保留 receipt.json（清理回执）和 intent.json（请求记录）。校验值可检查误改，不能证明第三方来源，须通过可信渠道移交。原 sync-backtest（同步回测）两次读取都要求同一账号、同一场次与源码，且仅在文件服务明确返回缺失时才以已验归档补读。网络、权限和内容冲突都要停止。
+
+## 从项目源码准备
+
+使用本地研究入口 expand（参数展开），指定 --baseline 任意路径及一个或多个 --axis。新配置由项目自行提供 project_id（项目名）、universe（资产列表）及 expansion（展开声明）。fields 按点分路径列出数字上下界，整数默认值只接受整数。constraints 必填，每项为左字段、比较符 < 或 <=、右字段或求和字段数组，无约束填空数组。pool 可选，声明允许的资产后才允许增删、替换、任选或指定整组。units 记录单位。旧输入由兼容层处理，禁止新增策略分支。
+
+以 joinquant/strategies/strategy-004/research 为例，读取 baseline.json，指定 --axis 'parameters.FacilityLimit=[700000,1350000]'，分别用 --select case-1 或 case-2 和 --out 新路径保存。先用 study question 登记对应项目，再用 jq_sync.py backtest prepare --project 项目下的deployment.json --scenario 所选文件 --study 研究编号 --account 显示名 --run 独立场次。与 --archive 互斥。读取 .local/backtest-场次/plan.json 和 strategy.py，用 backtest rehearse --run 同一场次断网演练。准备不创建线上文件。获授权后先核对研究空间 JQAuditLog.py 版本，日志须为本场独占的根目录空文件，禁止覆盖。飞书关闭，另行启用前须核对公共通知库及授权。

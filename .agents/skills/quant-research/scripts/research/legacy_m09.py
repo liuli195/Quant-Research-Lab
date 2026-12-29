@@ -1,4 +1,4 @@
-"""M09 共用配置。金额用元，比例用小数，期限注明单位。"""
+"""Frozen legacy input format. Do not use as new strategy configuration."""
 import re
 from copy import deepcopy
 
@@ -104,32 +104,3 @@ def normalize(raw):
     if "scenario_id" in raw:
         result["scenario_id"] = raw["scenario_id"]
     return result
-
-
-class Settings:
-    def __init__(self, raw=None):
-        self.data = normalize({} if raw is None else raw)
-        self.__dict__.update(self.data["parameters"])
-        self.codes = tuple(self.data["universe"])
-        self.n = len(self.codes)
-        self.items = [self.data["assets"][s] for s in self.codes]
-        self.haircuts = [getattr(self,key("Haircut",s)) for s in self.codes]
-        self.lots = [getattr(self,key("Lot",s)) for s in self.codes]
-        self.caps = [getattr(self,key("Limit",s),0.) for s in self.codes]
-        self.warm = max(self.SlowWindow,self.VolWindow+1,self.RiskWindow+1)
-        self.cash = self.Own + self.Bank
-
-    def describe(self):
-        units = {"Own":"元","Bank":"元","Ordinary":"元","FacilityLimit":"元","Frozen":"元",
-                 "Minimum":"元","Months":"自然月","LeadDays":"交易日","SettlementDay":"每月日期",
-                 "BankDays":"自然日","BrokerDays":"自然日","AnnualDays":"交易日","Power":"指数",
-                 "Lot":"股或份","Limit":"元"}
-        links = {"FastWindow":"短线小于长线","SlowWindow":"短线小于长线",
-                 "Ordinary":"不超过本金与银行贷款合计","Frozen":"不超过授信"}
-        for k in ("Danger","Release","Warning","Transfer"):
-            links[k] = "风险线小于解除线，解除线不高于警戒线，警戒线小于提取线"
-        return {name:dict(default=d,minimum=lo,maximum=hi,description=desc,expandable=True,
-                          unit=units.get(name.split("_")[0],"交易日" if name.endswith("Window") else "比例"),
-                          constraint=links.get(name,"按范围及所属证券生效"),
-                          type="整数" if type(d) is int else "数值")
-                for name,(d,lo,hi,desc) in catalog(self.data["assets"]).items()}

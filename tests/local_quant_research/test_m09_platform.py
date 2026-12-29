@@ -11,7 +11,7 @@ pytestmark = pytest.mark.real
 
 class Host:
     def __init__(self, repo_root, monkeypatch):
-        root = repo_root / "joinquant/strategies/strategy-002/research"
+        root = repo_root / "joinquant/strategies/strategy-004/research"
         monkeypatch.syspath_prepend(str(root))
         monkeypatch.syspath_prepend(str(repo_root/"joinquant/libraries"))
         self.files = {}
@@ -472,7 +472,7 @@ def test_archived_openings_local(repo_root, monkeypatch):
     from copy import deepcopy
     import numpy as np
     monkeypatch.syspath_prepend(str(repo_root/"joinquant/strategies/strategy-002/guard"))
-    monkeypatch.syspath_prepend(str(repo_root/"joinquant/strategies/strategy-002/research"))
+    monkeypatch.syspath_prepend(str(repo_root/"joinquant/strategies/strategy-004/research"))
     from scripts.research.local_quant_research.vectorbt_runtime import vbt
     import m09_local
     import m09
@@ -578,7 +578,7 @@ def test_archive_replay(repo_root, monkeypatch):
     h.app["on_strategy_end"](h.context)
     from scripts.joinquant_sync.shared_log import replay
     raw = h.files[h.g.audit_path].encode()
-    code = (repo_root/"joinquant/strategies/strategy-002/research/m09_joinquant.py").read_text(encoding="utf8")
+    code = (repo_root/"joinquant/strategies/strategy-004/research/m09_joinquant.py").read_text(encoding="utf8")
     writer = detect_attribution_writer(code.replace("jq93UNSET.jsonl",h.g.audit_path))
     tables = replay(raw, writer, "2025-12-29", day, dict(total_value=100.,cash=12.))
     assert len(tables["balances"]) == len(tables["results"]) == 2
@@ -613,7 +613,7 @@ def test_archive_limits(repo_root,monkeypatch):
     first = Host(repo_root,monkeypatch)
     first.prepare("2025-12-30")
     api = first.callbacks["open"].__globals__
-    source = (repo_root/"joinquant/strategies/strategy-002/research/m09_joinquant.py").read_text(encoding="utf8")
+    source = (repo_root/"joinquant/strategies/strategy-004/research/m09_joinquant.py").read_text(encoding="utf8")
     for name in ("JQ_AUTO_AUDIT_PATH","JQ_LIVE_LOG","JQ_LIVE_OWNER","JQ_ORIGINAL_START"):
         import re
         source = re.sub("^"+name+" = .*",name+" = "+repr(api[name]),source,flags=re.M)
@@ -680,7 +680,7 @@ def archive_and_query(repo_root,tmp_path,h,raw,days,live=False,legacy=False,miss
     import json
     from scripts.joinquant_sync import shared_log, archive, sync_pipeline, query
     start,day=days[0],days[-1]
-    code=(repo_root/"joinquant/strategies/strategy-002/research/m09_joinquant.py").read_text(encoding="utf8").replace("jq93UNSET.jsonl",h.g.audit_path)
+    code=(repo_root/"joinquant/strategies/strategy-004/research/m09_joinquant.py").read_text(encoding="utf8").replace("jq93UNSET.jsonl",h.g.audit_path)
     target=dict(status="done",page_ordinal="1",detail_url="https://www.joinquant.com/algorithm/backtest/detail?backtestId=offline",date_range=start+" "+day,fence=dict(before_sha256="a"*64,after_sha256="a"*64),collection_fence=dict(collection_before_sha256="b"*64,collection_after_sha256="b"*64))
     browser=dict(code=code,source_raw=code.encode(),official_summary=("day\n"+"".join(str(i+1)+"\n" for i in range(len(days)))).encode(),normal_log=b"",normal_log_status="complete",normal_log_rows=0,normal_log_raw_pages=[dict(offset=0,response=dict(data=dict(logArr=[])))])
     bundle=dict(params=dict(start_date=start,end_date=day),status="done",results=[dict(time=d,returns=0.) for d in days],

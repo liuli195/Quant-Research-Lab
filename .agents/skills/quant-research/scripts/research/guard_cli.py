@@ -47,16 +47,21 @@ def diagnostic(request, timeout=120, worker="scripts.research.guard_cli", checkp
     from .local_quant_research.runner import _v2_environment
 
     scripts = Path(__file__).resolve().parents[1]
-    base, files = code_files()
+    base, files = (None, []) if request.get("m09") == "accounts" else code_files()
     if "m09" in request:
-        files.extend([base/"research/m09_config.py", base/"research/m09.py", base/"research/m09_local.py"])
+        home = project_root() / "joinquant/strategies/strategy-004/research"
+        if not home.is_dir() and request.get("scenario", {}).get("project_id") != "strategy-004":
+            home = scripts.parents[3] / "joinquant/strategies/strategy-004/research"
+        if base is None:
+            base = home
+        files.extend(home / name for name in ("m09_config.py", "m09.py", "m09_local.py"))
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
         code = work / "strategy"
         code.mkdir()
         sources = {}
         for file in files:
-            if file.is_symlink() or not file.resolve().is_relative_to(base.resolve()):
+            if file.is_symlink() or not file.resolve().is_relative_to((home if file.name.startswith("m09") else base).resolve()):
                 raise ValueError("unsafe guard source")
             raw = file.read_bytes()
             (code/file.name).write_bytes(raw)
@@ -125,7 +130,7 @@ def run(args):
             if args.scenario is not None:
                 from .delivery import read
                 config = read(args.scenario)
-                if (not isinstance(config, dict) or config.get("project_id") != "m09"
+                if (not isinstance(config, dict) or config.get("project_id") not in ("m09","strategy-004")
                         or not isinstance(config.get("scenario_id"), str) or not config["scenario_id"]):
                     raise ValueError("expected selected M09 scenario")
                 request["scenario"] = config
@@ -356,8 +361,9 @@ def register_guard(commands):
 if __name__ == "__main__":
     import sys
     from .local_quant_research.strategy_loader import load_strategy
-    strategy = load_strategy(Path.cwd(), dict(root="strategy", module="guard_engine", symbol="MODULE"))
     request = json.load(sys.stdin)
+    if request.get("m09") != "accounts":
+        strategy = load_strategy(Path.cwd(), dict(root="strategy", module="guard_engine", symbol="MODULE"))
     if "m09" in request:
         sys.path.insert(0, str(Path.cwd() / "strategy"))
         import m09_local

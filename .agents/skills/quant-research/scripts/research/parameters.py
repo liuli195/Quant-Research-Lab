@@ -80,7 +80,7 @@ def _values(raw):
 
 
 def _pools(base, request):
-    """Expand only explicit M09 pools, before allocating any product."""
+    """Expand only declared pools, before allocating any product."""
     current = base["universe"]
     if isinstance(request, list):
         pools = request
@@ -115,18 +115,14 @@ def _pools(base, request):
     return [{"universe":pool} for pool in pools]
 
 
-def _axis(base, expression):
+def _axis(base, expression, pool, fields):
     field, raw = expression.split("=", 1)
-    if field == "universe" and base.get("project_id") == "m09":
+    if field == "universe" and pool:
         return field, _pools(base, json.loads(raw))
     path = field.split(".")
-    if path[0] not in {
-        "parameters",
-        "signal",
-        "risk",
-        "execution",
-        "costs",
-    } or re.search("password|secret|token|credential|cookie|api_key", field, re.I):
+    if fields is not None and field not in fields:
+        raise ValueError("undeclared parameter: " + field)
+    if path[0] in {"project_id", "scenario_id", "expansion", "universe"} or re.search("password|secret|token|credential|cookie|api_key", field, re.I):
         raise ValueError("unsupported parameter field")
     old = base
     for part in path:
@@ -140,28 +136,75 @@ def _axis(base, expression):
         if not math.isfinite(value) or (type(old) is int and int(value) != value):
             raise ValueError("invalid numeric type")
         value = type(old)(value)
-        name = path[-1]
-        if (
-            value < 0
-            or (name == "TargetVol" and not 0 < value <= 1)
-            or (name.endswith("Window") and not value)
-            or (name == "TopK" and not 1 <= value <= len(base["universe"]))
-            or (name in {"MinWeight", "MaxWeight", "RebalanceThreshold"} and value > 1)
-        ):
-            raise ValueError("parameter outside supported range")
+        if fields is None:
+            from .legacy_axes import check_value
+            check_value(base, path, value)
         for part in reversed(path):
             value = {part: value}
         rows.append(value)
     return field, rows
 
 
+def _number(value):
+    return type(value) in (int, float) and math.isfinite(value)
+
+
+def _declaration(spec):
+    if not isinstance(spec, dict) or set(spec) - {"fields", "constraints", "pool", "units"}:
+        raise ValueError("invalid expansion declaration")
+    fields, pool = spec["fields"], spec.get("pool")
+    if not isinstance(fields, dict) or not isinstance(spec.get("constraints"), list):
+        raise ValueError("declare fields and constraints (empty list if none)")
+    if pool is not None and (not isinstance(pool, list) or not pool or
+                             any(not isinstance(x, str) or not x for x in pool)
+                             or len(set(pool)) != len(pool)):
+        raise ValueError("invalid pool declaration")
+
+    def validate(row):
+        values = {}
+        for name, bounds in fields.items():
+            if not isinstance(bounds, list) or len(bounds) != 2 or not all(map(_number, bounds)):
+                raise ValueError("missing limits: " + name)
+            item = row
+            for key in name.split("."):
+                if not isinstance(item, dict) or key not in item:
+                    raise ValueError("missing parameter: " + name)
+                item = item[key]
+            if not _number(item) or not bounds[0] <= item <= bounds[1]:
+                raise ValueError("outside limits: " + name)
+            values[name] = item
+        for relation in spec["constraints"]:
+            if not isinstance(relation, list) or len(relation) != 3:
+                raise ValueError("invalid parameter relation")
+            left, op, right = relation
+            terms = right if isinstance(right, list) else [right]
+            if (left not in values or op not in ("<", "<=") or not terms
+                    or any(key not in values for key in terms)):
+                raise ValueError("unknown relation: " + str(relation))
+            limit = sum(values[key] for key in terms)
+            if not _number(limit) or values[left] > limit or (op == "<" and values[left] == limit):
+                raise ValueError("conflicting parameters: " + str(relation))
+        if pool is not None:
+            symbols = row["universe"]
+            if (not isinstance(symbols, list) or not symbols or len(set(symbols)) != len(symbols)
+                    or set(symbols) - set(pool)):
+                raise ValueError("invalid universe")
+            row = dict(row, universe=sorted(symbols))
+        return row
+    return validate, pool is not None, fields
+
+
 def preview(base, axes, product=False):
-    normalize = None
-    if isinstance(base, dict) and base.get("project_id") == "m09":
-        from runpy import run_path
-        from .guard_cli import code_files
-        normalize = run_path(str(code_files()[0]/"research/m09_config.py"))["normalize"]
-        base = normalize(base)
+    if not isinstance(base, dict):
+        raise ValueError("expected baseline")
+    base = dict(base)
+    if "expansion" in base:
+        normalize, pool, fields = _declaration(base.pop("expansion"))
+    else:
+        from .legacy_axes import adapter
+        normalize, pool = adapter(base)
+        fields = None
+    base = normalize(base)
     if (
         not axes
         or not isinstance(base, dict)
@@ -169,7 +212,7 @@ def preview(base, axes, product=False):
         or not base.get("universe")
     ):
         raise ValueError("need baseline, universe and at least one axis")
-    fields, values = zip(*[_axis(base, axis) for axis in axes])
+    fields, values = zip(*[_axis(base, axis, pool, fields) for axis in axes])
     if len(fields) != len(set(fields)):
         raise ValueError("duplicate axis")
     size = (math.prod if product else sum)(map(len, values))
@@ -194,9 +237,6 @@ def preview(base, axes, product=False):
         if normalize:
             params = row["params"] = normalize(params)
             row["params_sha256"] = _sha256(params)
-        args = params.get("parameters", {})
-        if args.get("MinWeight", 0) > args.get("MaxWeight", 1):
-            raise ValueError("weight limits reversed")
         key = condition(params)
         row.update(condition=key, duplicate_of=seen.get(key))
         seen.setdefault(key, row["scenario_id"])

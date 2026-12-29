@@ -1,0 +1,388 @@
+{
+  "project_id": "strategy-004",
+  "universe": [
+    "159985.XSHE",
+    "511090.XSHG",
+    "512890.XSHG",
+    "513100.XSHG",
+    "518880.XSHG",
+    "600900.XSHG"
+  ],
+  "assets": {
+    "159985.XSHE": {
+      "name": "豆粕",
+      "kind": "fund",
+      "finance": false,
+      "haircut": 0.9,
+      "lot": 100
+    },
+    "511090.XSHG": {
+      "name": "30年国债",
+      "kind": "fund",
+      "finance": true,
+      "haircut": 0.9,
+      "lot": 100
+    },
+    "512890.XSHG": {
+      "name": "红利低波",
+      "kind": "fund",
+      "finance": true,
+      "haircut": 0.9,
+      "lot": 100
+    },
+    "513100.XSHG": {
+      "name": "纳指",
+      "kind": "fund",
+      "finance": true,
+      "haircut": 0.9,
+      "lot": 100
+    },
+    "518880.XSHG": {
+      "name": "黄金",
+      "kind": "fund",
+      "finance": true,
+      "haircut": 0.9,
+      "lot": 100
+    },
+    "600900.XSHG": {
+      "name": "长江电力",
+      "kind": "stock",
+      "finance": true,
+      "haircut": 0.7,
+      "lot": 100
+    }
+  },
+  "parameters": {
+    "Own": 500000.0,
+    "Bank": 300000.0,
+    "Ordinary": 0.0,
+    "FacilityLimit": 1350000.0,
+    "Frozen": 0.0,
+    "BankRate": 0.04,
+    "BrokerRate": 0.04,
+    "BankDays": 365,
+    "BrokerDays": 360,
+    "SettlementDay": 20,
+    "Months": 6,
+    "LeadDays": 2,
+    "Margin": 1.0,
+    "Warning": 1.5,
+    "Danger": 1.3,
+    "Release": 1.4,
+    "Transfer": 3.0,
+    "VolWindow": 60,
+    "RiskWindow": 40,
+    "AnnualDays": 252,
+    "Power": 0.5,
+    "RebalanceThreshold": 0.1,
+    "Drawdown": 0.08,
+    "FastWindow": 40,
+    "SlowWindow": 100,
+    "Commission": 0.0001,
+    "Minimum": 5.0,
+    "Slippage": 0.0005,
+    "Stamp": 0.0005,
+    "TransferFee": 1e-05,
+    "Haircut_159985_XSHE": 0.9,
+    "Lot_159985_XSHE": 100,
+    "Haircut_511090_XSHG": 0.9,
+    "Lot_511090_XSHG": 100,
+    "Limit_511090_XSHG": 1000000000000.0,
+    "Haircut_512890_XSHG": 0.9,
+    "Lot_512890_XSHG": 100,
+    "Limit_512890_XSHG": 1000000000000.0,
+    "Haircut_513100_XSHG": 0.9,
+    "Lot_513100_XSHG": 100,
+    "Limit_513100_XSHG": 1000000000000.0,
+    "Haircut_518880_XSHG": 0.9,
+    "Lot_518880_XSHG": 100,
+    "Limit_518880_XSHG": 1000000000000.0,
+    "Haircut_600900_XSHG": 0.7,
+    "Lot_600900_XSHG": 100,
+    "Limit_600900_XSHG": 1000000000000.0
+  },
+  "expansion": {
+    "fields": {
+      "parameters.Own": [
+        1.0,
+        1000000000000.0
+      ],
+      "parameters.Bank": [
+        0,
+        1000000000000.0
+      ],
+      "parameters.Ordinary": [
+        0,
+        1000000000000.0
+      ],
+      "parameters.FacilityLimit": [
+        0,
+        1000000000000.0
+      ],
+      "parameters.Frozen": [
+        0,
+        1000000000000.0
+      ],
+      "parameters.BankRate": [
+        0,
+        1
+      ],
+      "parameters.BrokerRate": [
+        0,
+        1
+      ],
+      "parameters.BankDays": [
+        1,
+        366
+      ],
+      "parameters.BrokerDays": [
+        1,
+        366
+      ],
+      "parameters.SettlementDay": [
+        1,
+        28
+      ],
+      "parameters.Months": [
+        1,
+        6
+      ],
+      "parameters.LeadDays": [
+        0,
+        120
+      ],
+      "parameters.Margin": [
+        0.01,
+        10
+      ],
+      "parameters.Warning": [
+        1,
+        10
+      ],
+      "parameters.Danger": [
+        1,
+        10
+      ],
+      "parameters.Release": [
+        1,
+        10
+      ],
+      "parameters.Transfer": [
+        1,
+        20
+      ],
+      "parameters.VolWindow": [
+        2,
+        2000
+      ],
+      "parameters.RiskWindow": [
+        2,
+        2000
+      ],
+      "parameters.AnnualDays": [
+        1,
+        366
+      ],
+      "parameters.Power": [
+        0,
+        4
+      ],
+      "parameters.RebalanceThreshold": [
+        0,
+        1
+      ],
+      "parameters.Drawdown": [
+        0.0001,
+        1
+      ],
+      "parameters.FastWindow": [
+        1,
+        2000
+      ],
+      "parameters.SlowWindow": [
+        2,
+        2000
+      ],
+      "parameters.Commission": [
+        0,
+        0.1
+      ],
+      "parameters.Minimum": [
+        0,
+        10000
+      ],
+      "parameters.Slippage": [
+        0,
+        0.1
+      ],
+      "parameters.Stamp": [
+        0,
+        0.1
+      ],
+      "parameters.TransferFee": [
+        0,
+        0.1
+      ],
+      "parameters.Haircut_159985_XSHE": [
+        0,
+        1
+      ],
+      "parameters.Lot_159985_XSHE": [
+        1,
+        100000
+      ],
+      "parameters.Haircut_511090_XSHG": [
+        0,
+        1
+      ],
+      "parameters.Lot_511090_XSHG": [
+        1,
+        100000
+      ],
+      "parameters.Limit_511090_XSHG": [
+        0,
+        1000000000000.0
+      ],
+      "parameters.Haircut_512890_XSHG": [
+        0,
+        1
+      ],
+      "parameters.Lot_512890_XSHG": [
+        1,
+        100000
+      ],
+      "parameters.Limit_512890_XSHG": [
+        0,
+        1000000000000.0
+      ],
+      "parameters.Haircut_513100_XSHG": [
+        0,
+        1
+      ],
+      "parameters.Lot_513100_XSHG": [
+        1,
+        100000
+      ],
+      "parameters.Limit_513100_XSHG": [
+        0,
+        1000000000000.0
+      ],
+      "parameters.Haircut_518880_XSHG": [
+        0,
+        1
+      ],
+      "parameters.Lot_518880_XSHG": [
+        1,
+        100000
+      ],
+      "parameters.Limit_518880_XSHG": [
+        0,
+        1000000000000.0
+      ],
+      "parameters.Haircut_600900_XSHG": [
+        0,
+        1
+      ],
+      "parameters.Lot_600900_XSHG": [
+        1,
+        100000
+      ],
+      "parameters.Limit_600900_XSHG": [
+        0,
+        1000000000000.0
+      ]
+    },
+    "pool": [
+      "159985.XSHE",
+      "511090.XSHG",
+      "512890.XSHG",
+      "513100.XSHG",
+      "518880.XSHG",
+      "600900.XSHG"
+    ],
+    "units": {
+      "parameters.Own": "元",
+      "parameters.Bank": "元",
+      "parameters.Ordinary": "元",
+      "parameters.FacilityLimit": "元",
+      "parameters.Frozen": "元",
+      "parameters.BankRate": "比例",
+      "parameters.BrokerRate": "比例",
+      "parameters.BankDays": "自然日",
+      "parameters.BrokerDays": "自然日",
+      "parameters.SettlementDay": "每月日期",
+      "parameters.Months": "自然月",
+      "parameters.LeadDays": "交易日",
+      "parameters.Margin": "比例",
+      "parameters.Warning": "比例",
+      "parameters.Danger": "比例",
+      "parameters.Release": "比例",
+      "parameters.Transfer": "比例",
+      "parameters.VolWindow": "交易日",
+      "parameters.RiskWindow": "交易日",
+      "parameters.AnnualDays": "交易日",
+      "parameters.Power": "指数",
+      "parameters.RebalanceThreshold": "比例",
+      "parameters.Drawdown": "比例",
+      "parameters.FastWindow": "交易日",
+      "parameters.SlowWindow": "交易日",
+      "parameters.Commission": "比例",
+      "parameters.Minimum": "元",
+      "parameters.Slippage": "比例",
+      "parameters.Stamp": "比例",
+      "parameters.TransferFee": "比例",
+      "parameters.Haircut_159985_XSHE": "比例",
+      "parameters.Lot_159985_XSHE": "股或份",
+      "parameters.Haircut_511090_XSHG": "比例",
+      "parameters.Lot_511090_XSHG": "股或份",
+      "parameters.Limit_511090_XSHG": "元",
+      "parameters.Haircut_512890_XSHG": "比例",
+      "parameters.Lot_512890_XSHG": "股或份",
+      "parameters.Limit_512890_XSHG": "元",
+      "parameters.Haircut_513100_XSHG": "比例",
+      "parameters.Lot_513100_XSHG": "股或份",
+      "parameters.Limit_513100_XSHG": "元",
+      "parameters.Haircut_518880_XSHG": "比例",
+      "parameters.Lot_518880_XSHG": "股或份",
+      "parameters.Limit_518880_XSHG": "元",
+      "parameters.Haircut_600900_XSHG": "比例",
+      "parameters.Lot_600900_XSHG": "股或份",
+      "parameters.Limit_600900_XSHG": "元"
+    },
+    "constraints": [
+      [
+        "parameters.FastWindow",
+        "<",
+        "parameters.SlowWindow"
+      ],
+      [
+        "parameters.Danger",
+        "<",
+        "parameters.Release"
+      ],
+      [
+        "parameters.Release",
+        "<=",
+        "parameters.Warning"
+      ],
+      [
+        "parameters.Warning",
+        "<",
+        "parameters.Transfer"
+      ],
+      [
+        "parameters.Frozen",
+        "<=",
+        "parameters.FacilityLimit"
+      ],
+      [
+        "parameters.Ordinary",
+        "<=",
+        [
+          "parameters.Own",
+          "parameters.Bank"
+        ]
+      ]
+    ]
+  }
+}

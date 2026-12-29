@@ -1,4 +1,4 @@
-"""JoinQuant daily strategy. Co-deploy m09.py as a research library. Offline by default."""
+"""JoinQuant daily strategy. Assemble from deployment.json before deployment. Offline by default."""
 from bisect import bisect_right
 from copy import deepcopy
 import numpy as np
