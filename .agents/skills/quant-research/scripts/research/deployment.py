@@ -63,7 +63,7 @@ def assemble(source, scenario, token):
         raise ValueError("scenario drift")
     config = {"PLATFORM_CAPITAL":int(spec["settings"]["capital"]),"SCENARIO":scenario, "JQ_AUTO_AUDIT_PATH":token+".jsonl",
               "NOTIFY":False, "BACKTEST_NOTIFY":"off"}
-    parts, defined, assigned = [], set(), set()
+    parts, defined, assigned = ["from builtins import any, all, sum, divmod"], set(), set()
     modules = spec["modules"]
     for name in spec["order"]:
         tree = ast.parse(modules[name])
@@ -91,13 +91,6 @@ def assemble(source, scenario, token):
         aliases = {}
         for item in lines:
             for node in ast.walk(item):
-                if isinstance(node, ast.ImportFrom) and node.module not in {
-                        "bisect","copy","datetime","decimal","fractions","jqdata","math","heapq"}:
-                    raise ValueError("unverified dependency: "+str(node.module))
-                if isinstance(node, ast.Import) and any(x.name not in {
-                        "calendar","numpy","pandas","datetime","json","math","hashlib","re","jqdata",
-                        "JQAuditLog","FeishuRelayTools"} for x in node.names):
-                    raise ValueError("unverified dependency")
                 if isinstance(node, ast.Attribute) and isinstance(node.value,ast.Name) and node.value.id in imported:
                     alias = "_shared_"+node.value.id+"_"+node.attr
                     aliases[alias] = node.attr
@@ -112,7 +105,8 @@ def assemble(source, scenario, token):
     if assigned != set(config):
         raise ValueError("missing deployment settings")
     code = "\n".join(parts)+"\n"
-    ast.parse(code, feature_version=(3,6))
+    from scripts.joinquant_sync.readiness import check_disabled
+    check_disabled(ast.parse(code, feature_version=(3,6)))
     writer = detect_attribution_writer(code)
     if writer["path"] != token+".jsonl" or writer["shared"]["JQ_LIBRARY_SHA"] != spec["library"]:
         raise ValueError("shared library mismatch")

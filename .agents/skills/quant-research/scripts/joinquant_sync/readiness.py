@@ -20,6 +20,30 @@ class IgnoreAnnotations(ast.NodeTransformer):
         return node if node.value is not None else None
 
 
+def check_disabled(tree):
+    expected = {"NOTIFY": False, "BACKTEST_NOTIFY": "off", "FeishuRelayTools": None}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            if node.module == "builtins" and ast.unparse(node) == "from builtins import any, all, sum, divmod":
+                continue
+            if node.level or node.module not in {
+                    "bisect","copy","datetime","decimal","fractions","jqdata","math","heapq"}:
+                raise ValueError("unverified dependency")
+        if isinstance(node, ast.Import) and any(x.name not in {
+                "calendar","numpy","pandas","datetime","json","math","hashlib","re","jqdata",
+                "JQAuditLog"} for x in node.names):
+            raise ValueError("unverified dependency")
+        if isinstance(node, ast.Name) and node.id in {"__import__", "exec", "eval", "send_message"}:
+            raise ValueError("unknown notification dependency")
+    for key, value in expected.items():
+        stores = [n for n in ast.walk(tree) if isinstance(n, ast.Name)
+                  and n.id == key and not isinstance(n.ctx, ast.Load)]
+        if len(stores) != 1 or not any(
+                isinstance(n, ast.Assign) and n.targets == stores and isinstance(n.value, ast.Constant)
+                and type(n.value.value) is type(value) and n.value.value == value for n in tree.body):
+            raise ValueError("unsafe notification setting: "+key)
+
+
 def check(code):
     rows = {}
 
@@ -98,6 +122,13 @@ def check(code):
         ("archive", "核验日志、四表和双端首个差异"),
     ):
         mark(key, "pending", "单份源码无法证明", action)
+    if native:
+        try:
+            check_disabled(tree)
+        except ValueError as error:
+            mark("notice", "failed", str(error), "移除通知依赖并重新准备")
+        else:
+            mark("notice", "verified", "禁发成品无通知库导入，两个开关关闭", "另验运行行为")
     return rows
 
 

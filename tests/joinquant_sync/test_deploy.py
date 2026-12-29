@@ -194,11 +194,11 @@ class Platform:
             return pd.DataFrame(self.events[q.table.kind])
         fund=NS(kind="fund",code=Column(),pub_date=Column())
         stock=NS(kind="stock",code=Column(),implementation_pub_date=Column())
-        monkeypatch.setitem(sys.modules,"jqdata",NS(query=Query,finance=NS(FUND_DIVIDEND=fund,STK_XR_XD=stock,run_query=read)))
+        monkeypatch.setitem(sys.modules,"jqdata",NS(get_all_trade_days=lambda:self.days+self.future,query=Query,finance=NS(FUND_DIVIDEND=fund,STK_XR_XD=stock,run_query=read)))
         self.price = {("2023-07-21","600900.XSHG"):dict(pre_close=9.15)}
         self.profiles=[]
         self.api = dict(g=self.g,enable_profile=lambda:self.profiles.append(True),set_option=lambda *a:None,run_daily=lambda f,time,**k:self.callbacks.update({time:f}),
-            get_all_trade_days=lambda:self.days+self.future,
+            any=None,all=None,sum=None,divmod=None,
             get_price=self.prices, get_current_data=lambda:{s:NS(day_open=10.,high_limit=11.,low_limit=9.,paused=False)
                                                             for s in self.g.cfg.codes},
             order=self.order,get_trades=lambda:self.trades,get_orders=lambda:{o.order_id:o for o in self.orders.values() if o.add_time.date()==self.context.current_dt.date()},log=NS(info=self.messages.append,warning=self.messages.append),
@@ -501,6 +501,7 @@ def test_partial_and_retry(tmp_path,monkeypatch,fill):
     h.call("2023-12-29","15:40")
     h.call("2023-12-29","15:40")
     assert len(sent)==2 and sent[0]==sent[1] and "勿执行" in sent[0]["text"]
+    assert "004 多资产长期配置" in sent[0]["text"]
     calls=[]
     def partial(code,qty):
         calls.append(code)
@@ -545,3 +546,36 @@ def test_split_exit_notice(tmp_path,monkeypatch):
     msg=h.g.forecast["notice"]
     assert "暂停买入" in msg["text"] and "目标" in msg["text"]
     assert sum(o["qty"] for o in msg["orders"] if o["j"]==3)==-5*h.g.book.quantity()[3]<0
+
+
+def test_no_relay_import(tmp_path, monkeypatch):
+    home = setup_project(tmp_path)
+    file = prepare(tmp_path, home, "silent", 1).with_name("strategy.py")
+    monkeypatch.delitem(sys.modules, "FeishuRelayTools", raising=False)
+    marker = home/"registered"
+    (home/"FeishuRelayTools.py").write_text(
+        f"open({str(marker)!r}, 'w').close()\nraise AssertionError('order hooks registered')")
+    monkeypatch.syspath_prepend(str(home))
+    h = Platform(home, file, monkeypatch)
+    h.call("2023-12-29", "15:30")
+    h.call("2024-01-02", "open")
+    h.call("2024-01-02", "15:30")
+    import datetime
+    import runpy
+    from copy import deepcopy
+    h.future.append(datetime.date(2024, 1, 3))
+    h.api["g"] = h.g = deepcopy(h.g)
+    app = runpy.run_path(str(file), init_globals=h.api)
+    h.context.current_dt = datetime.datetime(2024, 1, 3, 9, 30)
+    h.trades.clear()
+    app["on_open"](h.context)
+    h.context.current_dt = h.context.current_dt.replace(hour=15, minute=30)
+    app["on_close"](h.context)
+    app["deliver"](h.context)
+    app["on_strategy_end"](h.context)
+    assert len(h.orders) > 1 and "offline" in h.log and not marker.exists()
+    for name in ("FeishuRelayTools", "UnknownRelay"):
+        unsafe = tmp_path/"unsafe.py"
+        unsafe.write_bytes(file.read_bytes() + f"import {name} as relay\n".encode())
+        checks = cli(tmp_path, "backtest", "check", "--source", unsafe, status=2)["checks"]
+        assert checks["notice"]["status"] == "failed"

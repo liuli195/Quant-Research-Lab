@@ -61,7 +61,7 @@ class Host:
 
     def current(self):
         rows = self.frame[self.frame.time == pd.Timestamp(self.context.current_dt.date())]
-        return {r.code: NS(day_open=r.open, high_limit=r.high_limit,
+        return {r.code: NS(day_open=r.open, pre_close=getattr(r, "pre_close", None), high_limit=r.high_limit,
                            low_limit=r.low_limit, paused=r.paused) for r in rows.itertuples()}
 
     def order(self, symbol, qty):
@@ -382,6 +382,7 @@ def test_maturity_orders(repo_root, monkeypatch):
     for case in cases:
         host = Host(repo_root, monkeypatch)
         day = case["day"]
+        host.g.prepared = "prior"
         host.g.previous_day, host.g.next_day = "prior", day
         host.g.weekly = case["target"]
         book = host.g.book
@@ -640,6 +641,7 @@ def test_archive_limits(repo_root,monkeypatch):
     with pytest.raises(ValueError):
         shared_log.restore_daily("".join(json.dumps(x)+"\n" for x in bad).encode())
     old = h.files[h.g.audit_path]
+    h.app["initialize"].__globals__["enable_profile"] = lambda: None
     h.app["initialize"](h.context)
     with pytest.raises(ValueError):
         h.prepare("2025-12-30")
@@ -686,7 +688,7 @@ def archive_and_query(repo_root,tmp_path,h,raw,days,live=False,legacy=False,miss
     if prepared:
         code=prepared["form"]["code"]
     target=dict(status="done",page_ordinal="1",detail_url="https://www.joinquant.com/algorithm/backtest/detail?backtestId=offline",date_range=start+" "+day,fence=dict(before_sha256="a"*64,after_sha256="a"*64),collection_fence=dict(collection_before_sha256="b"*64,collection_after_sha256="b"*64))
-    browser=dict(code=code,source_raw=code.encode(),official_summary=("day\n"+"".join(str(i+1)+"\n" for i in range(len(days)))).encode(),normal_log=b"",normal_log_status="complete",normal_log_rows=0,normal_log_raw_pages=[dict(offset=0,response=dict(data=dict(logArr=[])))])
+    browser=dict(performance_profile_surface_supported=False,code=code,source_raw=code.encode(),official_summary=("day\n"+"".join(str(i+1)+"\n" for i in range(len(days)))).encode(),normal_log=b"",normal_log_status="complete",normal_log_rows=0,normal_log_raw_pages=[dict(offset=0,response=dict(data=dict(logArr=[])))])
     bundle=dict(params=dict(start_date=start,end_date=day),status="done",results=[dict(time=d,returns=0.) for d in days],
         balances=[dict(time=d,total_value=100.,cash=12.) for d in days],
         orders=[],positions=[],records=[],risk=dict(alpha=0.),period_risks={})
@@ -1029,6 +1031,7 @@ def test_conversion_snapshot_model(repo_root,monkeypatch):
         if c["stage"]=="preview":
             plan=m.preview(b,dict(day=c["previous"]),c["prices"],day,c["target"],[1.]*6)
         else:
+            host.g.prepared = c["previous"]
             host.g.previous_day,host.g.next_day,host.g.weekly=c["previous"],day,c["target"]
             host.frame=pd.DataFrame([dict(time=pd.Timestamp(day),code=s,open=p,paused=0,
                 high_limit=p*1.1,low_limit=p*.9) for s,p in zip(host.codes,c["prices"])])
@@ -1127,7 +1130,7 @@ def test_delayed_clock(repo_root,monkeypatch,clock,phase):
     api.update(NOTIFY=True,FeishuRelayTools=NS(report_signal_plan=lambda p:sent.append(p) or True))
     h.prepare("2025-12-30")
     h.call("2025-12-29","15:40")
-    assert [p["phase"] for p in sent]==[phase]
+    assert [p["phase"] for p in sent] == ([] if phase == "expired" else [phase])
 
 
 def test_new_live_calendar_before_expiry(repo_root,monkeypatch):
@@ -1158,7 +1161,7 @@ def test_retry_clock_crosses_open(repo_root,monkeypatch):
                FeishuRelayTools=NS(report_signal_plan=lambda p:sent.append(p) or True))
     h.g.outbox={k:dict(phase="plan",trade_date="2025-12-30",batch_id=k) for k in ("a","b")}
     h.callbacks["15:40"](h.context)
-    assert [p["phase"] for p in sent]==["plan","expired"]
+    assert [p["phase"] for p in sent]==["plan"]
 
 
 @pytest.mark.parametrize("minute,known",[("30","2027-01-04"),("31",None)])

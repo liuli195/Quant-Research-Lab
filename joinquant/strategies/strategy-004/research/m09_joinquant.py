@@ -282,7 +282,11 @@ def confirm_splits(day, current=None, bars=None, positions=None, only=None):
 
 
 def observed_sessions():
-    dates = [str(d)[:10] for d in get_all_trade_days() if str(d)[:10] >= START]
+    if PLATFORM_CAPITAL is not None:
+        from jqdata import get_all_trade_days as sessions
+    else:
+        sessions = get_all_trade_days
+    dates = [str(d)[:10] for d in sessions() if str(d)[:10] >= START]
     if not dates or dates != sorted(set(dates)):
         raise ValueError("交易日缺失或重复，请核实聚宽日历")
     return dates
@@ -775,10 +779,8 @@ def on_close(context):
 # Off unless explicitly enabled at the simulation stage. No credentials in source.
 NOTIFY = False
 BACKTEST_NOTIFY = "off"  # "all" or ("YYYY-MM-DD", "YYYY-MM-DD") inclusive
-try:
-    import FeishuRelayTools
-except ImportError:
-    FeishuRelayTools = None
+# Only a separately provisioned, hook-free plan sender may be injected.
+FeishuRelayTools = None
 
 
 # Provision distinct, empty files before starting a run. Never truncate them.
@@ -890,9 +892,11 @@ def on_strategy_end(context):
 
 def queue(phase, signal, trade, payload):
     key = "M09/v2/%s/%s/%s/%s" % (signal,trade,payload["action"],phase)
+    prefix = "【004 多资产长期配置】"
     if not g.live:
         key = JQ_AUTO_AUDIT_PATH+"/"+key
-        payload = dict(payload,text="历史回测，勿执行 "+JQ_AUTO_AUDIT_PATH+"\n"+payload["text"])
+        prefix = "历史回测，勿执行 "+prefix+JQ_AUTO_AUDIT_PATH+"\n"
+    payload = dict(payload, strategy_name="004 多资产长期配置", text=prefix+payload["text"])
     if key not in g.sent:
         g.outbox[key] = dict(payload, phase=phase, batch_id=key, signal_date=signal,
                              trade_date=trade, asof_date=signal)
@@ -928,7 +932,8 @@ def deliver(context):
             payload = dict(phase="expired", text="过期计划勿执行 "+key, batch_id=key+"/expired")
             if not g.live:
                 payload["text"] = "历史回测，勿执行 "+payload["text"]
-        enabled = NOTIFY if g.live else (context.run_params.type in ("simple_backtest","full_backtest") and history_enabled(day) and day == (
+        enabled = (NOTIFY is True and payload["phase"] != "expired" and
+                   (payload["phase"] == "plan" or payload.get("trade_date") == day)) if g.live else (context.run_params.type in ("simple_backtest","full_backtest") and history_enabled(day) and day == (
             payload.get("signal_date") if payload["phase"]=="plan" else payload.get("trade_date")))
         if not enabled:
             status = "offline"
@@ -936,7 +941,8 @@ def deliver(context):
             try:
                 status = "sent" if FeishuRelayTools.report_signal_plan(deepcopy(payload)) else "failed"
             except Exception:
-                status = "failed"
+                # No retry after an ambiguous transport failure.
+                status = "unknown"
         if status != "failed":
             g.sent.add(key)
             del g.outbox[key]

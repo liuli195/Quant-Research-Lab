@@ -128,7 +128,8 @@ class Trial:
                                  ensure_ascii=False))
                 return 2
             checks["inputs"].update(status="verified", evidence=[base["project_id"], condition])
-            checks["notice"].update(status="verified", evidence="准备副本已禁用飞书发送")
+            if not args.project:
+                checks["notice"].update(status="verified", evidence="旧版禁发副本已移除通知依赖")
             if args.project:
                 with (self.out/"strategy.py").open("xb") as stream:
                     stream.write(form["code"].encode())
@@ -443,7 +444,10 @@ class Trial:
                 raise ValueError("unexpected_template")
             self.save("upload.json", expected)
             editor.upload(page, None, self.guard, doc, expected)
-            self.save("readback.json", editor.inspect(page, None, self.guard))
+            actual = editor.inspect(page, None, self.guard)
+            if actual["code"] != expected["code"]:
+                raise ValueError("not_verified")
+            self.save("readback.json", actual)
         elif op == "submit":
             if (
                 doc["code"] != expected["code"]
