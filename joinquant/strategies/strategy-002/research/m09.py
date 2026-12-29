@@ -413,7 +413,7 @@ def affordable_lots(value, budget, cash, j, cfg, finance=False, slip=0.):
     return max(0, int(min(bounds)+1e-8))
 
 
-def purchases(book, prices, needed, orders):
+def purchases(book, prices, needed, orders, diagnostics=None):
     # Reserve cash for the non-margin instrument first, finance the stock last.
     for eligible,owner,method in ((False,0,"ordinary"), (False,1,"collateral"),
                                    (True,0,"ordinary"), (True,1,"collateral"), (True,1,"finance")):
@@ -431,6 +431,10 @@ def purchases(book, prices, needed, orders):
             finance = method == "finance"
             lots = affordable_lots(lot*price, limit, book.cash[owner], j, book.cfg,
                                    finance, lot*(price-prices[j]) if finance else 0.)
+            if finance and diagnostics is not None and not lots:
+                fee = charge(j, lot*price, False, book.cfg)
+                if book.cash[owner] < fee and limit >= lot*(2*price-prices[j])+fee:
+                    diagnostics["fee_cash_shortage"] = True
             qty = min(needed[j], lots*lot, int(limit/(lot*price))*lot)
             while qty:
                 order = ticket(owner, j, qty, price, method, book.cfg)
@@ -587,6 +591,8 @@ def plan_sales_for_cash(account, book, bars, needed, orders):
     if funding > credit:
         return None
     candidates = []
+    partial_sales = set()
+    unpaid = max(0., book.due[1]-book.paid[1])
     for j,(price,_,paused,high,low) in enumerate(bars):
         if paused or not low < price < high or not cfg.items[j]["finance"]:
             continue
@@ -598,6 +604,22 @@ def plan_sales_for_cash(account, book, bars, needed, orders):
                 continue
             owed = sum(x[1]+x[4] for x in book.loans if x[0]==j) if owner else 0.
             net = qty*price*(1-cfg.Slippage)
+            if owed and unpaid:
+                # One sale may just clear the bill and part of this loan,
+                # freeing the *next* security's proceeds. Include lot sizes
+                # through the first that covers the bill; any larger sale
+                # yielding cash is handled by the ordinary candidate below.
+                low_lot, high_lot = 1, qty//lot
+                while low_lot < high_lot:
+                    mid = (low_lot+high_lot)//2
+                    amount = mid*lot*price*(1-cfg.Slippage)
+                    if amount-charge(j,amount,True,cfg) >= unpaid:
+                        high_lot = mid
+                    else:
+                        low_lot = mid+1
+                partial = (j,owner,low_lot*lot,0.)
+                partial_sales.add(partial)
+                candidates.append(partial)
             if net-charge(j,net,True,cfg) > owed:
                 candidates.append((j,owner,qty,owed))
     # Cash newly invested as collateral loses at least this much buying power.
@@ -650,6 +672,8 @@ def plan_sales_for_cash(account, book, bars, needed, orders):
     financed = nominal-dot(cash_only,prices)
     for n in range(1,len(candidates)+1):
         for group in combinations(candidates,n):
+            if partial_sales and len({(j,o) for j,o,_,_ in group}) != n:
+                continue
             if (not book.cash[CREDIT] and cfg.Minimum and all(o==ORDINARY for _,o,_,_ in group)):
                 continue
             if funding+sum(x[3] for x in group) > credit:
@@ -662,15 +686,21 @@ def plan_sales_for_cash(account, book, bars, needed, orders):
                 continue
             owners = {x[1] for x in group}
             minimum = outstanding-probe.cash[group[0][1]] if len(owners)==1 else gap
-            # Reserve the outstanding bill once before any credit-funded conversion.
-            sweep = max(0.,book.due[1]-book.paid[1]) if CREDIT in owners else 0.
+            # A bill can displace repayment of a particular loan. With
+            # existing loans, let fill() settle in actual order rather than
+            # requiring both the entire bill and every loan up front.
+            bill = max(0.,book.due[1]-book.paid[1]) if CREDIT in owners else 0.
+            sweep = bill if not book.loans else 0.
             if owners == {CREDIT}:
                 minimum += sweep
                 if not book.cash[ORDINARY] and not book.loans and not credit_lots_possible(
                         cfg, prices, needed, sequence, group, orders,
                         required_cash-book.cash[CREDIT], funding, credit):
                     continue
-            buffer = reserve
+            # For partial sales the lower bound optimistically counts the
+            # proceeds. Keep the search open until other sales cover them.
+            partial_value = sum(prices[x[0]]*x[2] for x in group if x in partial_sales)
+            buffer = reserve + bill - sweep + partial_value
             if len(owners)>1:
                 buffer += sweep + sum(prices[j]*cfg.lots[j]*(1+cfg.Slippage)+cfg.Minimum
                               for j,q in enumerate(cash_only) if q)
@@ -697,6 +727,8 @@ def plan_sales_for_cash(account, book, bars, needed, orders):
             # not generate a second haircut release when their loan is repaid.
             offset = sum((1-cfg.haircuts[j])*min(x[1],prices[j]*x[2])
                          for j,o,_,_ in group if o==CREDIT for x in book.loans if x[0]==j)
+            if partial_value:
+                offset = 0.
             bounds = margin_bounds(book, prices, needed, group, margin_room, offset, owed)
             if bounds is None:
                 continue
@@ -782,7 +814,7 @@ def plan_sales_for_cash(account, book, bars, needed, orders):
     return best[1] if best else None
 
 
-def attempt(account, bars, amount, liquidate=False, topup=False, cache=None):
+def attempt(account, bars, amount, liquidate=False, topup=False, cache=None, diagnostics=None):
     book = deepcopy(account)
     orders, blocked = [], []
     prices = [r[0] for r in bars]
@@ -809,7 +841,7 @@ def attempt(account, bars, amount, liquidate=False, topup=False, cache=None):
                 cache[key] = converted
         if converted:
             return converted, blocked, True
-    feasible = purchases(book, prices, needed, orders)
+    feasible = purchases(book, prices, needed, orders, diagnostics)
     return orders, blocked, feasible
 
 
@@ -856,7 +888,7 @@ def plan(account, bars, scheduled):
     elif action == "flat":
         plan.update(target=[0.]*account.cfg.n, reason="flat")
     elif weekly and any(account.quantity()) and action == "hold" and not account.retry and not adjust(current,account.weights,account.cfg):
-        orders, blocked, ok = attempt(account,bars,budget,topup=True)
+        orders, blocked, ok = attempt(account,bars,budget,topup=True,diagnostics=plan)
         plan.update(reason="invest",orders=orders,blocked=blocked, funding_gap=not ok)
     elif action == "restore" or account.retry or weekly:
         # Search down only when the intended lots fail the per-account margin checks.
@@ -864,7 +896,7 @@ def plan(account, bars, scheduled):
         plan.update(reason="rebalance")
         cache = {}
         for _ in range(24):
-            orders, blocked, ok = attempt(account, bars, size, cache=cache)
+            orders, blocked, ok = attempt(account, bars, size, cache=cache, diagnostics=plan if size==budget else None)
             if ok:
                 plan.update(orders=orders, blocked=blocked, budget=size)
                 if size == budget:

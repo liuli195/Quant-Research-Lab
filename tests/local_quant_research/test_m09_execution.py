@@ -21,13 +21,26 @@ def check_total_path(rows):
     from collections import defaultdict
     prior_assets, prior_debt, prior_paid, value = 800000., 0., 0., 1.
     previous = None
-    sold = collected = False
+    sold = collected = arrears = cleared = False
+    accrued = 0.
     for row in rows:
         day = date.fromisoformat(row["day"])
         elapsed = (day-previous).days if previous else 0
         cost = (elapsed or 1)*12000/365 + elapsed*prior_debt*.04/360
         account, opening = row["account"], row["plan"]["opening"]
         quotes = row["quotes"]
+        accrued += elapsed*prior_debt*.04/360
+        assert account["interest"][1] == pytest.approx(accrued, abs=1e-6)
+        if row["day"] == "2024-01-19":
+            assert opening["due"][1] < accrued
+        if row["day"] == "2024-01-22":  # Saturday the 20th rolls forward
+            assert opening["due"][1] == pytest.approx(accrued)
+        arrears |= account["arrears"] > .005
+        unbilled = sum(contract[4] for contract in account["contracts"])
+        assert account["paid"][1] + account["arrears"] + unbilled == pytest.approx(accrued,abs=1e-6)
+        if arrears and not account["contracts"] and account["arrears"] < .005:
+            assert account["paid"][1] == pytest.approx(accrued,abs=.005)
+            cleared = True
         capital = sum(opening["cash"]) + account["pending"] + sum(x[2] for x in account["dividends"])
         for holdings in opening["positions"]:
             capital += sum(n*p[0] for n,p in zip(holdings,quotes,strict=True))
@@ -70,7 +83,7 @@ def check_total_path(rows):
         assert account["performance_value"] == pytest.approx(value,abs=1e-9), day
         prior_assets, prior_debt, prior_paid = account["assets"], account["debt"], account["paid"][1]
         previous = day
-    assert sold and collected
+    assert sold and collected and cleared
 
 
 def run(root, source, mode, *options, end="2024-06-28"):

@@ -323,6 +323,11 @@ def test_monthly_credit(repo_root, monkeypatch, case, expected):
     if case=="no_fee_cash":
         assert host.g.plan["reason"]=="invest" and host.g.plan["funding_gap"]
         assert not host.orders
+        host.call("2025-12-30","15:30")
+        from scripts.joinquant_sync.shared_log import restore_daily
+        records = restore_daily(host.files[host.g.audit_path].encode(), active=True)["events"]
+        opening_event = next(e for e in records if e["event"] == "open")
+        assert opening_event["payload"]["plan"]["fee_cash_shortage"]
     opening = host.g.plan["opening"]
     # 80,000 unfinanced units at 10, haircut 90%, less 200,000 and 1,000.
     assert opening["capacity"] == pytest.approx(expected)
@@ -359,6 +364,48 @@ def test_maturity_orders(repo_root, monkeypatch):
         assert [[x["j"], x["qty"], x["method"]] for x in host.g.plan["orders"]] == case["orders"]
         assert host.g.plan["budget"] == pytest.approx(case["budget"], abs=.01)
         assert elapsed < 2  # broad regression guard, not the production target
+
+
+def test_bill_precedes_partial_same_security_repayment(repo_root, monkeypatch):
+    m = Host(repo_root, monkeypatch).app["m09"]
+    book = m.Accounts(calendar=("2025-01-02","2025-01-03","2025-01-06","2025-07-02"))
+    book.begin("2025-01-02", [])
+    book.cash = [0.,0.]
+    book.pos[1][:3] = [500,100,100]
+    book.loans = [[1,993.5,100,"2025-07-02",0.,"2025-01-02"]]
+    book.interest[1] = book.due[1] = 15.
+    prices = [9.76,10.,10.,10.,10.,10.]
+    book.open(prices)
+    bars = [[p,p,False,11.,9.] for p in prices]
+    book.weights = [5856/7856,1000/7856,1000/7856,0,0,0]
+    orders,_,ok = m.attempt(book,bars,7856)
+    assert ok and [x["qty"] for x in orders] == [-100,-100,100,100,100]
+    for order in orders:
+        book.fill(order)
+    assert book.paid[1] == 15.
+    assert book.loans[0][1] == pytest.approx(14.)
+    assert book.cash[1] == pytest.approx(3.012)
+
+
+def test_bill_can_be_cleared_without_full_same_symbol_repayment(repo_root, monkeypatch):
+    m = Host(repo_root, monkeypatch).app["m09"]
+    book = m.Accounts(calendar=("2025-01-02","2025-01-03","2025-01-06","2025-07-02"))
+    book.begin("2025-01-02", [])
+    book.cash = [0.,0.]
+    book.pos[1][:3] = [10000,2000,200]
+    book.loans = [[1,19950.,2000,"2025-07-02",0.,"2025-01-02"]]
+    book.interest[1] = book.due[1] = 299.25
+    prices = [18.,10.,10.,10.,10.,10.]
+    book.open(prices)
+    bars = [[p,p,False,p*1.1,p*.9] for p in prices]
+    book.weights = [181800/203800,20000/203800,2000/203800,0,0,0]
+    orders,_,ok = m.attempt(book,bars,203800)
+    assert ok and [x["qty"] for x in orders] == [-100,-200,100,100,200]
+    for order in orders:
+        book.fill(order)
+    assert book.paid[1] == 299.25
+    assert book.loans[0][1] == pytest.approx(19254.75)
+    assert book.cash[1] == pytest.approx(178.10)
 
 
 def test_lot_rounding(repo_root, monkeypatch):
