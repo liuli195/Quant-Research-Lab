@@ -386,8 +386,17 @@ def test_decimal_sell_then_buy(repo_root,monkeypatch):
     b=h.g.book
     b.cfg.Minimum=5.
     b.pos[0][1]=100
+    from types import SimpleNamespace
+    h.context.portfolio=SimpleNamespace(available_cash=0.)
     h.call(day,"open")
     assert [o["qty"] for o in h.g.plan["orders"]]==[-100,100]
+    assert len(h.orders)==2 and not h.g.shortage
+    fills, rejected, _ = h.app["reconcile"]()
+    assert len(fills)==2 and not rejected
+    for leg in fills:
+        h.g.book.fill(leg)
+    assert h.g.book.cash==[0.,0.]
+
 
 def test_decimal_slippage(repo_root,monkeypatch):
     h,day=opening(repo_root,monkeypatch,[.55,.45,1.,1.,1.,1.],[.55,.45,0,0,0,0],110.05,0)
@@ -395,3 +404,17 @@ def test_decimal_slippage(repo_root,monkeypatch):
     h.g.book.cfg.Minimum=5.
     h.call(day,"open")
     assert [o["qty"] for o in h.g.plan["orders"]]==[100,100]
+    assert len(h.orders)==2 and not h.g.shortage
+
+
+@pytest.mark.parametrize("due,minimum,qty", [(99.9475,5.,100),(99.94750001,5.,200),(104.9475,0.,100)])
+def test_decimal_maturity(repo_root,monkeypatch,due,minimum,qty):
+    h,day=opening(repo_root,monkeypatch,[1.05]*6,[1.,0,0,0,0,0],0,0)
+    b=h.g.book
+    b.cfg.Slippage=.0005
+    b.cfg.Minimum=minimum
+    b.pos[1][1]=200
+    b.loans=[[1,due,100,day,0.,"2025-06-30"]]
+    h.call(day,"open")
+    assert [o["qty"] for o in h.g.plan["orders"]]==[-qty]
+    assert len(h.orders)==1

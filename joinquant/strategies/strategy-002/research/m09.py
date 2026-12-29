@@ -291,7 +291,7 @@ class Accounts:
         if not self.calendar:
             raise ValueError("insufficient calendar for early repayment")
         cutoff = self.calendar[min(i + self.cfg.LeadDays, len(self.calendar)-1)]
-        return sum(x[1]+x[4] for x in self.loans if x[3] <= cutoff)
+        return cash_change(0.,*(v for x in self.loans if x[3] <= cutoff for v in (x[1],x[4])))
 
     def repayment_order(self, j, proceeds, ordinary=False, partial=False):
         near = (self.last + timedelta(days=30)).isoformat()
@@ -1105,7 +1105,7 @@ def attempt(account, bars, amount, liquidate=False, topup=False, diagnostics=Non
 
 def due_sales(book, bars, result):
     for j, held in enumerate(book.pos[CREDIT]):
-        need = book.maturing() + book.due[1]-book.paid[1]
+        need = cash_change(book.maturing(),book.due[1],-book.paid[1])
         if need <= .005:
             break
         if not held:
@@ -1116,10 +1116,17 @@ def due_sales(book, bars, result):
             continue
         price = trade_price(price,-book.cfg.Slippage)
         lot = book.cfg.lots[j]
-        qty = min(held, int(np.ceil(need/(price*lot)))*lot)
-        while qty < held and qty*price-charge(j, qty*price, True, book.cfg) < need:
-            qty = min(held, qty+lot)
-        order = ticket(CREDIT, j, -qty, price, "repay", book.cfg)
+        # Net proceeds are monotone. Check the same executed price,
+        # fee and cash calculation as settlement, including odd tails.
+        low_lots,high_lots = 1,(held+lot-1)//lot
+        while low_lots < high_lots:
+            mid = (low_lots+high_lots)//2
+            leg = ticket(CREDIT,j,-mid*lot,price,"repay",book.cfg)
+            if cash_change(leg["amount"],-leg["fee"]) >= need:
+                high_lots = mid
+            else:
+                low_lots = mid+1
+        order = ticket(CREDIT,j,-min(held,low_lots*lot),price,"repay",book.cfg)
         if not book.permits_sale(order):
             result["blocked"].append(j)
             continue
