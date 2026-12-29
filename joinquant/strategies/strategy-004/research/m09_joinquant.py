@@ -7,6 +7,7 @@ import m09
 
 START = "2023-06-13"
 SCENARIO = globals().get("SCENARIO", {})
+PLATFORM_CAPITAL = None
 LIMITS = {}
 SESSION_RELEASES = globals().get("SESSION_RELEASES")
 # Dated exchange announcements, shared with the local calendar input.
@@ -312,6 +313,8 @@ def initialize(context):
     g.activation = None
     g.platform_cash = getattr(getattr(context,"portfolio",None),"cash",None)
     g.first_issue = None
+    g.fee_difference = 0.
+    g.hold_buys = False
     g.published = set()
     g.effective_splits, g.confirmed, g.observed_events = {},set(),{}
     run_daily(deliver, time="15:40", reference_security="000300.XSHG")
@@ -415,6 +418,12 @@ def refresh_calendar(book, day, opening=False):
 
 
 def prepare(context, day):
+    if PLATFORM_CAPITAL is not None:
+        portfolio = context.portfolio
+        if (not np.isfinite([portfolio.cash,portfolio.total_value]).all()
+                or abs(portfolio.cash-PLATFORM_CAPITAL)>.005 or abs(portfolio.total_value-PLATFORM_CAPITAL)>.005
+                or any(p.total_amount for p in portfolio.positions.values())):
+            raise ValueError("预备日平台垫资或持仓不符")
     evidence = refresh_calendar(g.book, day)
     days = g.calendar[:g.calendar.index(day)+1]
     if len(days) < g.cfg.warm:
@@ -444,7 +453,7 @@ def prepare(context, day):
         g.forecast["plan_id"] = queue("plan", day, g.next_day, message)
     g.platform_cash = getattr(getattr(context,"portfolio",None),"cash",g.platform_cash)
     g.prepared = g.closed = day
-    audit_event("prepare", context, dict(config=g.cfg.data, equity_events=events, preview=g.forecast, calendar=evidence,
+    audit_event("prepare", context, dict(config=g.cfg.data, platform_capital=PLATFORM_CAPITAL, equity_events=events, preview=g.forecast, calendar=evidence,
                                    warning="请核对分红拆分资料覆盖及平台可用资金"))
     deliver(context)
     flush(context)
@@ -528,7 +537,7 @@ def on_open(context):
     available = deepcopy(book) if plan["orders"] else None
     prices_now = [bar[0] for bar in bars]
     strict = g.cfg.data["project_id"]=="strategy-004"
-    shortfall = bool(g.equity_block or (strict and g.first_issue))
+    shortfall = bool(g.equity_block or (strict and g.hold_buys))
     platform_cash = getattr(getattr(context,"portfolio",None),"available_cash",None)
     g.shortage = False
     audit_event("open", context, dict(day=day, equity_block=g.equity_block, equity_events=events, splits=splits(day), opening=bars, plan=plan, calendar=getattr(book,"evidence",None)))
@@ -560,7 +569,7 @@ def on_open(context):
         g.requests.append((leg, result.order_id if result is not None else None))
         if result is not None and "get_trades" in globals():
             try:
-                reported_fill(result,leg,result.order_id,get_trades(),day)
+                reported_fill(result,leg,result.order_id,get_trades(),day,context.current_dt)
                 fee = getattr(result,"commission",None)
                 if fee is None or not np.isfinite(fee) or fee<0:
                     shortfall = True
@@ -588,8 +597,8 @@ def on_open(context):
             shortfall = True
 
 
-def reported_fill(result, leg, identifier, trades, day):
-    if (str(result.add_time)[:10]!=day or result.order_id!=identifier or result.security!=leg["symbol"]
+def reported_fill(result, leg, identifier, trades, day, cutoff):
+    if (result.add_time>cutoff or str(result.add_time)[11:16]<"09:30" or str(result.add_time)[:10]!=day or result.order_id!=identifier or result.security!=leg["symbol"]
             or result.is_buy!=(leg["qty"]>0) or result.amount!=abs(leg["qty"])
             or int(result.filled)!=result.filled or not 0<=result.filled<=result.amount):
         raise ValueError("委托方向或数量不符 "+str(identifier))
@@ -599,7 +608,7 @@ def reported_fill(result, leg, identifier, trades, day):
             continue
         if (trade.trade_id!=key or trade.security!=leg["symbol"] or
                 str(trade.time)[:10]!=day or str(trade.time)[11:16]>"15:30"
-                or str(trade.time)[11:16]<"09:30" or trade.time<result.add_time
+                or str(trade.time)[11:16]<"09:30" or trade.time<result.add_time or trade.time>cutoff
                 or getattr(trade,"is_buy",result.is_buy)!=result.is_buy
                 or not np.isfinite(trade.price) or trade.price<=0 or
                 int(trade.amount)!=trade.amount or trade.amount<=0):
@@ -616,8 +625,9 @@ def reported_fill(result, leg, identifier, trades, day):
 
 def platform_ledger(context,day,orders,fills,bars,account):
     portfolio = getattr(context,"portfolio",None)
-    if "get_trades" not in globals() or portfolio is None or g.platform_cash is None:
-        return dict(verified=False,day=day,issues=["缺少平台成交或账户证据"])
+    if "get_trades" not in globals() or portfolio is None:
+        return dict(verified=False,day=day,cash=getattr(portfolio,"cash",None),
+                    total_value=getattr(portfolio,"total_value",None),issues=["缺少平台成交或账户证据"])
     trades = get_trades()
     ids = [identifier for _,identifier in g.requests if identifier is not None]
     if len(set(ids))!=len(ids) or set(ids)!=set(orders) or any(t.order_id not in ids for t in trades.values()):
@@ -627,7 +637,7 @@ def platform_ledger(context,day,orders,fills,bars,account):
         if identifier is None:
             continue
         result = orders[identifier]
-        records.extend(reported_fill(result,leg,identifier,trades,day))
+        records.extend(reported_fill(result,leg,identifier,trades,day,context.current_dt))
         fee = getattr(result,"commission",None)
         if fee is None or not np.isfinite(fee) or fee<0:
             issues.append("缺少平台费用 "+str(identifier))
@@ -649,13 +659,24 @@ def platform_ledger(context,day,orders,fills,bars,account):
         raise ValueError("平台资金缺失")
     value=sum(q*r[2] for q,r in zip(quantities,bars))
     paid=sum(v[-1] for v in account["dividends"])
-    expected_cash=g.platform_cash-sum(t["quantity"]*t["price"] for t in records)-sum(fees.values())+paid
+    if g.platform_cash is None:
+        issues.append("未取得前日现金")
+    expected_cash=(g.platform_cash or 0.)-sum(t["quantity"]*t["price"] for t in records)-sum(fees.values())+paid
     if abs(cash-expected_cash)>.01:
         issues.append("现金差异，核对到账日及税费 %s/%s"%(cash,expected_cash))
+    strategy_value=sum(q*r[2] for q,r in zip(quantities,g.strategy_quotes))
     if abs(assets-cash-value)>.01:
         issues.append("平台总值不符 %s/%s"%(assets,cash+value))
-    return dict(day=day,verified=not issues,issues=issues,cash=cash,expected_cash=expected_cash,
-                total_value=assets,quantities=quantities,trades=records,fees=fees,
+    fee_gap = g.fee_difference+sum(t["fee"] for t in fills)-sum(fees.values())
+    bridge = dict(extra_capital=(PLATFORM_CAPITAL or 0)-g.cfg.Own-g.cfg.Bank,
+                  debt=account["debt"],paid_interest=account["paid"][1],fee_difference=fee_gap,
+                  strategy_cash=sum(account["cash"]))
+    explained = (bridge["extra_capital"]-bridge["debt"]+bridge["paid_interest"]
+                 +bridge["fee_difference"]+bridge["strategy_cash"])
+    if PLATFORM_CAPITAL is not None and abs(cash-explained)>.01:
+        issues.append("分户现金差异 %s/%s"%(cash,explained))
+    return dict(day=day,verified=not issues,bridge=bridge,issues=issues,cash=cash,expected_cash=expected_cash,
+                total_value=assets,mark_difference=value-strategy_value,quantities=quantities,trades=records,fees=fees,
                 strategy_fees=sum(t["fee"] for t in fills),dividend_before_tax=paid)
 
 
@@ -712,7 +733,8 @@ def on_close(context):
                   if rec == day and j in g.cfg.codes]
         evidence = refresh_calendar(book, day)
         account = book.finish(bars[:,2].tolist(), signal, claims)
-        platform = platform_ledger(context,day,statuses,fills,bars,account)
+        g.strategy_quotes = bars.tolist()
+        platform = platform_ledger(context,day,statuses,fills,raw_quotes,account)
     except Exception as error:
         g.previous_day,g.previous,g.valid,g.cash_offsets,g.index,g.factor = snapshot
         audit_event("pending_equity",context,dict(day=day,reason=str(error) or type(error).__name__,
@@ -723,6 +745,8 @@ def on_close(context):
         g.first_issue = g.first_issue or platform
         log.warning(day+" "+str(platform["issues"]))
     g.platform_cash = platform.get("cash")
+    g.fee_difference = platform.get("bridge",{}).get("fee_difference",g.fee_difference)
+    g.hold_buys = not platform["verified"]
     applied = g.weekly
     vol, risk = (g.vol,g.risk) if applied is not None else (None,None)
     g.weekly = None
@@ -731,6 +755,18 @@ def on_close(context):
     g.last_row = dict(signal, platform=platform, platform_shortage=g.shortage, account=account, orders=fills, rejected=rejected, plan=g.plan)
     g.book, g.closed = book, day
     forecast = m09.preview(book, signal, bars[:,2].tolist(), g.next_day, g.weekly, m09.announced_splits(g.cfg.codes,g.next_day,day,SPLIT_ANNOUNCEMENTS))
+    if PLATFORM_CAPITAL is not None and g.hold_buys and g.next_day:
+        planned = forecast["orders"] if forecast else []
+        sales = [leg for leg in planned if m09.independent_sale(book,planned,leg)]
+        text = ["平台账未核实，暂停买入，请核对余额、还款及以下独立卖出"]
+        for leg in sales:
+            text.append("%s %s %s %s股/份 %.2f元"%(
+                ("普通","信用")[leg["owner"]],m09.METHODS[leg["method"]],
+                leg["symbol"],abs(leg["qty"]),leg["amount"]))
+        if forecast and forecast.get("direct"):
+            text.append("信用账户直接还款 %.2f元"%forecast["direct"])
+        forecast = dict(reason="unverified",signal_date=day,trade_date=g.next_day,
+                        orders=sales,notice=dict(orders=sales,text="\n".join(text)))
     g.last_row.update(tax_basis="分红按公告税前额，平台实收差异另核",raw_quotes=raw_quotes,equity_block=g.equity_block,equity_events=list(g.observed_events.values()),splits=splits(day),preview=forecast, calendar=evidence, volatility=vol, portfolio_vol=risk,
                       scheduled=applied, quotes=bars.tolist(), requests=g.requests)
     outcomes = []
@@ -850,6 +886,12 @@ def on_strategy_end(context):
         raise ValueError("audit readback mismatch")
     if g.first_issue and g.cfg.data["project_id"]=="strategy-004":
         raise ValueError("平台未核实 "+g.first_issue["day"]+str(g.first_issue["issues"]))
+    if PLATFORM_CAPITAL is not None:
+        last = g.last_row["platform"]
+        if (not np.isfinite([context.portfolio.cash,context.portfolio.total_value]).all()
+                or abs(context.portfolio.cash-last["cash"])>.005
+                or abs(context.portfolio.total_value-last["total_value"])>.005):
+            raise ValueError("平台终值与最后收盘不符")
     _append(context,"run_end",total_value=float(context.portfolio.total_value),
             cash=float(context.portfolio.cash), event_count=g.sequence, days=g.sessions)
 

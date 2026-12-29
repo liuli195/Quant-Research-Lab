@@ -55,7 +55,7 @@ def assemble(source, scenario, token):
     row, = preview(base, axes, True)
     if condition(row["params"]) != condition(scenario):
         raise ValueError("scenario drift")
-    config = {"SCENARIO":scenario, "JQ_AUTO_AUDIT_PATH":token+".jsonl",
+    config = {"PLATFORM_CAPITAL":int(spec["settings"]["capital"]),"SCENARIO":scenario, "JQ_AUTO_AUDIT_PATH":token+".jsonl",
               "NOTIFY":False, "BACKTEST_NOTIFY":"off"}
     parts, defined, assigned = [], set(), set()
     modules = spec["modules"]

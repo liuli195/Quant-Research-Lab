@@ -302,6 +302,9 @@ def test_dynamic_actions(tmp_path,monkeypatch):
         if day>"2024-01-03":
             h.call(day,"open")
         h.call(day,"15:30")
+        if day=="2024-01-03":
+            assert h.g.last_row["platform"]["verified"]
+            assert h.g.last_row["platform"]["mark_difference"]>0
         if day<"2024-01-05":
             assert h.g.last_row["account"]["pending"]>0
     from scripts.joinquant_sync.shared_log import restore_daily
@@ -452,3 +455,62 @@ def test_unverified_platform(tmp_path,monkeypatch,missing):
     with pytest.raises(ValueError,match="未核实 2024-01-02"):
         h.app["on_strategy_end"](h.context)
     assert "run_end" not in h.log
+
+
+def test_platform_bounds(tmp_path,monkeypatch):
+    import datetime
+    home=setup_project(tmp_path)
+    h=Platform(home,prepare(tmp_path,home,"bounds",1).with_name("strategy.py"),monkeypatch)
+    h.context.portfolio.cash+=1
+    with pytest.raises(ValueError,match="垫资"):
+        h.call("2023-12-29","15:30")
+    h.context.portfolio.cash-=1
+    h.call("2023-12-29","15:30")
+    def later(code,qty):
+        result=h.order(code,qty)
+        h.trades[result.order_id].time+=datetime.timedelta(minutes=1)
+        return result
+    h.callbacks["open"].__globals__["order"]=later
+    h.call("2024-01-02","open")
+    assert len(h.orders)==1
+    h.call("2024-01-02","15:30")
+    assert h.g.last_row["platform"]["verified"]
+    h.context.portfolio.cash-=1
+    h.context.portfolio.total_value-=1
+    with pytest.raises(ValueError,match="终值"):
+        h.app["on_strategy_end"](h.context)
+
+
+@pytest.mark.parametrize("fill",[0,100])
+def test_partial_and_retry(tmp_path,monkeypatch,fill):
+    import runpy
+    from types import SimpleNamespace as NS
+    home=setup_project(tmp_path)
+    file=prepare(tmp_path,home,"retry",1).with_name("strategy.py")
+    h=Platform(home,file,monkeypatch)
+    api=h.callbacks["open"].__globals__
+    sent=[]
+    fake=NS(report_signal_plan=lambda msg: sent.append(msg) or len(sent)>1)
+    api.update(BACKTEST_NOTIFY="all",FeishuRelayTools=fake)
+    h.call("2023-12-29","15:30")
+    h.call("2023-12-29","15:40")
+    h.call("2023-12-29","15:40")
+    assert len(sent)==2 and sent[0]==sent[1] and "勿执行" in sent[0]["text"]
+    def partial(code,qty):
+        if not fill:
+            return None
+        result=h.order(code,fill)
+        result.amount=qty
+        result.status="cancelled"
+        return result
+    api["order"]=partial
+    h.call("2024-01-02","open")
+    app=runpy.run_path(str(file),init_globals=h.api)
+    app["on_open"](h.context)
+    h.context.current_dt=h.context.current_dt.replace(hour=15)
+    app["on_close"](h.context)
+    app["on_close"](h.context)
+    assert h.g.last_row["platform"]["verified"]
+    assert sum(h.g.book.quantity())==fill
+    assert h.g.last_row["rejected"]
+    assert len(h.orders)==int(bool(fill))
