@@ -4,6 +4,7 @@ import ast
 import hashlib
 import gzip
 import json
+import math
 import msvcrt
 import os
 import re
@@ -1907,6 +1908,7 @@ def validate_attribution(
                 or not isinstance(expected, (int, float))
                 or isinstance(actual, bool)
                 or not isinstance(actual, (int, float))
+                or not math.isfinite(actual) or not math.isfinite(expected)
                 or abs(float(actual) - float(expected)) > 0.01
             ):
                 raise AttributionIncomplete(

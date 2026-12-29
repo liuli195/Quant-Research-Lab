@@ -435,7 +435,7 @@ def test_replay_partial(repo_root,monkeypatch,tmp_path,live):
     archive_example(repo_root,monkeypatch,tmp_path,live)
 
 
-def archive_example(repo_root,monkeypatch,tmp_path,live=False,legacy=False):
+def archive_example(repo_root,monkeypatch,tmp_path,live=False,legacy=False,missing_return=False):
     import json
     from scripts.joinquant_sync import shared_log, archive, sync_pipeline, query
     h=Host(repo_root,monkeypatch)
@@ -463,6 +463,12 @@ def archive_example(repo_root,monkeypatch,tmp_path,live=False,legacy=False):
     bundle=dict(params={},status="done",results=[dict(time=d,returns=0.) for d in (start,day)],
         balances=[dict(time=d,total_value=100.,cash=12.) for d in (start,day)],
         orders=[],positions=[],records=[],risk=dict(alpha=0.),period_risks={})
+    if missing_return=="date":
+        for i,record in enumerate(bundle["balances"]):
+            record["time"]=start+" 15:0"+str(i)+":00"
+    elif missing_return:
+        for record in bundle["results"]:
+            del record["returns"]
     bundle.update(metadata=dict(schema_version=1,extraction_method="joinquant_research_get_backtest",incremental_after={},transfer_modes=dict.fromkeys(bundle,"full")))
     research=dict(bundle=bundle,raw=json.dumps(bundle).encode(),attribution=raw)
     if live:

@@ -63,3 +63,12 @@ def test_remote(repo_root,tmp_path,monkeypatch,capsys,legacy):
     assert (local/"manifest.json").is_file()
     remote.rename(tmp_path/"disconnected")
     assert jq_sync.main(cmd)!=0
+
+@pytest.mark.parametrize("problem",["date","return"])
+def test_missing_daily_return(repo_root,tmp_path,monkeypatch,problem):
+    from joinquant_sync import backup
+    folder=tmp_path/"joinquant/strategies/strategy-001/backtests/1"
+    folder.mkdir(parents=True)
+    archive_example(repo_root,monkeypatch,folder,legacy=True,missing_return=problem)
+    with pytest.raises(ValueError):
+        backup.inspect(folder)

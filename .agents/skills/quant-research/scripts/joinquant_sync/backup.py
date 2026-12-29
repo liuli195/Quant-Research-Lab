@@ -25,6 +25,31 @@ def relative(folder):
     return name
 
 
+def _daily(connection, counts):
+    from datetime import date
+    dates = {}
+    for name, fields in (("results",("returns",)),("balances",("total_value","cash")),
+                         ("positions",("amount","price")),("orders",("amount","filled","price","commission"))):
+        dates[name] = []
+        if not counts[name]:
+            continue
+        cursor = connection.execute("select * from "+name)
+        keys = [x[0] for x in cursor.description]
+        for values in cursor.fetchall():
+            row = dict(zip(keys,values,strict=True))
+            dates[name].append(date.fromisoformat(str(row["time"])[:10]).isoformat())
+            if any(type(row.get(k)) not in (int,float) or not math.isfinite(row[k]) for k in fields):
+                raise ValueError("missing replay value in "+name)
+            if name in ("positions","orders") and (not row.get("security") or not row.get("side")
+                    or row.get("pindex") is None or name=="orders" and not row.get("action")):
+                raise ValueError("missing trade identity")
+    days = sorted(set(dates["results"]))
+    if (not days or dates["balances"]!=days or dates["results"]!=days or
+            not set(dates["positions"]+dates["orders"])<=set(days)):
+        raise ValueError("daily coverage mismatch")
+    return days
+
+
 def inspect(folder):
     import duckdb
     manifest = archive.verify_existing_manifest(folder)
@@ -51,14 +76,12 @@ def inspect(folder):
             if data["status"]!="complete" or (name not in views and not data.get("verified_empty")):
                 raise ValueError("missing table "+name)
             counts[name] = data["rows"]
-        if not counts["results"] or counts["balances"]!=counts["results"]:
-            raise ValueError("missing balance history")
+        days = _daily(connection,counts)
         final = evidence["evidence"]["final_balance"]
         if not all(math.isfinite(final[k]) for k in ("total_value","cash")):
             raise ValueError("invalid terminal balance")
         if (writer.get("shared") or {}).get("JQ_NATIVE_AUDIT"):
             tables = shared_log.restore_daily(raw)
-            days = sorted({str(r[0])[:10] for r in connection.execute("select time from results").fetchall()})
             if [r["time"] for r in tables["results"]] != days[1:] or len(days)<2:
                 raise ValueError("strategy and platform dates differ")
             counts.update({"audit_"+k:len(v) for k,v in tables.items()})
