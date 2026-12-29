@@ -117,25 +117,22 @@ def run(request):
     return dict(kind="M09-signals/1", daily=rows, summary=dict(days=len(rows)))
 
 
-def execute(market, rows, ordinary, limits, cfg):
-    """Use vectorbt's flexible order callback for multiple funding legs per symbol."""
-    from scripts.research.local_quant_research.contracts import CashOrder, CashAdjustment, execute_shared_cash
-    book = m09.Accounts(ordinary, limits, cfg, market.calendar)
-    events = {}
-    for j, rec, ex, pay, amount in market.claims:
-        payment = str(market.dates[int(pay)].date()) if pay < len(rows) else "9999-12-31"
-        events.setdefault(int(rec), []).append((int(j), str(market.dates[int(ex)].date()),
-                                                   payment, float(amount)))
-    units = market.units
-    prior = market.calendar[market.start-1]
-    rows[0]["initial"] = m09.preview(book, dict(day=prior), market.prior, rows[0]["day"],
-                                     rows[0]["scheduled"], market.first_split)
+class _Execution:
+    """Fixed handlers for the shared cash engine, with state private to a single run."""
 
-    submitted = None
+    def __init__(self, market, rows, book, events, cfg):
+        self.market = market
+        self.rows = rows
+        self.book = book
+        self.events = events
+        self.cfg = cfg
+        self.submitted = None
 
-    def order(i, call_idx):
-        nonlocal submitted
-        row = rows[i]
+    def order(self, i, call_idx):
+        from scripts.research.local_quant_research.contracts import CashOrder, CashAdjustment
+        book, cfg, market = self.book, self.cfg, self.market
+        units = market.units
+        row = self.rows[i]
         if not call_idx:
             split = units[i]/units[i-1] if i else np.ones(cfg.n)
             row["previous_paid"] = book.paid[1]
@@ -158,37 +155,39 @@ def execute(market, rows, ordinary, limits, cfg):
                 return CashAdjustment(delta)
         if index >= len(orders):
             return None
-        submitted = leg = orders[index]
+        self.submitted = leg = orders[index]
         j = leg["j"]
         col = j + cfg.n*leg["owner"]
         extra = m09.extra_rate(j,leg["qty"]<0,cfg)
         return CashOrder(col,leg["qty"]/units[i,j],leg["price"]*units[i,j],
                                      cfg.Commission,cfg.Minimum,extra)
 
-    def fill(i, size, price, fees, rejection):
-        row = rows[i]
-        leg = submitted.copy()
+    def fill(self, i, size, price, fees, rejection):
+        row = self.rows[i]
+        leg = self.submitted.copy()
         if rejection is not None:
             row["rejected"].append(leg["symbol"])
             row["rejection"] = rejection
             return
-        unit = units[i,leg["j"]]
+        unit = self.market.units[i,leg["j"]]
         qty = int(round(size*unit)) * (1 if leg["qty"] > 0 else -1)
         if qty != leg["qty"]:
             row["rejected"].append(leg["symbol"])
             row["partial"] = True
         leg.update(qty=qty,amount=size*price,price=price/unit,fee=fees)
-        book.fill(leg)
+        self.book.fill(leg)
         row["orders"].append(leg)
 
-    def close(i, positions, cash, value):
+    def close(self, i, positions, cash, value):
+        book, cfg, market = self.book, self.cfg, self.market
+        units, rows = market.units, self.rows
         if not np.allclose(positions.reshape(2,cfg.n)*units[i], book.pos, atol=.0001, rtol=0):
             raise ValueError("position mismatch")
         reserve = cfg.FacilityLimit-book.debt()
         pending = sum(x[2] for x in book.rights if x[0] > rows[i]["day"])
         ledger = value-reserve+pending
         m09.reconcile_recovery(book,rows[i]["plan"],rows[i]["rejected"])
-        rows[i]["account"] = book.finish(market.bars[i,:,1].tolist(), rows[i], events.get(i, []), ledger)
+        rows[i]["account"] = book.finish(market.bars[i,:,1].tolist(), rows[i], self.events.get(i, []), ledger)
         if abs(sum(book.cash)-(cash-reserve)) > .005:
             raise ValueError("cash mismatch")
 
@@ -198,9 +197,25 @@ def execute(market, rows, ordinary, limits, cfg):
                                           next_row["day"], next_row["scheduled"], units[i+1]/units[i])
                               if next_row else None)
 
+
+def execute(market, rows, ordinary, limits, cfg):
+    """Use vectorbt's flexible order callback for multiple funding legs per symbol."""
+    from scripts.research.local_quant_research.contracts import execute_shared_cash
+    book = m09.Accounts(ordinary, limits, cfg, market.calendar)
+    events = {}
+    for j, rec, ex, pay, amount in market.claims:
+        payment = str(market.dates[int(pay)].date()) if pay < len(rows) else "9999-12-31"
+        events.setdefault(int(rec), []).append((int(j), str(market.dates[int(ex)].date()),
+                                                   payment, float(amount)))
+    units = market.units
+    prior = market.calendar[market.start-1]
+    rows[0]["initial"] = m09.preview(book, dict(day=prior), market.prior, rows[0]["day"],
+                                     rows[0]["scheduled"], market.first_split)
+
+    handlers = _Execution(market, rows, book, events, cfg)
     # Cash and credit are constrained by the virtual subaccounts before order submission.
     execute_shared_cash(np.tile(market.bars[:,:,1]*units,(1,2)),cfg.cash+cfg.FacilityLimit,
-                        len(rows)*(cfg.n*5+1),order,fill,close)
+                        len(rows)*(cfg.n*5+1),handlers.order,handlers.fill,handlers.close)
     return dict(kind="M09-accounts/3", config=cfg.data, parameters=cfg.describe(), daily=rows,
                 summary=summary(rows,cfg,market.calendar))
 
