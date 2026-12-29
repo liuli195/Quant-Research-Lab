@@ -177,6 +177,7 @@ class Platform:
         self.context = NS(run_params=NS(type="full_backtest"),
                           portfolio=NS(cash=2150000.,available_cash=2150000.,total_value=2150000.,positions={}))
         self.log = ""
+        self.trades = {}
         self.events={"fund":[],"stock":[dict(id=1,code="600900.XSHG",implementation_pub_date="2023-07-12",
             a_registration_date="2023-07-20",a_xr_date="2023-07-21",a_bonus_date="2023-07-21",bonus_ratio_rmb=8.533)]}
         class Column:
@@ -199,7 +200,7 @@ class Platform:
             get_all_trade_days=lambda:self.days+self.future,
             get_price=self.prices, get_current_data=lambda:{s:NS(day_open=10.,high_limit=11.,low_limit=9.,paused=False)
                                                             for s in self.g.cfg.codes},
-            order=self.order,get_orders=lambda:self.orders,log=NS(info=self.messages.append,warning=self.messages.append),
+            order=self.order,get_trades=lambda:self.trades,get_orders=lambda:{o.order_id:o for o in self.orders.values() if o.add_time.date()==self.context.current_dt.date()},log=NS(info=self.messages.append,warning=self.messages.append),
             set_order_cost=lambda *a,**k:None, OrderCost=dict,set_slippage=lambda *a,**k:None,PriceRelatedSlippage=float,
             read_file=lambda path:self.log,write_file=self.write)
         self.app = runpy.run_path(str(file),init_globals=self.api)
@@ -213,7 +214,17 @@ class Platform:
         from types import SimpleNamespace as NS
         i = len(self.orders)+1
         self.orders[i] = NS(order_id=i,security=symbol,filled=abs(qty),price=10.,amount=abs(qty),signed=qty,status="filled")
-        return self.orders[i]
+        order=self.orders[i]
+        order.add_time=self.context.current_dt
+        order.is_buy=qty>0
+        order.commission=5.
+        self.trades[i]=NS(time=self.context.current_dt,trade_id=i,order_id=i,amount=abs(qty),price=10.,security=symbol)
+        portfolio=self.context.portfolio
+        portfolio.cash-=qty*10+order.commission
+        portfolio.available_cash=portfolio.cash
+        portfolio.total_value-=order.commission
+        portfolio.positions.setdefault(symbol,NS(total_amount=0)).total_amount+=qty
+        return order
 
     def prices(self,codes,start_date,end_date,**kw):
         import pandas as pd
@@ -224,6 +235,8 @@ class Platform:
     def call(self,day,time):
         import datetime
         self.context.current_dt=datetime.datetime.strptime(day+" "+("09:30" if time=="open" else time),"%Y-%m-%d %H:%M")
+        if time=="open":
+            self.trades={k:v for k,v in self.trades.items() if str(v.time.date())==day}
         self.callbacks[time](self.context)
 
 
@@ -330,7 +343,7 @@ def test_native_split(tmp_path,monkeypatch,ratio,ex):
             for changed in ([],[dict(original[0],split_ratio=4)]):
                 h.events["fund"]=changed
                 for _ in range(2):
-                    with pytest.raises(ValueError,match="513100.*重放"):
+                    with pytest.raises(ValueError,match="513100.*2024-01-0"+str(ex)+".*重放"):
                         h.call(day,"15:30")
             h.events["fund"]=original
         h.call(day,"15:30")
@@ -397,3 +410,45 @@ def test_initial_pending(tmp_path,monkeypatch):
     del h.price[("2024-01-03","511090.XSHG")]
     h.call("2024-01-03","15:30")
     assert len(restore_daily(h.log.encode(),active=True)["orders"])==len(h.orders)
+
+
+def test_trade_evidence(tmp_path,monkeypatch):
+    home=setup_project(tmp_path)
+    file=prepare(tmp_path,home,"fills",1).with_name("strategy.py")
+    h=Platform(home,file,monkeypatch)
+    h.call("2023-12-29","15:30")
+    h.call("2024-01-02","open")
+    assert h.orders
+    item=h.trades.pop(1)
+    with pytest.raises(ValueError,match="成交"):
+        h.call("2024-01-02","15:30")
+    h.trades[1]=item
+    h.call("2024-01-02","15:30")
+    evidence=h.g.last_row["platform"]
+    assert evidence["verified"] and len(evidence["trades"])==len(h.orders)
+    assert evidence["cash"]==h.context.portfolio.cash
+    assert h.g.book.quantity()==evidence["quantities"]
+    h.app["on_strategy_end"](h.context)
+    from scripts.joinquant_sync.shared_log import restore_daily
+    report=restore_daily(h.log.encode())
+    assert len(report["orders"])==len(h.orders) and report["events"][-1]
+
+
+@pytest.mark.parametrize("missing",["fee","tax","quantity"])
+def test_unverified_platform(tmp_path,monkeypatch,missing):
+    home=setup_project(tmp_path)
+    h=Platform(home,prepare(tmp_path,home,"unverified",1).with_name("strategy.py"),monkeypatch)
+    h.call("2023-12-29","15:30")
+    h.call("2024-01-02","open")
+    if missing=="fee":
+        h.orders[1].commission=None
+    elif missing=="tax":
+        h.context.portfolio.cash-=1
+        h.context.portfolio.total_value-=1
+    else:
+        h.context.portfolio.positions[h.orders[1].security].total_amount+=1
+    h.call("2024-01-02","15:30")
+    assert not h.g.last_row["platform"]["verified"]
+    with pytest.raises(ValueError,match="未核实 2024-01-02"):
+        h.app["on_strategy_end"](h.context)
+    assert "run_end" not in h.log
