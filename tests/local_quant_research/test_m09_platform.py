@@ -979,3 +979,42 @@ def test_conversion_snapshot_model(repo_root,monkeypatch):
         assert plan["unspent"] == "funding" and all(x["owner"]==1 for x in plan["orders"])
         assert [o["fee"] for o in plan["orders"]] == pytest.approx(c["fees"])
         assert plan["solution"]["settlements"]<100 and elapsed<2
+
+def test_next_lot_funding_proof():
+    # Independent upper bound. No planner, fee or account helpers.
+    import json
+    from pathlib import Path
+    from fractions import Fraction
+    cases=json.loads((Path(__file__).parent/"fixtures/m09_conversion_days.json").read_text())
+    for c,change in zip(cases,[0,0,0,1],strict=True):
+        p=c["prices"]
+        held=c["positions"][1]
+        lots=[int((Fraction(str(c["budget"]))*Fraction(str(w))/Fraction(str(v))-h)/100)
+              for h,w,v in zip(held,c["target"],p,strict=True)]
+        assert change==min(range(6),key=lambda i:
+            (held[i]+100*(lots[i]+int(lots[i]>=0)))*p[i]/c["target"][i])
+        lots[change]+=1
+        elapsed=(dt.date.fromisoformat(c["day"])-dt.date.fromisoformat(c["previous"])).days
+        debt=[sum(x[1]*(1+.04*elapsed/360)+x[4] for x in c["contracts"] if x[0]==i)
+              for i in range(6)]
+        room=c["cap"]-c["opening_debt"]
+        source=5 if c["day"]=="2026-05-06" else 1
+        # Any different credit source must first repay its whole loan.
+        # Even ignoring every cost this would exceed available funding.
+        cash=p[0]*100*lots[0]*1.0005
+        cash+=max(5,cash*.0001)
+        for i in range(1,6):
+            if i!=source:
+                assert cash+debt[i]+100*p[i]*lots[i]>room
+        cap=int(room/(100*p[source]*1.0005))
+        sale=(cap-lots[source])*100*p[source]*.9995
+        left=sale-debt[source]-max(5,sale*.0001)-cash
+        if source==5:
+            left-=sale*.00051
+            assert cap==83 and left==pytest.approx(-188.935886 if change==0 and lots[0]==935 else -132.616516,abs=.00001)
+        else:
+            # December settlement collects all unpaid interest from
+            # the first credit sale, not just the interest of the bond.
+            assert cap==6 and lots[2]==34
+            left-=sum(debt)-debt[source]-sum(x[1] for x in c["contracts"] if x[0]!=source)
+            assert left<0

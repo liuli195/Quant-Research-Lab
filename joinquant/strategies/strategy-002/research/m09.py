@@ -3,6 +3,7 @@ from bisect import bisect_right
 from copy import deepcopy
 from datetime import date, timedelta
 from fractions import Fraction
+from decimal import Decimal
 
 import numpy as np
 
@@ -508,6 +509,36 @@ def affordable_lots(value, budget, cash, j, cfg, finance=False, slip=0.):
     return max(0, int(min(bounds)+1e-8))
 
 
+def purchase_fits(book, prices, needed, order, limit, reserve):
+    j,qty = order["j"],order["qty"]
+    cash = book.cash[order["owner"]]
+    fee = order["fee"]
+    financed = order["method"] == "finance"
+    slip = qty*(order["price"]-prices[j]) if financed else 0.
+    residual = limit-order["amount"]-fee-slip
+    if abs(residual) > 1e-7 and (not financed or abs(cash-fee)>1e-7):
+        return residual >= 0 and (not financed or cash >= fee)
+    # The threshold requests an exact comparison, never an allowance.
+    cfg = book.cfg
+    def decimal(value):
+        return Decimal(str(value))
+    def costs(i,shares):
+        amount = decimal(prices[i])*int(shares)*(1+decimal(cfg.Slippage))
+        commission = max(decimal(cfg.Minimum),amount*decimal(cfg.Commission))
+        return amount,commission+amount*decimal(extra_rate(i,False,cfg))
+    amount,fee = costs(j,qty)
+    if financed:
+        fits = (decimal(cash)>=fee and
+                decimal(limit)>=amount+fee+amount-decimal(prices[j])*int(qty))
+    else:
+        reserved = sum(costs(i,q)[1] for i,q in enumerate(needed)
+                       if reserve and q and cfg.items[i]["finance"])
+        fits = decimal(cash)>=amount+fee+reserved
+    if fits:
+        order.update(amount=float(amount),fee=float(fee))
+    return fits
+
+
 def purchases(book, prices, needed, orders, diagnostics=None):
     # Reserve cash for the non-margin instrument first, finance the stock last.
     for eligible,owner,method in ((False,0,"ordinary"), (False,1,"collateral"),
@@ -518,6 +549,7 @@ def purchases(book, prices, needed, orders, diagnostics=None):
             lot = book.cfg.lots[j]
             price = prices[j]*(1+book.cfg.Slippage)
             limit = min(book.capacity(prices), book.available_for(j)) if method == "finance" else book.cash[owner]
+            reserve = 0.
             if method == "collateral" and book.capacity(prices) > 0 and book.cfg.items[j]["finance"]:
                 # Leave enough cash for commissions on the remaining financed lots.
                 reserve = sum(charge(k,p*q*(1+book.cfg.Slippage),False,book.cfg)
@@ -534,16 +566,7 @@ def purchases(book, prices, needed, orders, diagnostics=None):
             qty = min(needed[j], lots*lot)
             while qty:
                 order = ticket(owner, j, qty, price, method, book.cfg)
-                if method == "finance":
-                    cost = order["fee"]
-                    if book.cash[owner] < book.cfg.Minimum:
-                        break
-                    if order["amount"]+cost+qty*(price-prices[j]) > limit:
-                        qty -= lot
-                        continue
-                else:
-                    cost = order["fee"]+order["amount"]
-                if cost <= book.cash[owner] and (method == "finance" or cost <= limit):
+                if purchase_fits(book,prices,needed,order,limit,reserve):
                     book.fill(order)
                     orders.append(order)
                     needed[j] -= qty
@@ -827,6 +850,16 @@ def plan_sales_for_cash(account, book, bars, needed, orders, model):
     return best[1] if best else None
 
 
+def restriction(bar, change):
+    price,_,paused,high,low = bar
+    if change and paused:
+        return "paused"
+    if change > 0 and price >= high:
+        return "upper_limit"
+    if change < 0 and price <= low:
+        return "lower_limit"
+
+
 def lot_change(amount, weight, price, held, lot):
     value = (amount*weight/price-held)/lot
     if abs(value-round(value)) < 1e-8:
@@ -959,7 +992,7 @@ class TargetModel:
         owed = max(0.,book.due[1]-book.paid[1])
         for i,k in enumerate(lots):
             p,_,paused,high,low = self.bars[i]
-            if paused or (k<0 and p<=low) or (k>0 and p>=high):
+            if restriction(self.bars[i],k):
                 k = 0
             changes.append(k*self.units[i])
             sell = self.units[i]*(1-slip)
@@ -1021,8 +1054,11 @@ class TargetModel:
             orders,blocked,ok = attempt(self.book,self.bars,None,diagnostics=plan if high==full else None,
                                         model=self,targets=high)
             if ok:
+                self.audit["restrictions"] = [[i,restriction(self.bars[i],high[i])] for i in blocked]
                 plan.update(orders=orders,blocked=blocked,budget=self.describe(high),solution=self.audit)
                 return
+            counts = self.audit["excluded"]
+            counts["unfunded_lots"] = counts.get("unfunded_lots",0)+1
         raise ValueError("no valid zero-budget settlement")
 
 
@@ -1038,7 +1074,7 @@ def attempt(account, bars, amount, liquidate=False, topup=False, diagnostics=Non
                   -held if liquidate else lot_change(amount,book.weights[j],price,held,lot))
         if topup and change < 0:
             continue
-        if change and (paused or (change > 0 and price >= high) or (change < 0 and price <= low)):
+        if restriction(bars[j],change):
             blocked.append(j)
         elif change < 0:
             sell(book, j, -change, price, orders, liquidate, blocked)

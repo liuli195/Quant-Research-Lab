@@ -368,3 +368,9 @@ def test_integer_plan_exact_cash(repo_root,monkeypatch):
     assert m.lot_change(1099.99999999999,1.,1.1,0,100)==900
     assert m.lot_change(1100.,1.,1.1,2000,100)==-1000
     assert m.lot_change(1100.00000000001,1.,1.1,2000,100)==-900
+
+@pytest.mark.parametrize("cash,expected", [(112.,100),(111.99999999999999,0)])
+def test_decimal_price_boundary(repo_root,monkeypatch,cash,expected):
+    h,day=opening(repo_root,monkeypatch,[1.12]*6,[1.,0,0,0,0,0],cash,0,Own=cash)
+    h.call(day,"open")
+    assert sum(o["qty"] for o in h.g.plan["orders"])==expected
