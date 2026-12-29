@@ -335,15 +335,16 @@ class Accounts:
         ordered = self.repayment_order(j,proceeds,ordinary)
         if ordered is None:
             raise ValueError("insufficient calendar for repayment priority")
+        proceeds = decimal(proceeds)
         for loan in ordered:
             if proceeds <= 0:
                 break
             if ordinary and loan[0] != j:
                 continue
             # Simulation assumption: prorate unsettled interest with principal.
-            total = cash_change(loan[1],loan[4])
-            remaining = decimal(max(0.,cash_change(total,-proceeds)))
-            share = remaining/decimal(total)
+            total = decimal(loan[1])+decimal(loan[4])
+            remaining = max(Decimal(0),total-proceeds)
+            share = remaining/total
             principal = float(decimal(loan[1])*share) if loan[4] else float(remaining)
             # Split only after fixing the remaining obligation. The
             # smaller leg absorbs conversion of the larger leg to float.
@@ -355,10 +356,10 @@ class Accounts:
             self.due[1] = cash_change(self.due[1],paid)
             self.paid[1] = cash_change(self.paid[1],paid)
             self.locked[loan[0]] = cash_change(self.locked[loan[0]],loan[1],-principal)
-            proceeds = max(0.,cash_change(proceeds,-total))
+            proceeds = max(Decimal(0),proceeds-total)
             loan[1],loan[2],loan[4] = principal,loan[2]*float(share),interest
         self.loans = [x for x in self.loans if x[1] > 1e-7]
-        return max(0., proceeds)
+        return float(proceeds)
 
     def mark(self, prices):
         assets = self.assets(prices)

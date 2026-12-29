@@ -419,7 +419,8 @@ def test_decimal_maturity(repo_root,monkeypatch,due,minimum,qty):
     assert [o["qty"] for o in h.g.plan["orders"]]==[-qty]
     assert len(h.orders)==1
 
-@pytest.mark.parametrize("cash,principal,fee,tail",[(71.0525,171.,5.,0.),(67.0525,172.,0.,0.),(71.0525,170.,5.,1.)])
+@pytest.mark.parametrize("cash,principal,fee,tail",[(71.0525,171.,5.,0.),(67.0525,172.,0.,0.),(71.0525,170.,5.,1.),
+    (28.06250000000018,128.,5.,.01000000000018),(23.06250000000018,128.,0.,.01000000000018)])
 def test_decimal_part_payment(repo_root,monkeypatch,cash,principal,fee,tail):
     h,day=opening(repo_root,monkeypatch,[1.05]*6,[1.,0,0,0,0,0],cash,0)
     b=h.g.book
@@ -429,5 +430,9 @@ def test_decimal_part_payment(repo_root,monkeypatch,cash,principal,fee,tail):
     b.interest[1]=tail
     b.loans=[[1,principal,100,day,tail,"2025-06-30"]]
     h.call(day,"open")
+    current=h.g.book
+    assert current.maturing()==(99.9475 if fee else 104.9475)
+    assert current.locked[1]==pytest.approx(principal*cash/(principal+tail),abs=1e-12)
+    assert current.loans[0][4]==pytest.approx(tail*(1-cash/(principal+tail)),abs=1e-12)
     assert [o["qty"] for o in h.g.plan["orders"]]==[-100]
     assert len(h.orders)==1
