@@ -416,7 +416,8 @@ def compare_deployment(args):
 def evidence_failure(args,error):
     from scripts.joinquant_sync.backup import CoverageError
     reason=str(error)
-    if isinstance(error,CoverageError):
+    from scripts.joinquant_sync.archive import EvidenceMismatch
+    if isinstance(error,(CoverageError,EvidenceMismatch)):
         return dict(error.difference,reason=reason)
     from .deployment import identity, folder_id
     from .delivery import safe, sha

@@ -680,15 +680,9 @@ def test_same_session_inputs(allocation,repo_root,monkeypatch,tier,request):
     wrong=failed("ordinal")
     assert (wrong["field"],wrong["expected"],wrong["actual"])==("source.page_ordinal","2","1")
     path.write_bytes(json.dumps(proof).encode())
-    from scripts.joinquant_sync import backup
-    from scripts.research.parity import evidence_failure
-    dates=["2023-12-29",START]
-    with monkeypatch.context() as check:
-        check.setattr(backup,"_daily",lambda *args:dates[:1])
-        with pytest.raises(backup.CoverageError) as failure:
-            backup.inspect(folder)
-        first=evidence_failure(None,failure.value)
-        assert first["day"]==first["expected"]==START and first["actual"] is None
+    path.write_bytes(json.dumps(dict(proof,receipt=target["detail_url"]+"0")).encode())
+    assert failed("receipt")["field"]=="source.url"
+    path.write_bytes(json.dumps(proof).encode())
     raw=folder/"manifest.json"
     original=raw.read_bytes()
     doc=json.loads(original)
@@ -697,7 +691,30 @@ def test_same_session_inputs(allocation,repo_root,monkeypatch,tier,request):
     missing=failed("missing")
     assert missing["field"]=="orders.pagination.terminal" and missing["expected"] and not missing["actual"]
     assert missing["day"] is None and missing["date_reason"]
+    doc=json.loads(original)
+    doc["datasets"]["normal_log"]["pagination"]["pages"]=2
+    raw.write_bytes(json.dumps(doc).encode())
+    pages=failed("pages")
+    assert (pages["field"],pages["expected"],pages["actual"])==("normal_log.pagination.pages",2,1),pages
     raw.write_bytes(original)
+    # Separate evidence with unchanged row count and a missing session.
+    good=folder
+    folder=root/"gap"/good.relative_to(root)
+    shutil.copytree(good,folder,ignore=shutil.ignore_patterns(
+        "research-response-*.json.gz",*(n+suffix for suffix in (".parquet",".json.gz") for n in (
+            "orders","positions","balances","results","records","risk","period_risks"))))
+    doc=json.loads(original)
+    bundle=json.loads(research["raw"])
+    bundle["results"][1]["time"]="2023-12-29 15:01:00"
+    pipeline._stage_structured(folder,bundle,doc["datasets"])
+    doc["research_response"],_=pipeline._stage_research_response(
+        folder,dict(raw=json.dumps(bundle).encode()),doc["datasets"])
+    doc["research_lineage"]=[doc["research_response"]]
+    (folder/"manifest.json").write_bytes(json.dumps(doc).encode())
+    gap=failed("dates")
+    assert gap["day"]==START and gap["field"]=="balances/results.time",gap["reason"]
+    assert gap["expected"]==START and gap["actual"] is None
+    folder=good
     data=next((folder/"raw").glob("attribution-log-*.jsonl.gz"))
     data.write_bytes(data.read_bytes()[:-7])
     command(root,"query","--object",folder,"--dataset","audit_events",status=3)

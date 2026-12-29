@@ -41,6 +41,15 @@ class IntegrityError(RuntimeError):
     """Raised when staged evidence cannot safely become the active manifest."""
 
 
+class EvidenceMismatch(IntegrityError):
+    """Carry the original discrepancy through callers that stop on invalid evidence."""
+    def __init__(self, message, field, expected, actual, day=None):
+        super().__init__(message)
+        self.difference = dict(field=field, expected=expected, actual=actual, day=day)
+        if day is None:
+            self.difference["date_reason"] = "分页证据不足，无法确定缺失记录对应的交易日"
+
+
 class ObjectLocked(RuntimeError):
     """Raised when another sync owns the same object lock."""
 
@@ -1075,9 +1084,13 @@ def _verify_normal_log(object_dir: Path, dataset: dict[str, object]) -> None:
         page_count_matches = len(page_summary) == len(raw_pages)
     else:
         page_count_matches = False
+    if not page_count_matches:
+        raise EvidenceMismatch(
+            "normal log pagination evidence mismatch", "normal_log.pagination.pages",
+            len(page_summary) if isinstance(page_summary, list) else page_summary, len(raw_pages),
+        )
     if (
-        not page_count_matches
-        or pagination.get("cumulative_rows") != len(rows)
+        pagination.get("cumulative_rows") != len(rows)
         or pagination.get("terminal") is not (status == "complete")
         or pagination.get("capped") is not (status == "capped_free")
         or (status == "complete" and (blocked or min(cursors) != 0))
@@ -1345,7 +1358,11 @@ def _verify_run_contents(object_dir: Path, manifest: dict[str, object]) -> None:
         if dates and end and max(dates) > end:
             raise IntegrityError(f"dataset ends after configured range: {name}")
         if name != "results" and dates and result_dates and not dates <= result_dates:
-            raise IntegrityError(f"dataset trading dates do not match results: {name}")
+            missing = min(dates - result_dates)
+            raise EvidenceMismatch(
+                f"dataset trading dates do not match results: {name}",
+                f"{name}/results.time", missing, None, missing,
+            )
     attribution = datasets.get("attribution_log")
     if not isinstance(attribution, dict):
         raise IntegrityError("attribution dataset is missing")
