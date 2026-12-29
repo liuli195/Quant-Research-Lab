@@ -23,10 +23,29 @@ def check(code):
     try:
         writer = detect_attribution_writer(code)
         path = writer.get("path")
-        calls = {node.func.id for node in ast.walk(tree)
-                 if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)}
-        ok = path and "UNSET" not in path and "audit_event" in names and "write_file" in calls
-        mark("audit", "verified" if ok else "failed", path or "缺日志声明", "核对独立文件及完整回放")
+        methods = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
+        todo, seen = ["audit_event"], set()
+        sink = None
+        while todo:
+            name = todo.pop()
+            if name in seen or name not in methods:
+                continue
+            seen.add(name)
+            for node in ast.walk(methods[name]):
+                if not isinstance(node, ast.Call):
+                    continue
+                call = ast.unparse(node.func)
+                if call in methods:
+                    todo.append(call)
+                if ((call == "write_file" and any(
+                        k.arg == "append" and isinstance(k.value, ast.Constant)
+                        and k.value.value is True for k in node.keywords))
+                        or (call == "jq_logger.append_event" and writer.get("shared"))):
+                    sink = call
+        why = ("missing isolated path" if not path or "UNSET" in path else
+               "missing append from audit_event" if not sink else None)
+        mark("audit", "failed" if why else "verified", why or [path, sink],
+             "核对日志追加路径及完整回放")
     except (ValueError, RuntimeError) as exc:
         writer = {}
         mark("audit", "failed", str(exc), "修复日志声明")

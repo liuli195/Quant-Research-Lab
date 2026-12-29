@@ -29,3 +29,8 @@ def test_readiness(tmp_path):
     report = cli(tmp_path, "backtest", "check", "--source", bad, status=2)
     assert report["checks"]["audit"]["status"] == "failed"
     assert not (tmp_path/".local").exists()
+    source = code.read_text("utf8")
+    start = source.index("    write_file(path,")
+    bad.write_text(source[:start]+"    pass"+source[source.index("\n", start):], "utf8")
+    check = cli(tmp_path, "backtest", "check", "--source", bad, status=2)
+    assert "append" in check["checks"]["audit"]["evidence"]

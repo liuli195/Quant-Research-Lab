@@ -98,8 +98,10 @@ class Trial:
                 raise ValueError("baseline_project_mismatch")
             checks = readiness.check(form["code"])
             if readiness.blocked(checks):
-                raise ValueError("readiness_failed:" + ",".join(
-                    key for key, item in checks.items() if item["status"] == "failed"))
+                self.log(checks=checks)
+                raise ValueError("readiness_failed")
+            checks["inputs"].update(status="verified", evidence=[base["project_id"], condition])
+            checks["notice"].update(status="verified", evidence="准备副本已禁用飞书导入")
             self.save(
                 "plan.json",
                 dict(
@@ -116,7 +118,7 @@ class Trial:
                 ),
             )
             self.log(
-                prepared=args.run,
+                prepared=args.run, checks=checks,
                 condition=condition,
                 settings=form["settings"],
                 marker=fingerprint(form),
