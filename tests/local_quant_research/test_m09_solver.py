@@ -447,3 +447,24 @@ def test_decimal_partial_above_boundary(repo_root,monkeypatch):
     b.loans=[[1,128.,100,day,b.interest[1],"2025-06-30"]]
     h.call(day,"open")
     assert [o["qty"] for o in h.g.plan["orders"]]==[-150]
+
+@pytest.mark.parametrize("from_sale",[False,True])
+def test_decimal_bill(repo_root,monkeypatch,from_sale):
+    h,day=opening(repo_root,monkeypatch,[1.05]*6,[1.,0,0,0,0,0],28.1625,0)
+    b=h.g.book
+    b.cfg.Slippage=.0005
+    b.cfg.Minimum=5.
+    b.pos[1][1]=150
+    b.interest[1],b.due[1],b.paid[1]=100.21,100.2,100.1
+    b.loans=[[1,128.,100,day,.01,"2025-06-30"]]
+    if from_sale:
+        b.cash[1]=0.
+        b.pos[1][2]=100
+        b.begin(day,[])
+        b.open([1.05]*6)
+        b.fill(h.app["m09"].ticket(1,2,-100,.331625,"sell",b.cfg))
+        assert b.cash[1]==28.0625
+    else:
+        h.call(day,"open")
+        assert [o["qty"] for o in h.g.plan["orders"]]==[-100]
+    assert h.g.book.paid[1]==h.g.book.due[1]

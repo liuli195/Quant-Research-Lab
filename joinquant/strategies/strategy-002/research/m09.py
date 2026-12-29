@@ -331,7 +331,7 @@ class Accounts:
     def permits_sale(self, order):
         if order["method"] != "repay" or not self.calendar_gap():
             return True
-        net = order["amount"]-order["fee"]-max(0.,self.due[1]-self.paid[1])
+        net = float(decimal(order["amount"])-decimal(order["fee"])-self.arrears())
         return self.repayment_order(order["j"],net,partial=True) is not None
 
     def repay(self, j, proceeds, *, ordinary=False):
@@ -381,9 +381,7 @@ class Accounts:
         if qty < 0:
             net = cash_change(amount,-fee)
             if owner == CREDIT and net > 0:
-                amount_due = min(net, self.due[1]-self.paid[1])
-                self.paid[1] += amount_due
-                net = self.repay(j, cash_change(net,-amount_due), ordinary=order["method"] == "sell")
+                net = self.repay(j,self.after_bill(net),ordinary=order["method"]=="sell")
             self.cash[owner] = cash_change(self.cash[owner],net)
             remaining = self.pos[CREDIT][j]
             for loan in self.loans:
@@ -430,10 +428,16 @@ class Accounts:
                 if loan[0] == j:
                     loan[2] *= factor
 
+    def arrears(self):
+        return max(Decimal(0),decimal(self.due[1])-decimal(self.paid[1]))
+
+    def after_bill(self, proceeds):
+        amount = min(max(Decimal(0),decimal(proceeds)),self.arrears())
+        self.paid[1] = float(decimal(self.paid[1])+amount)
+        return float(decimal(proceeds)-amount)
+
     def pay(self):
-        amount = min(max(0., self.cash[CREDIT]), max(0., self.due[1]-self.paid[1]))
-        self.cash[CREDIT] = cash_change(self.cash[CREDIT],-amount)
-        self.paid[1] += amount
+        self.cash[CREDIT] = self.after_bill(self.cash[CREDIT])
 
     def open(self, prices):
         self.open_prices = prices
@@ -502,7 +506,7 @@ class Accounts:
                     ratio=ratio, alert=alert, releasable=ratio is None or ratio >= self.cfg.Release,
                     transferable=ratio is None or ratio > self.cfg.Transfer, capacity=self.capacity(prices),
                     action=action, peak=self.guard.peak, protection_value=self.nav,
-                    drawdown=1-self.nav/self.guard.peak, arrears=self.due[1]-self.paid[1])
+                    drawdown=1-self.nav/self.guard.peak, arrears=float(self.arrears()))
 
 
 def sell(book, j, quantity, price, orders, liquidate=False, blocked=None):
@@ -646,7 +650,7 @@ def plan_sales_for_cash(account, book, bars, needed, orders, model):
     gap = required-cash
     facility = min(book.ceiling,cfg.FacilityLimit)-book.debt()-sum(book.locked)-book.reserved
     slip = cfg.Slippage
-    bill = max(0., account.due[1]-account.paid[1])
+    bill = float(account.arrears())
     debts = [sum(x[1]+x[4] for x in book.loans if x[0]==j) for j in range(cfg.n)]
     original = {(x["j"],x["owner"]):x["amount"] for x in orders}
     buys = {j for j,q in enumerate(needed) if q}
@@ -977,7 +981,7 @@ class TargetModel:
         # must therefore be cleared if the following deficit is positive.
         short = sum(max(0.,v) for i,v in enumerate(changes) if not cfg.items[i]["finance"])
         short -= sum(book.cash)+dot(book.pos[0],self.prices)
-        bill = max(0.,book.due[1]-book.paid[1])
+        bill = float(book.arrears())
         for r in sorted(set(discounts)):
             premium = float("inf")
             factor = cfg.Margin-r
@@ -1016,7 +1020,7 @@ class TargetModel:
         free = sum(book.cash)
         sources = []
         changes = []
-        owed = max(0.,book.due[1]-book.paid[1])
+        owed = float(book.arrears())
         for i,k in enumerate(lots):
             p,_,paused,high,low = self.bars[i]
             if restriction(self.bars[i],k):
@@ -1117,7 +1121,7 @@ def attempt(account, bars, amount, liquidate=False, topup=False, diagnostics=Non
 
 def due_sales(book, bars, result):
     for j, held in enumerate(book.pos[CREDIT]):
-        need = book.maturity_amount()+decimal(book.due[1])-decimal(book.paid[1])
+        need = book.maturity_amount()+book.arrears()
         if need <= decimal(.005):
             break
         if not held:
