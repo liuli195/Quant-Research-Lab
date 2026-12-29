@@ -98,17 +98,31 @@ def extra_rate(j, sell, cfg):
 
 def charge(j, value, sell, cfg=DEFAULT):
     extra = extra_rate(j,sell,cfg)
+    if isinstance(value,Decimal):
+        return max(decimal(cfg.Minimum),value*decimal(cfg.Commission))+value*decimal(extra)
     return max(cfg.Minimum, value * cfg.Commission) + value * extra
 
 
+def decimal(value):
+    return Decimal(str(value))
+
+
+def cash_change(balance, *flows):
+    return float(decimal(balance)+sum(map(decimal,flows)))
+
+
+def trade_price(quote, signed_slip):
+    return float(decimal(quote)*(1+decimal(signed_slip)))
+
+
 def trade_amount(qty, price):
-    return float(Decimal(str(price))*int(abs(qty)))
+    return float(decimal(price)*int(abs(qty)))
 
 
 def ticket(owner, j, qty, price, method, cfg=DEFAULT):
     value = trade_amount(qty,price)
     return dict(owner=owner, j=j, symbol=cfg.codes[j], qty=qty, method=method,
-                price=price, amount=value, fee=charge(j, value, qty < 0, cfg))
+                price=price, amount=value, fee=float(charge(j, decimal(value), qty < 0, cfg)))
 
 
 def validate_releases(releases):
@@ -327,12 +341,12 @@ class Accounts:
             if ordinary and loan[0] != j:
                 continue
             # Simulation assumption: prorate unsettled interest with principal.
-            total = loan[1] + loan[4]
+            total = cash_change(loan[1],loan[4])
             fraction = min(1., proceeds/total)
             self.due[1] += loan[4]*fraction
             self.paid[1] += loan[4]*fraction
             self.locked[loan[0]] += loan[1]*fraction
-            proceeds -= total*fraction
+            proceeds = cash_change(proceeds,-total) if fraction==1 else 0.
             for field in (1, 2, 4):
                 loan[field] *= 1-fraction
         self.loans = [x for x in self.loans if x[1] > 1e-7]
@@ -353,12 +367,12 @@ class Accounts:
         before = self.assets(self.open_prices)
         self.pos[owner][j] += qty
         if qty < 0:
-            net = amount-fee
+            net = cash_change(amount,-fee)
             if owner == CREDIT and net > 0:
                 amount_due = min(net, self.due[1]-self.paid[1])
                 self.paid[1] += amount_due
-                net = self.repay(j, net-amount_due, ordinary=order["method"] == "sell")
-            self.cash[owner] = float(Decimal(str(self.cash[owner]))+Decimal(str(net)))
+                net = self.repay(j, cash_change(net,-amount_due), ordinary=order["method"] == "sell")
+            self.cash[owner] = cash_change(self.cash[owner],net)
             remaining = self.pos[CREDIT][j]
             for loan in self.loans:
                 if loan[0] == j:
@@ -368,10 +382,10 @@ class Accounts:
             if not self.cfg.items[j]["finance"] or owner != CREDIT:
                 raise ValueError("ineligible loan")
             self.loans.append([j, amount, qty, self.maturity(), 0., self.last.isoformat()])
-            self.cash[owner] = float(Decimal(str(self.cash[owner]))-Decimal(str(fee)))
+            self.cash[owner] = cash_change(self.cash[owner],-fee)
             before += amount
         else:
-            self.cash[owner] = float(Decimal(str(self.cash[owner]))-Decimal(str(amount))-Decimal(str(fee)))
+            self.cash[owner] = cash_change(self.cash[owner],-amount,-fee)
         if min(self.cash) < -.005 or self.pos[owner][j] < 0 or self.debt() > self.cfg.FacilityLimit+.005:
             raise ValueError("invalid settlement")
         self.pay()
@@ -406,7 +420,7 @@ class Accounts:
 
     def pay(self):
         amount = min(max(0., self.cash[CREDIT]), max(0., self.due[1]-self.paid[1]))
-        self.cash[CREDIT] -= amount
+        self.cash[CREDIT] = cash_change(self.cash[CREDIT],-amount)
         self.paid[1] += amount
 
     def open(self, prices):
@@ -425,14 +439,14 @@ class Accounts:
         self.direct = available
         principal = self.debt()
         if available:
-            self.cash[CREDIT] += self.repay(None, available)-available
+            self.cash[CREDIT] = cash_change(self.cash[CREDIT],self.repay(None,available),-available)
         self.direct_principal = principal-self.debt()
         self.base = self.assets(prices)
 
     def settle(self, day):
         settled = [x for x in self.rights if x[0] <= day]
         for _, owner, amount in settled:
-            self.cash[owner] += amount
+            self.cash[owner] = cash_change(self.cash[owner],amount)
         self.rights = [x for x in self.rights if x[0] > day]
         self.pay()
         return settled
@@ -484,7 +498,7 @@ def sell(book, j, quantity, price, orders, liquidate=False, blocked=None):
         lots = min(quantity, book.pos[owner][j])
         if lots:
             method = "repay" if liquidate and owner and book.debt() else "sell"
-            order = ticket(owner, j, -lots, price*(1-book.cfg.Slippage), method, book.cfg)
+            order = ticket(owner, j, -lots, trade_price(price,-book.cfg.Slippage), method, book.cfg)
             quantity -= lots
             if not book.permits_sale(order):
                 blocked.append(j)
@@ -524,12 +538,9 @@ def purchase_fits(book, prices, needed, order, limit, reserve):
         return residual >= 0 and (not financed or cash >= fee)
     # The threshold requests an exact comparison, never an allowance.
     cfg = book.cfg
-    def decimal(value):
-        return Decimal(str(value))
     def costs(i,shares):
         amount = decimal(prices[i])*int(shares)*(1+decimal(cfg.Slippage))
-        commission = max(decimal(cfg.Minimum),amount*decimal(cfg.Commission))
-        return amount,commission+amount*decimal(extra_rate(i,False,cfg))
+        return amount,charge(i,amount,False,cfg)
     amount,fee = costs(j,qty)
     if financed:
         fits = (decimal(cash)>=fee and
@@ -551,7 +562,7 @@ def purchases(book, prices, needed, orders, diagnostics=None):
             if not needed[j] or eligible != book.cfg.items[j]["finance"]:
                 continue
             lot = book.cfg.lots[j]
-            price = prices[j]*(1+book.cfg.Slippage)
+            price = trade_price(prices[j],book.cfg.Slippage)
             limit = min(book.capacity(prices), book.available_for(j)) if method == "finance" else book.cash[owner]
             reserve = 0.
             if method == "collateral" and book.capacity(prices) > 0 and book.cfg.items[j]["finance"]:
@@ -600,14 +611,14 @@ def plan_sales_for_cash(account, book, bars, needed, orders, model):
     cash_only = [0 if cfg.items[j]["finance"] else q for j,q in enumerate(needed)]
     # Do not churn to finance a fee. Respect indivisible lots per wallet
     # and the same cash-first order as the actual purchase pass.
-    wallets = book.cash[:]
+    wallets = list(map(decimal,book.cash))
     for j in purchase_order(book):
         remaining = cash_only[j]//cfg.lots[j]
-        cost = prices[j]*(1+cfg.Slippage)*cfg.lots[j]
+        cost = decimal(prices[j])*(1+decimal(cfg.Slippage))*int(cfg.lots[j])
         for owner in (ORDINARY,CREDIT):
-            take = min(remaining,int((wallets[owner]+1e-8)/cost))
+            take = min(remaining,int(wallets[owner]//cost))
             remaining -= take
-            wallets[owner] -= take*cost
+            wallets[owner] -= int(take)*cost
         if remaining:
             break
     else:
@@ -649,7 +660,7 @@ def plan_sales_for_cash(account, book, bars, needed, orders, model):
         trial = deepcopy(account)
         result = []
         for (j,o),qty in sorted(legs.items()):
-            leg = ticket(o,j,-qty,prices[j]*(1-slip),"sell",cfg)
+            leg = ticket(o,j,-qty,trade_price(prices[j],-slip),"sell",cfg)
             if leg["fee"] > leg["amount"] + trial.cash[o]:
                 return None
             trial.fill(leg)
@@ -1103,7 +1114,7 @@ def due_sales(book, bars, result):
         if paused or price <= low:
             result["blocked"].append(j)
             continue
-        price *= 1-book.cfg.Slippage
+        price = trade_price(price,-book.cfg.Slippage)
         lot = book.cfg.lots[j]
         qty = min(held, int(np.ceil(need/(price*lot)))*lot)
         while qty < held and qty*price-charge(j, qty*price, True, book.cfg) < need:

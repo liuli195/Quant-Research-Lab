@@ -203,7 +203,7 @@ def on_open(context):
             g.requests.append((leg, None))
             continue
         if leg["qty"] > 0:
-            required = leg["amount"] + leg["fee"]
+            required = m09.cash_change(leg["amount"],leg["fee"])
             if leg["method"] == "finance":
                 funded = (available.capacity(prices_now) >= required and
                           available.available_for(leg["j"]) >= leg["amount"] and
@@ -226,12 +226,12 @@ def on_open(context):
                 sale = m09.ticket(leg["owner"], leg["j"], leg["qty"],float(result.price), leg["method"], g.cfg)
                 available.fill(sale)
                 if platform_cash is not None:
-                    platform_cash += sale["amount"]-sale["fee"]
+                    platform_cash = m09.cash_change(platform_cash,sale["amount"],-sale["fee"])
         elif result is not None and abs(result.filled)==leg["qty"]:
             bought = m09.ticket(leg["owner"], leg["j"], leg["qty"],float(result.price), leg["method"],g.cfg)
             available.fill(bought)
             if platform_cash is not None:
-                platform_cash -= bought["amount"]+bought["fee"]
+                platform_cash = m09.cash_change(platform_cash,-bought["amount"],-bought["fee"])
         else:
             shortfall = True
 

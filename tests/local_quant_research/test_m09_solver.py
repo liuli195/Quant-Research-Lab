@@ -380,3 +380,18 @@ def test_decimal_price_two_orders(repo_root,monkeypatch):
     h.call(day,"open")
     assert [o["qty"] for o in h.g.plan["orders"]]==[100,100]
     assert len(h.orders)==2
+
+def test_decimal_sell_then_buy(repo_root,monkeypatch):
+    h,day=opening(repo_root,monkeypatch,[1.222,1.322,1.,1.,1.,1.],[1.,0,0,0,0,0],0,0)
+    b=h.g.book
+    b.cfg.Minimum=5.
+    b.pos[0][1]=100
+    h.call(day,"open")
+    assert [o["qty"] for o in h.g.plan["orders"]]==[-100,100]
+
+def test_decimal_slippage(repo_root,monkeypatch):
+    h,day=opening(repo_root,monkeypatch,[.55,.45,1.,1.,1.,1.],[.55,.45,0,0,0,0],110.05,0)
+    h.g.book.cfg.Slippage=.0005
+    h.g.book.cfg.Minimum=5.
+    h.call(day,"open")
+    assert [o["qty"] for o in h.g.plan["orders"]]==[100,100]
