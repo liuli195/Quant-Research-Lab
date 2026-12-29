@@ -89,6 +89,20 @@ def test_accounts(market):
 
 
 @pytest.mark.parametrize("allocation", ["curve_stock"], indirect=True)
+def test_no_market_exposure(market):
+    from test_m09_revision import baseline
+    root, source = market
+    selected = root/"cash.json"
+    cli(root,LOCAL,"expand","--baseline",baseline(root, Own=1, Bank=0),
+        "--axis","parameters.FacilityLimit=[0]","--select","case-1","--out",selected)
+    data = run(root, source, "--m09", "--scenario", selected, end="2024-01-05")
+    assert all(not row["orders"] for row in data["daily"])
+    metrics = data["summary"]
+    assert metrics["max_drawdown"] == metrics["net_return"] == metrics["annualized_volatility"] == 0.
+    assert all(metrics[k] is None for k in ("annualized","sharpe","sortino","calmar"))
+
+
+@pytest.mark.parametrize("allocation", ["curve_stock"], indirect=True)
 def test_limits(market):
     root, source = market
     rows = run(root, source, "--m09", "--limits",
@@ -164,6 +178,40 @@ def test_same_market(market, repo_root, monkeypatch,ceiling):
     assert metrics["annualized"] == pytest.approx(nav[-1]**(365/days)-1)
     assert metrics["annualized"] != metrics["own_annualized"]
     assert metrics["annual"]["2026"]["partial"]
+    assert not metrics["annual"]["2025"]["partial"]
+    # Independent first open: cash plus each loan, subtract the actual
+    # execution loss at each fill, then mark shares at closing quotes.
+    first = rows[0]
+    capital = 800000.
+    expected = 1 - (300000*.04/365)/capital
+    intraday = 0.
+    for trade in first["orders"]:
+        opening, closing = first["quotes"][trade["j"]][:2]
+        if trade["method"] == "finance":
+            capital += trade["amount"]
+        loss = (trade["price"]-opening)*trade["qty"] + trade["fee"]
+        expected *= (capital-loss)/capital
+        capital -= loss
+        intraday += trade["qty"]*(closing-opening)
+    assert nav[1] == pytest.approx(expected*(capital+intraday)/capital, abs=1e-12)
+    # On quiet days including a collection, payment of prior accruals
+    # changes assets but must not reduce profit a second time.
+    checked = 0
+    for prev, current in zip(rows,rows[1:]):
+        before, after = prev["account"], current["account"]
+        if current["orders"] or after["paid"][1] <= before["paid"][1]:
+            continue
+        elapsed_days = (date.fromisoformat(current["day"])-date.fromisoformat(prev["day"])).days
+        cost = elapsed_days*(300000*.04/365 + before["debt"]*.04/360)
+        flow = after["paid"][1] - before["paid"][1]
+        # Overnight accrual on opening assets, then intraday marking.
+        factor = (after["opening_assets"]-cost)/before["assets"]
+        if after["dividends"]:
+            continue
+        factor *= after["assets"]/(after["opening_assets"]-flow)
+        assert after["performance_value"]/before["performance_value"] == pytest.approx(factor,abs=1e-11)
+        checked += 1
+    assert checked
     assert math.prod(1+y["net_return"] for y in metrics["annual"].values()) == pytest.approx(nav[-1])
     risk = statistics.stdev(changes)*math.sqrt(252)
     mean = statistics.mean(changes)*252

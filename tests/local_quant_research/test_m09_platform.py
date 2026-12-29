@@ -82,10 +82,12 @@ def test_net_performance_archive():
     from scripts.joinquant_sync.shared_log import restore_daily
 
     # 100 -> 102, interest 1, draw 50, then +2%. Flat day only settles debt.
-    def read(version, first_value):
+    def read(version, first_value, repeat=False):
         cfg = dict(universe=["x"], parameters=dict(Own=100))
         lines = [dict(event="run_start", schema=version, config_json=json.dumps(cfg))]
         for i, day in enumerate(("2025-12-31", "2026-01-05")):
+            if repeat:
+                day = "2025-12-31"
             def event(seq, kind, payload):
                 return json.dumps(dict(event=kind, sequence=seq, version=version,
                                        simulated=day, payload=payload))+"\n"
@@ -103,6 +105,13 @@ def test_net_performance_archive():
 
     assert [d["returns"] for d in read("M09/4",1.0302)["results"]] == pytest.approx([.0302,.0302])
     assert read("M09/3",None)["results"][0]["returns"] == pytest.approx(.0404)
+    for version, basis in (("M09/3","own_equity"), ("M09/4","total_after_interest")):
+        tables = read(version,1.0302)
+        for key in ("balances","results"):
+            assert tables[key][0]["return_basis"] == basis
+            assert tables[key][0]["schema"] == version
+    with pytest.raises(ValueError, match="duplicate"):
+        read("M09/4",1.0302,True)
     for bad in (1.04, None):
         with pytest.raises(ValueError):
             read("M09/4",bad)

@@ -196,7 +196,9 @@ def restore_daily(raw, active=False):
     events, results, balances, positions, orders = [], [], [], [], []
     opened, stamp = None, ""
     previous_nav = net = 1.
-    previous_cost = 0.
+    previous_interest = [0., 0.]
+    identity = dict(schema=first["schema"], return_basis=(
+        "own_equity" if first["schema"] == "M09/3" else "total_after_interest"))
     for batch in rows[1:] if running else rows[1:-1]:
         if batch["event"] != "day" or not batch["data"].endswith("\n"):
             raise ValueError("missing daily batch")
@@ -216,6 +218,8 @@ def restore_daily(raw, active=False):
                 continue
             if event != "close" or opened != day or body["day"] != day:
                 raise ValueError("missing opening or closing record")
+            if results and day <= results[-1]["time"]:
+                raise ValueError("duplicate or unordered close")
             opened = None
             account = body["account"]
             cash = sum(account["cash"])
@@ -236,18 +240,20 @@ def restore_daily(raw, active=False):
                     raise ValueError("missing performance evidence")
                 opening = account["opening_assets"]
                 nav = account["protection_value"]
-                total_cost = sum(account["interest"])
-                cost = total_cost - previous_cost
+                if any(not math.isfinite(v) or v < prior
+                       for v, prior in zip(account["interest"], previous_interest, strict=True)):
+                    raise ValueError("invalid cumulative interest")
+                cost = sum(account["interest"]) - sum(previous_interest)
                 if not (math.isfinite(opening) and 0 <= cost < opening and nav > 0):
                     raise ValueError("invalid performance inputs")
                 expected = net * (nav / previous_nav) * (1 - cost / opening)
                 net = account["performance_value"]
                 if not (math.isfinite(net) and net > 0 and math.isclose(net, expected, rel_tol=1e-12)):
                     raise ValueError("performance value mismatch")
-                previous_nav, previous_cost = nav, total_cost
-            results.append(dict(time=day, returns=net-1))
+                previous_nav, previous_interest = nav, account["interest"]
+            results.append(dict(time=day, returns=net-1, **identity))
             balances.append(dict(time=day,total_value=account["assets"],net_value=net,
-                                 equity=account["equity"],cash=cash,debt=account["debt"]))
+                                 equity=account["equity"],cash=cash,debt=account["debt"], **identity))
             fills = iter(body["orders"])
             for (leg, oid), outcome in zip(body["requests"],body["outcomes"],strict=True):
                 size = outcome["filled"]
