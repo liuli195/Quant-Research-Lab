@@ -317,6 +317,7 @@ def compare_deployment(args):
 
 def compare_records(local, rows, platform, capital):
     """Compare observations only. Provenance is checked separately by compare_deployment."""
+    from decimal import Decimal
     scenario = local["config"]
     cloud=[e["payload"] for e in rows["events"] if e["event"]=="close"]
     differences=[]
@@ -327,9 +328,10 @@ def compare_records(local, rows, platform, capital):
         elif isinstance(x,list) and isinstance(y,list):
             if len(x)!=len(y):
                 compare(day,key+".count",len(x),len(y))
-            for i,(a,b) in enumerate(zip(x,y)):
+            from itertools import zip_longest
+            for i,(a,b) in enumerate(zip_longest(x,y,fillvalue="<missing>")):
                 compare(day,key+"["+str(i)+"]",a,b)
-        elif type(x) in (int,float) and type(y) in (int,float) and abs(x-y)<1e-8:
+        elif type(x) in (int,float) and type(y) in (int,float) and x == y:
             return
         elif x!=y or type(x)!=type(y):
             if key.startswith("platform."):
@@ -404,14 +406,13 @@ def compare_records(local, rows, platform, capital):
                 if oid is None:
                     unconfirmed.append(dict(day=day, index=index, leg=leg, outcome=outcome))
                     continue
-                if oid is not None:
-                    fills=[t for t in native["trades"] if t["order"]==oid]
-                    value=sum(abs(t["quantity"])*t["price"] for t in fills)
-                    expected.append(dict(security=leg["symbol"],action="open" if leg["qty"]>0 else "close",
-                                         amount=abs(leg["qty"]),filled=outcome["filled"],pindex=0,side="long",
-                                         match_time=max((t["time"] for t in fills),default=None),
-                                         status=outcome["status"],commission=native["fees"][str(oid)],
-                                         price=value/outcome["filled"] if outcome["filled"] else None))
+                fills=[t for t in native["trades"] if t["order"]==oid]
+                value=sum(abs(t["quantity"])*Decimal(str(t["price"])) for t in fills)
+                expected.append(dict(security=leg["symbol"],action="open" if leg["qty"]>0 else "close",
+                                     amount=abs(leg["qty"]),filled=outcome["filled"],pindex=0,side="long",
+                                     match_time=max((t["time"] for t in fills),default=None),
+                                     status=outcome["status"],commission=native["fees"][str(oid)],
+                                     price=float(value/outcome["filled"]) if outcome["filled"] else None))
         actual=[{name:o[name] for name in ("security","action","amount","filled","pindex","side",
                                             "match_time","status","commission","price")} for o in data["orders"]]
         for order in actual:

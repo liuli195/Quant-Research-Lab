@@ -47,6 +47,9 @@ def diagnostic(request, timeout=120, worker="scripts.research.guard_cli", checkp
     from .local_quant_research.runner import _v2_environment
 
     scripts = Path(__file__).resolve().parents[1]
+    if request.get("jq_fill_precision") and (
+            request.get("m09") != "accounts" or request.get("scenario", {}).get("project_id") != "strategy-004"):
+        raise ValueError("成交精度对照需要 strategy-004 分户场景")
     base, files = (None, []) if request.get("m09") == "accounts" else code_files()
     if "m09" in request:
         home = project_root() / "joinquant/strategies/strategy-004/research"

@@ -708,3 +708,36 @@ def test_prepare_record_date(tmp_path, monkeypatch):
     h.call("2024-01-02","15:30")
     p = h.g.last_row["platform"]
     assert h.g.book.quantity()[1] > 0 and p["verified"] and p["bridge"]["platform_dividend"] == 0
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_precision_scope(tmp_path, legacy):
+    case = tmp_path/"legacy.json"
+    case.write_text(json.dumps(dict(project_id="m09", scenario_id="case-1")))
+    args = ["--scenario", case] if legacy else []
+    result = cli(tmp_path, "guard-run", "--m09", "--start", "2024-01-02", "--until", "2024-01-02",
+                 "--snapshot", "unused", "--jq-fill-precision", "--out", tmp_path/"none.json",
+                 *args, entry=LOCAL, status=2)
+    assert "strategy-004" in result["reason"]
+
+
+def test_raw_difference(monkeypatch):
+    monkeypatch.syspath_prepend(str(SKILL))
+    from scripts.research.parity import compare_records
+    day = "2024-01-02"
+    account = dict(equity=100, performance_value=1, gross_annualized=0, net_annualized=0, protection_value=1)
+    local = dict(request={}, config=dict(parameters=dict(FastWindow=1, SlowWindow=2, Own=100), universe=[]),
+                 daily=[dict(day=day, quotes=[], initial=dict(signal_date="2023-12-29"), account=account,
+                             plan=1, orders=[dict(qty=100)])])
+    close = dict(day=day, raw_quotes=[], account=account, platform=dict(verified=True, cash=100,
+                 total_value=100, quantities=[]), requests=[], outcomes=[], plan=1.0000000001, orders=[])
+    rows = dict(events=[dict(event="prepare", payload=dict(preview=local["daily"][0]["initial"])),
+                        dict(event="open", payload=dict(day=day)), dict(event="close", payload=close)])
+    platform = {day:dict(balances=[dict(cash=100,total_value=100)], results=[dict(returns=0)],
+                         positions=[], orders=[])}
+    report = compare_records(local, rows, platform, 100)
+    assert dict(day=day, field="orders[0]", local=dict(qty=100), cloud="<missing>") in report["differences"]
+    close["orders"] = local["daily"][0]["orders"]
+    report = compare_records(local, rows, platform, 100)
+    assert not report["summary"]["consistent"]
+    assert report["differences"] == [dict(day=day, field="plan", local=1, cloud=close["plan"])]
