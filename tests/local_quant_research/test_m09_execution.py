@@ -20,6 +20,7 @@ def check_total_path(rows):
     from datetime import date
     from collections import defaultdict
     prior_assets, prior_debt, prior_paid, value = 800000., 0., 0., 1.
+    before = 1.
     previous = None
     sold = collected = arrears = cleared = False
     accrued = 0.
@@ -48,6 +49,7 @@ def check_total_path(rows):
         collected |= paid > .005
         gross = capital + prior_debt - opening["debt"] + paid
         assert gross == pytest.approx(account["opening_assets"],abs=.00001)
+        before *= gross/prior_assets
         value *= (gross-cost)/prior_assets
         owed = defaultdict(float)
         for j, principal, _, _, interest, _ in opening["contracts"]:
@@ -58,6 +60,7 @@ def check_total_path(rows):
             if trade["method"] == "finance":
                 capital += trade["amount"]
             loss = (trade["price"]-quotes[j][0])*trade["qty"] + trade["fee"]
+            before *= (capital-loss)/capital
             value *= (capital-loss)/capital
             capital -= loss
             if trade["qty"] < 0 and trade["owner"] == 1:
@@ -79,7 +82,17 @@ def check_total_path(rows):
                 capital -= repayment
         change = sum(n*(p[1]-p[0]) for holdings in account["positions"]
                      for n,p in zip(holdings,quotes,strict=True))
+        before *= (capital+change)/capital
         value *= (capital+change)/capital
+        assert account["gross_value"] == pytest.approx(before,abs=1e-9)
+        span = (day-date.fromisoformat(rows[0]["day"])).days+1
+        if span>=365:
+            a,b=before**(365/span)-1,value**(365/span)-1
+            assert account["gross_annualized"]==pytest.approx(a,abs=1e-9)
+            assert account["net_annualized"]==pytest.approx(b,abs=1e-9)
+            assert account["annualized_gap_pp"]==pytest.approx(100*(a-b),abs=1e-8)
+        else:
+            assert all(account[k] is None for k in ("gross_annualized","net_annualized","annualized_gap_pp"))
         assert account["performance_value"] == pytest.approx(value,abs=1e-9), day
         prior_assets, prior_debt, prior_paid = account["assets"], account["debt"], account["paid"][1]
         previous = day
@@ -179,6 +192,9 @@ def test_no_market_exposure(market):
     data = run(root, source, "--m09", "--scenario", selected, end="2024-01-05")
     assert all(not row["orders"] for row in data["daily"])
     metrics = data["summary"]
+    assert metrics["gross_annualized"] is metrics["net_annualized"] is None
+    assert metrics["annualized_gap_pp"] is None and metrics["gross_return"]==0.
+    assert all(r["account"]["gross_value"]==1. for r in data["daily"])
     assert metrics["max_drawdown"] == metrics["net_return"] == metrics["annualized_volatility"] == 0.
     assert all(metrics[k] is None for k in ("annualized","sharpe","sortino","calmar"))
 
@@ -286,7 +302,14 @@ def test_same_market(market, repo_root, monkeypatch,ceiling):
               if r["plan"]["opening"]["due"][1] > r["plan"]["opening"]["paid"][1]+.005]
     assert any(b["capacity"]>0 and b["cash"][1] < .005 for b in unpaid)
     assert math.prod(1+y["net_return"] for y in metrics["annual"].values()) == pytest.approx(nav[-1])
+    assert metrics["net_annualized"]==metrics["annualized"]
+    assert metrics["gross_return"]==pytest.approx(rows[-1]["account"]["gross_value"]-1)
+    assert math.prod(1+y["gross_return"] for y in metrics["annual"].values())==pytest.approx(1+metrics["gross_return"])
     for year, result in metrics["annual"].items():
+        last=next(r["account"] for r in reversed(rows) if r["day"].startswith(year))
+        for field in ("gross_annualized","net_annualized","annualized_gap_pp"):
+            assert result[field]==last[field]
+            assert metrics[field]==rows[-1]["account"][field]
         factors = [1+r for row,r in zip(rows,changes,strict=True) if row["day"].startswith(year)]
         assert result["net_return"] == pytest.approx(math.prod(factors)-1)
     risk = statistics.stdev(changes)*math.sqrt(252)
@@ -399,6 +422,9 @@ def test_same_market(market, repo_root, monkeypatch,ceiling):
                           platform=stats["total"]+startup,offline=stats)))
     for row,balance,result in zip(rows,tables["balances"],tables["results"],strict=True):
         account=row["account"]
+        for key in ("gross_value","performance_value","gross_annualized","net_annualized","annualized_gap_pp"):
+            compare(balance[key],account[key],row["day"]+"."+key)
+            compare(result[key],account[key],row["day"]+"."+key)
         compare(balance["equity"],account["equity"],row["day"])
         compare(result["returns"],account["performance_value"]-1,row["day"])
         compare(balance["cash"],sum(account["cash"]),row["day"])
@@ -407,3 +433,9 @@ def test_same_market(market, repo_root, monkeypatch,ceiling):
         for c,n in zip(host.g.cfg.codes,qs,strict=True) if n]
     assert [(p["time"],p["pindex"],p["security"],p["qty"]) for p in tables["orders"]]==[
         (r["day"],o["owner"],o["symbol"],o["qty"]) for r in rows for o in r["orders"]]
+    from test_m09_platform import archive_and_query
+    dest=root/"archive"
+    dest.mkdir()
+    raw=journal.read_bytes()
+    start=json.loads(raw.splitlines()[0])["current_dt"][:10]
+    archive_and_query(repo_root,dest,host,raw,[start]+[r["day"] for r in rows])

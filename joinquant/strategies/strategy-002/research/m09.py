@@ -193,7 +193,7 @@ class Accounts:
         self.interest = [0., 0.]
         self.paid = [0., 0.]
         self.due = [0., 0.]
-        self.last = None
+        self.last = self.inception = None
         self.payment_tails = []
         self.rights = []
         self.guard = Protection(cfg)
@@ -510,7 +510,13 @@ class Accounts:
         alert = None if not self.frozen else ("risk" if ratio <= self.cfg.Danger else "warning")
         if self.maturing() > .005:
             alert = "overdue" if any(x[3] <= signal["day"] for x in self.loans) else "maturity"
+        self.inception = self.inception or self.last
+        days = (self.last-self.inception).days+1
+        gross_rate = self.nav**(365./days)-1 if days>=365 else None
+        net_rate = self.performance**(365./days)-1 if days>=365 else None
         return dict(performance_value=self.performance, opening_assets=self.open_assets,
+                    gross_value=self.nav, gross_annualized=gross_rate, net_annualized=net_rate,
+                    annualized_gap_pp=(gross_rate-net_rate)*100 if days>=365 else None,
                     dividends=settled, pending=sum(x[2] for x in self.rights), cash=self.cash[:],
                     positions=deepcopy(self.pos), assets=assets, equity=equity,
                     debt=self.debt(), interest=accrued, paid=self.paid[:], due=self.due[:],

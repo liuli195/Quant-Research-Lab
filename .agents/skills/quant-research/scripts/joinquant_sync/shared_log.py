@@ -4,6 +4,7 @@ import ast
 import hashlib
 import json
 import math
+from datetime import date
 import re
 from pathlib import Path, PurePosixPath
 
@@ -13,6 +14,9 @@ DIRECT_EDITS = {
     "40b81dff6c0c6c148c18b8f4a6d4c58146a3d8fc95dc1a76900c57bf2e81dfd0": "2026-12-24",
     "dd5af9fd301d3792e3a2eefb3f6d225e4082f2afa53bb0a5934a33ef67a91dd0": "2026-12-24",
 }
+
+
+NATIVE_VERSIONS = ("M09/3", "M09/4", "M09/5")
 
 
 def sha(data):
@@ -60,7 +64,7 @@ def bind(writer, history, current, start, owner):
         or "import JQAuditLog as jq_logger" not in current
     ):
         raise ValueError("unbound live audit upgrade")
-    if meta.get("JQ_NATIVE_AUDIT") in ("M09/3", "M09/4"):
+    if meta.get("JQ_NATIVE_AUDIT") in NATIVE_VERSIONS:
         path = meta.get("JQ_LIVE_LOG","")
         if (not re.fullmatch(r"jq93[a-zA-Z0-9]+\.jsonl",path) or "UNSET" in path
                 or path==writer["path"] or writer.get("shared")!=meta
@@ -138,7 +142,7 @@ def check_rows(raw, writer, start):
                 ):
                     raise ValueError("missing first activation")
                 start = day
-    if meta.get("JQ_NATIVE_AUDIT") in ("M09/3", "M09/4"):
+    if meta.get("JQ_NATIVE_AUDIT") in NATIVE_VERSIONS:
         if json.loads(lines[0]).get("schema") != meta["JQ_NATIVE_AUDIT"]:
             raise ValueError("wrong native audit version")
         if live and json.loads(lines[0]).get("owner")!=writer.get("owner"):
@@ -184,11 +188,27 @@ def replay(raw, writer, start, end, final_balance=None):
     return restore_daily(raw)
 
 
+def checked_rates(account, day, start):
+    days = (date.fromisoformat(day)-date.fromisoformat(start)).days+1
+    gross, net = account["protection_value"], account["performance_value"]
+    before = gross**(365/days)-1 if days>=365 else None
+    after = net**(365/days)-1 if days>=365 else None
+    fields = dict(gross_value=gross,performance_value=net,gross_annualized=before,
+                  net_annualized=after,annualized_gap_pp=100*(before-after) if days>=365 else None)
+    for key,target in fields.items():
+        actual = account.get(key)
+        if key not in account or (actual is not None if target is None else
+                type(actual) not in (int,float) or not math.isfinite(actual) or
+                not math.isclose(actual,target,rel_tol=1e-12,abs_tol=1e-12)):
+            raise ValueError("invalid total performance: "+key)
+    return {key:account[key] for key in fields}
+
+
 def restore_daily(raw, active=False):
     rows = [json.loads(x) for x in raw.splitlines()]
     first, last = rows[0], rows[-1]
     running = active and last["event"] != "run_end"
-    if first.get("schema") not in ("M09/3", "M09/4") or (not running and last["event"] != "run_end") or not raw.endswith(b"\n"):
+    if first.get("schema") not in NATIVE_VERSIONS or (not running and last["event"] != "run_end") or not raw.endswith(b"\n"):
         raise ValueError("incomplete daily log")
     cfg = json.loads(first["config_json"])
     codes = cfg["universe"]
@@ -251,9 +271,14 @@ def restore_daily(raw, active=False):
                 if not (math.isfinite(net) and net > 0 and math.isclose(net, expected, rel_tol=1e-12)):
                     raise ValueError("performance value mismatch")
                 previous_nav, previous_interest = nav, account["interest"]
-            results.append(dict(time=day, returns=net-1, **identity))
+            fields = {}
+            if first["schema"]=="M09/5":
+                fields = checked_rates(account,day,results[0]["time"] if results else day)
+            elif any(k in account for k in ("gross_value","gross_annualized","net_annualized","annualized_gap_pp")):
+                raise ValueError("mixed performance versions")
+            results.append(dict(time=day, returns=net-1, **fields, **identity))
             balances.append(dict(time=day,total_value=account["assets"],net_value=net,
-                                 equity=account["equity"],cash=cash,debt=account["debt"], **identity))
+                                 equity=account["equity"],cash=cash,debt=account["debt"], **fields, **identity))
             fills = iter(body["orders"])
             for (leg, oid), outcome in zip(body["requests"],body["outcomes"],strict=True):
                 size = outcome["filled"]

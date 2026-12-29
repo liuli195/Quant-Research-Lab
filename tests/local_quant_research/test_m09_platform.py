@@ -85,7 +85,7 @@ def test_net_performance_archive():
     from scripts.joinquant_sync.shared_log import restore_daily
 
     # 100 -> 102, interest 1, draw 50, then +2%. Flat day only settles debt.
-    def read(version, first_value, repeat=False):
+    def read(version, first_value, repeat=False, update=None):
         cfg = dict(universe=["x"], parameters=dict(Own=100))
         lines = [dict(event="run_start", schema=version, config_json=json.dumps(cfg))]
         for i, day in enumerate(("2025-12-31", "2026-01-05")):
@@ -98,6 +98,10 @@ def test_net_performance_archive():
             book = dict(assets=cash, equity=104.04, debt=0 if i else 50, cash=[cash],
                         interest=[0,1], positions=[[0]], pending=0, opening_assets=155.04 if i else 102,
                         protection_value=1.0404)
+            if version=="M09/5":
+                book.update(gross_value=1.0404,gross_annualized=None,net_annualized=None,annualized_gap_pp=None)
+                if update:
+                    update(book)
             if first_value is not None:
                 book["performance_value"] = 1.0302 if i else first_value
             close = dict(account=book, day=day, quotes=[[0,0,0]], requests=[], outcomes=[], orders=[])
@@ -106,6 +110,11 @@ def test_net_performance_archive():
             lines.append(dict(event="day", current_dt=day, data=data))
         return restore_daily(("\n".join(map(json.dumps, lines))+"\n").encode(), active=True)
 
+    assert read("M09/5",1.0302)["results"][0]["gross_value"]==1.0404
+    for change in (lambda b:b.pop("net_annualized"),lambda b:b.update(gross_value=1.04),
+                   lambda b:b.update(annualized_gap_pp=0.),lambda b:b.update(gross_annualized=.3)):
+        with pytest.raises(ValueError):
+            read("M09/5",1.0302,update=change)
     assert [d["returns"] for d in read("M09/4",1.0302)["results"]] == pytest.approx([.0302,.0302])
     assert read("M09/3",None)["results"][0]["returns"] == pytest.approx(.0404)
     for version, basis in (("M09/3","own_equity"), ("M09/4","total_after_interest")):
@@ -626,7 +635,7 @@ def test_replay_partial(repo_root,monkeypatch,tmp_path,live):
 
 def archive_example(repo_root,monkeypatch,tmp_path,live=False,legacy=False,missing_return=False):
     import json
-    from scripts.joinquant_sync import shared_log, archive, sync_pipeline, query
+    from scripts.joinquant_sync import shared_log
     h=Host(repo_root,monkeypatch)
     h.context.run_params.type="sim_trade" if live else "full_backtest"
     h.prepare("2025-12-30")
@@ -645,12 +654,18 @@ def archive_example(repo_root,monkeypatch,tmp_path,live=False,legacy=False,missi
     if not live:
         h.app["on_strategy_end"](h.context)
     raw=h.files[h.g.audit_path].encode()
+    archive_and_query(repo_root,tmp_path,h,raw,["2025-12-29",day],live,legacy,missing_return)
+
+
+def archive_and_query(repo_root,tmp_path,h,raw,days,live=False,legacy=False,missing_return=False):
+    import json
+    from scripts.joinquant_sync import shared_log, archive, sync_pipeline, query
+    start,day=days[0],days[-1]
     code=(repo_root/"joinquant/strategies/strategy-002/research/m09_joinquant.py").read_text(encoding="utf8").replace("jq93UNSET.jsonl",h.g.audit_path)
-    start="2025-12-29"
     target=dict(status="done",page_ordinal="1",detail_url="https://www.joinquant.com/algorithm/backtest/detail?backtestId=offline",date_range=start+" "+day,fence=dict(before_sha256="a"*64,after_sha256="a"*64),collection_fence=dict(collection_before_sha256="b"*64,collection_after_sha256="b"*64))
-    browser=dict(code=code,source_raw=code.encode(),official_summary=b"day\n1\n2\n",normal_log=b"",normal_log_status="complete",normal_log_rows=0,normal_log_raw_pages=[dict(offset=0,response=dict(data=dict(logArr=[])))])
-    bundle=dict(params=dict(start_date=start,end_date=day),status="done",results=[dict(time=d,returns=0.) for d in (start,day)],
-        balances=[dict(time=d,total_value=100.,cash=12.) for d in (start,day)],
+    browser=dict(code=code,source_raw=code.encode(),official_summary=("day\n"+"".join(str(i+1)+"\n" for i in range(len(days)))).encode(),normal_log=b"",normal_log_status="complete",normal_log_rows=0,normal_log_raw_pages=[dict(offset=0,response=dict(data=dict(logArr=[])))])
+    bundle=dict(params=dict(start_date=start,end_date=day),status="done",results=[dict(time=d,returns=0.) for d in days],
+        balances=[dict(time=d,total_value=100.,cash=12.) for d in days],
         orders=[],positions=[],records=[],risk=dict(alpha=0.),period_risks={})
     if missing_return=="date":
         for i,record in enumerate(bundle["balances"]):
@@ -673,7 +688,7 @@ def archive_example(repo_root,monkeypatch,tmp_path,live=False,legacy=False,missi
         target.update(status="active",local_id="1")
         dest=tmp_path/"object"
         sync_pipeline.commit_simulation_evidence(dest,tmp_path/"stage",target,browser,research,writer)
-        assert query.query_rows(dest/"manifest.json","audit_orders")==rows
+        assert query.query_rows(dest/"manifest.json","audit_orders")==shared_log.restore_daily(raw,active=True)["orders"]
         return
     if legacy:
         code='JQ_AUTO_AUDIT_TOKEN="offline"\nJQ_AUTO_AUDIT_DIR="jq_auto_audit"\ndef audit_event(): write_file()'
@@ -693,7 +708,9 @@ def archive_example(repo_root,monkeypatch,tmp_path,live=False,legacy=False,missi
         archive.verify_existing_manifest(tmp_path)
         return
     for key,values in shared_log.restore_daily(raw).items():
-        assert query.query_rows(path,"audit_"+key)==values
+        if len(days)>100 and key not in ("results","balances"):
+            continue
+        assert query.query_rows(path,"audit_"+key,limit=max(1,len(values)))==values
 
 
 def test_bad_write(repo_root,monkeypatch):
@@ -1023,3 +1040,14 @@ def test_next_lot_funding_proof():
             assert cap==6 and lots[2]==34
             left-=sum(debt)-debt[source]-sum(x[1] for x in c["contracts"] if x[0]!=source)
             assert left<0
+
+def test_annual_boundary(repo_root,monkeypatch):
+    m=Host(repo_root,monkeypatch).app["m09"]
+    b=m.Accounts(cfg=m.Settings({"parameters":{"BankRate":0.}}))
+    prices=[1.]*6
+    for day in ("2025-01-01","2025-12-30","2025-12-31"):
+        b.begin(day,[])
+        b.open(prices)
+        row=b.finish(prices,dict(day=day))
+        for key in ("gross_annualized","net_annualized","annualized_gap_pp"):
+            assert row[key]==(0. if day=="2025-12-31" else None)
