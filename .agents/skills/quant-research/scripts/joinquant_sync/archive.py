@@ -47,7 +47,7 @@ class EvidenceMismatch(IntegrityError):
         super().__init__(message)
         self.difference = dict(field=field, expected=expected, actual=actual, day=day)
         if day is None:
-            self.difference["date_reason"] = "分页证据不足，无法确定缺失记录对应的交易日"
+            self.difference["date_reason"] = "汇总信息无法确定缺失记录对应的交易日"
 
 
 class ObjectLocked(RuntimeError):
@@ -607,7 +607,8 @@ def _verify_manifest_document(
     validate_contents: bool = True,
 ) -> None:
     if validate_contract:
-        _validate_manifest_contract(manifest)
+        # Compare verified session dates before reporting a less specific total.
+        _validate_manifest_contract(manifest, defer_summary=validate_contents)
     if manifest.get("schema_version") != 1:
         raise IntegrityError("unsupported manifest schema")
     gate = manifest.get("gate")
@@ -632,6 +633,7 @@ def _verify_manifest_document(
         _verify_convenience_pointers(object_dir, manifest)
     if validate_contract and validate_contents:
         _verify_run_contents(object_dir, manifest)
+        _verify_summary_count(manifest)
 
 
 def _read_json_gzip(path: Path) -> object:
@@ -1032,7 +1034,24 @@ def _verify_normal_log(object_dir: Path, dataset: dict[str, object]) -> None:
     if status not in {"complete", "capped_free"}:
         raise IntegrityError("normal log status is invalid")
     raw_pages = _read_json_gzip(_object_path(object_dir, str(page_items[0]["path"])))
-    if not isinstance(raw_pages, list) or not raw_pages:
+    if not isinstance(raw_pages, list):
+        raise IntegrityError("normal log raw pages are invalid")
+    pagination = dataset.get("pagination")
+    if not isinstance(pagination, dict):
+        raise IntegrityError("normal log pagination evidence is missing")
+    page_summary = pagination.get("pages")
+    if isinstance(page_summary, int):
+        page_count_matches = page_summary == len(raw_pages)
+    elif isinstance(page_summary, list):
+        page_count_matches = len(page_summary) == len(raw_pages)
+    else:
+        page_count_matches = False
+    if not page_count_matches:
+        raise EvidenceMismatch(
+            "normal log pagination evidence mismatch", "normal_log.pagination.pages",
+            len(page_summary) if isinstance(page_summary, list) else page_summary, len(raw_pages),
+        )
+    if not raw_pages:
         raise IntegrityError("normal log raw pages are invalid")
     blocked = False
     covered_offsets: set[int] = set()
@@ -1074,21 +1093,6 @@ def _verify_normal_log(object_dir: Path, dataset: dict[str, object]) -> None:
             covered_offsets.add(offset)
     if covered_offsets != set(archived_by_offset):
         raise IntegrityError("normal log raw pages do not match archived rows")
-    pagination = dataset.get("pagination")
-    if not isinstance(pagination, dict):
-        raise IntegrityError("normal log pagination evidence is missing")
-    page_summary = pagination.get("pages")
-    if isinstance(page_summary, int):
-        page_count_matches = page_summary == len(raw_pages)
-    elif isinstance(page_summary, list):
-        page_count_matches = len(page_summary) == len(raw_pages)
-    else:
-        page_count_matches = False
-    if not page_count_matches:
-        raise EvidenceMismatch(
-            "normal log pagination evidence mismatch", "normal_log.pagination.pages",
-            len(page_summary) if isinstance(page_summary, list) else page_summary, len(raw_pages),
-        )
     if (
         pagination.get("cumulative_rows") != len(rows)
         or pagination.get("terminal") is not (status == "complete")
@@ -1379,7 +1383,7 @@ def _verify_run_contents(object_dir: Path, manifest: dict[str, object]) -> None:
     _verify_performance_profile(object_dir, performance_profile, code_text)
 
 
-def _validate_manifest_contract(manifest: dict[str, object]) -> None:
+def _validate_manifest_contract(manifest: dict[str, object], *, defer_summary=False) -> None:
     required = (
         "schema_version",
         "object",
@@ -1564,15 +1568,19 @@ def _validate_manifest_contract(manifest: dict[str, object]) -> None:
                     raise IntegrityError(
                         f"manifest dataset lacks terminal evidence: {name}"
                     )
-        if (
-            kind == "backtest"
-            and status == "done"
-            and (
-                datasets["official_summary"].get("rows")
-                != datasets["results"].get("rows")
-            )
-        ):
-            raise IntegrityError("official summary row count drift")
+        if not defer_summary:
+            _verify_summary_count(manifest)
+
+
+def _verify_summary_count(manifest):
+    obj = manifest["object"]
+    if obj["kind"] == "backtest" and obj["status"] == "done":
+        datasets = manifest["datasets"]
+        expected = datasets["official_summary"].get("rows")
+        actual = datasets["results"].get("rows")
+        if expected != actual:
+            raise EvidenceMismatch("official summary row count drift", "official_summary/results.rows",
+                                   expected, actual)
 
 
 def _verify_convenience_pointers(object_dir: Path, manifest: dict[str, object]) -> None:

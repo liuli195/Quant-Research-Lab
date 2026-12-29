@@ -625,6 +625,8 @@ def test_same_session_inputs(allocation,repo_root,monkeypatch,tier,request):
     target,browser,research=archive_and_query(repo_root,folder,host,host.log.encode(),["2023-12-29",START],prepared=prepared)
     target.update(name="004-offline",aliases=["offline"])
     target["detail_url"]=target["detail_url"].replace("=offline","="+prepared["token"][4:36])
+    browser.update(normal_log=b'{"offset":0,"text":"line"}\n',normal_log_rows=1,
+                   normal_log_raw_pages=[dict(cursor=0,response=dict(data=dict(logArr=["line"])))])
     browser.update(performance_profile_surface_supported=True,performance_profile=b"Timer unit: 1 s\nTotal time: 1 s\nLine #")
     if tier==2:
         research["bundle"]["orders"][0]["price"]+=.1
@@ -692,10 +694,17 @@ def test_same_session_inputs(allocation,repo_root,monkeypatch,tier,request):
     assert missing["field"]=="orders.pagination.terminal" and missing["expected"] and not missing["actual"]
     assert missing["day"] is None and missing["date_reason"]
     doc=json.loads(original)
-    doc["datasets"]["normal_log"]["pagination"]["pages"]=2
+    normal=doc["datasets"]["normal_log"]
+    if tier==1:
+        normal["pagination"]["pages"]=2
+    else:
+        for i,item in enumerate(normal["files"]):
+            if item["format"]=="json.gz":
+                normal["files"][i]=pipeline._gzip_record(b"[]",folder/"raw/normal-log-pages-test.json.gz",folder,"json.gz")
     raw.write_bytes(json.dumps(doc).encode())
     pages=failed("pages")
-    assert (pages["field"],pages["expected"],pages["actual"])==("normal_log.pagination.pages",2,1),pages
+    assert (pages["field"],pages["expected"],pages["actual"])==("normal_log.pagination.pages",3-tier,2-tier),pages
+    assert pages["day"] is None and pages["date_reason"]
     raw.write_bytes(original)
     # Separate evidence with unchanged row count and a missing session.
     good=folder
@@ -705,7 +714,10 @@ def test_same_session_inputs(allocation,repo_root,monkeypatch,tier,request):
             "orders","positions","balances","results","records","risk","period_risks"))))
     doc=json.loads(original)
     bundle=json.loads(research["raw"])
-    bundle["results"][1]["time"]="2023-12-29 15:01:00"
+    if tier==1:
+        bundle["results"][1]["time"]="2023-12-29 15:01:00"
+    else:
+        bundle["results"].pop()
     pipeline._stage_structured(folder,bundle,doc["datasets"])
     doc["research_response"],_=pipeline._stage_research_response(
         folder,dict(raw=json.dumps(bundle).encode()),doc["datasets"])
