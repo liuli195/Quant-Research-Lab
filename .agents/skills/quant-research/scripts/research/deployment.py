@@ -20,7 +20,7 @@ def identity(base, scenario, run, study):
 
 
 def inspect_module(tree, protected):
-    sensitive = re.compile(r"password|api_?key|webhook|token|cookie|credential|secret", re.I)
+    sensitive = re.compile(r"password|api_?key|authorization|bearer |webhook|token|cookie|credential|secret", re.I)
     plain = {id(line.targets[0]) for line in tree.body
              if isinstance(line, ast.Assign) and len(line.targets)==1}
     for node in ast.walk(tree):
@@ -32,7 +32,7 @@ def inspect_module(tree, protected):
         if isinstance(node, ast.Attribute) and isinstance(node.ctx,ast.Store) and sensitive.search(node.attr):
             raise ValueError("private source attribute")
         if isinstance(node, ast.Constant) and isinstance(node.value,str):
-            if sensitive.search(node.value) or "open.feishu.cn/open-apis/bot" in node.value:
+            if sensitive.search(node.value.replace("-", "_")) or "open.feishu.cn/open-apis/bot" in node.value:
                 raise ValueError("private source setting")
 
 

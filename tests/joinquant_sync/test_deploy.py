@@ -158,7 +158,7 @@ def test_missing_rules_and_mixed_plan(tmp_path):
     cli(tmp_path,"expand","--baseline",tmp_path/"clean.json","--axis","parameters.FastWindow=[200]",entry=LOCAL,status=2)
     src = home/"m09_joinquant.py"
     original = src.read_text("utf8")
-    for n, line in enumerate(["g.api_key='sample'","AUTH=dict(api_key='sample')","AUTH={'service_api_key':'sample'}","API_KEY='sample'", "BACKTEST_NOTIFY: str = 'all'"]):
+    for n, line in enumerate(["HEADERS={'X-API-Key':'sample'}","g.api_key='sample'","AUTH=dict(api_key='sample')","AUTH={'service_api_key':'sample'}","API_KEY='sample'", "BACKTEST_NOTIFY: str = 'all'"]):
         src.write_bytes((original+"\n"+line+"\n").encode())
         assert cli(tmp_path,"backtest","prepare","--run","bad"+str(n),"--project",home/"deployment.json",
                    "--scenario",tmp_path/"clean.json","--account","offline","--study","compare",status=2)["reason"]
