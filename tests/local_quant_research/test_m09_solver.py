@@ -24,11 +24,16 @@ def opening(repo_root, monkeypatch, prices, weights, cash, cap, **settings):
     return host, day
 
 
-def test_cash_first(repo_root, monkeypatch):
+def conversion_example(repo_root, monkeypatch, cap):
     # A 50 cash-only lot, a 140 eligible lot and three existing 100 lots.
     host, day = opening(repo_root, monkeypatch, [.5,1.4,1.,1.,1.,1.],
-                        [51/510,141/510,318/510,0,0,0], 0, 210)
+                        [51/510,141/510,318/510,0,0,0], 0, cap)
     host.g.book.pos[1][2] = 300
+    return host, day
+
+
+def test_cash_first(repo_root, monkeypatch):
+    host, day = conversion_example(repo_root, monkeypatch, 210)
     host.call(day, "open")
     assert [(o["j"],o["qty"]) for o in host.g.plan["orders"]] == [
         (2,-200),(0,100),(1,100),(2,200)]
@@ -51,10 +56,8 @@ def independent_lots(cap):
 
 @pytest.mark.parametrize("cap", [190,199,200,210,240,270])
 def test_independent_integer_model(repo_root, monkeypatch, cap):
-    host, day = opening(repo_root, monkeypatch, [.5,1.4,1.,1.,1.,1.],
-                        [51/510,141/510,318/510,0,0,0], 0, cap)
+    host, day = conversion_example(repo_root, monkeypatch, cap)
     b = host.g.book
-    b.pos[1][2] = 300
     b.weights = host.g.weekly
     b.begin(day, [])
     prices = [.5,1.4,1.,1.,1.,1.]
@@ -103,3 +106,39 @@ def test_payment_and_lot_oracle(repo_root, monkeypatch):
                 for leg in orders:
                     b.fill(leg)
                 assert (b.debt(),b.cash[1],b.paid[1],b.locked[1]) == (borrowed,cash,bill+10,100)
+
+
+def test_only_fee_missing(repo_root, monkeypatch):
+    host, day = opening(repo_root, monkeypatch, [1.]*6,[.18,.82,0,0,0,0],100,200)
+    host.g.cfg.Minimum = 5.
+    host.g.book.pos[1][1] = 400
+    host.call(day,"open")
+    assert not any(o["qty"] < 0 for o in host.g.plan["orders"])
+
+
+@pytest.mark.parametrize("paused,expected", [(False,2),(True,1)])
+def test_merged_sales(repo_root,monkeypatch,paused,expected):
+    host, day = opening(repo_root,monkeypatch,[1.]*6,[.5,.25,.25,0,0,0],0,1000)
+    b = host.g.book
+    b.cfg.Minimum = 5.
+    b.cfg.haircuts[2] = .8
+    b.begin(day, [])
+    b.cash = [20., 0.]
+    b.pos[1][1:3] = [400,400]
+    b.weights = host.g.weekly
+    b.open([1.]*6)
+    bars = [[1.,1.,0,2.,.1] for _ in range(6)]
+    # Sell two lots of each, but proceeds are 390 after fees.
+    # A buy at the upper limit cannot be used for a round trip.
+    if paused:
+        bars[2][3] = 1.
+
+    orders,_,ok = host.app["m09"].attempt(b,bars,800)
+    assert ok
+    assert [(o["j"],o["qty"]) for o in orders] == [
+        (1,-300 if expected==1 else -200),(2,-200 if expected==1 else -300),
+        (0,400),(expected,100)]
+    for leg,credit in zip(orders,[295 if expected==1 else 195,490,85,80],strict=True):
+        b.fill(leg)
+        assert leg["fee"] == 5 and b.cash == [20,credit]
+    assert b.debt() == 100

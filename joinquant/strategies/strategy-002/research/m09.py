@@ -476,7 +476,19 @@ def plan_sales_for_cash(account, book, bars, needed, orders):
     if not required:
         return None
     cash_only = [0 if cfg.items[j]["finance"] else q for j,q in enumerate(needed)]
-    if purchases(deepcopy(book), prices, cash_only, []):
+    # Do not churn to finance a fee. Respect indivisible lots per wallet
+    # and the same cash-first order as the actual purchase pass.
+    wallets = book.cash[:]
+    for j in purchase_order(book):
+        remaining = cash_only[j]//cfg.lots[j]
+        cost = prices[j]*(1+cfg.Slippage)*cfg.lots[j]
+        for owner in (ORDINARY,CREDIT):
+            take = min(remaining,int(wallets[owner]/cost))
+            remaining -= take
+            wallets[owner] -= take*cost
+        if remaining:
+            break
+    else:
         return None
 
     mandatory = {(x["j"],x["owner"]): -x["qty"] for x in orders}
@@ -535,7 +547,7 @@ def plan_sales_for_cash(account, book, bars, needed, orders):
         # Each row bounds margin required after financing the final purchase.
         # Paying debt locks principal for the day. Never credit its reuse.
         if (book.cash[ORDINARY] or any(o==ORDINARY for j,o in group)
-                or bill or room <= 0 or cfg.Margin < 1 or nominal <= cash):
+                or room <= 0 or cfg.Margin < 1 or nominal <= cash):
             return []
         return [(cfg.Margin-r, room-loss+sum(p*q*(1+slip)*max(0.,rate-r)
                                             for p,q,rate in zip(prices,needed,rates)),
@@ -543,6 +555,43 @@ def plan_sales_for_cash(account, book, bars, needed, orders):
 
     offsets = [sum(discounts[j]*min(x[1],prices[j]*x[2])
                    for x in book.loans if x[0]==j) for j in range(cfg.n)]
+
+    # Sale proceeds pay the bill before same-security loans. Raising any
+    # sale can only increase total payments. Recompute their lower bound
+    # at the low corner when a bill can redirect a mandatory sale.
+    prior_debt = [sum(x[1]+x[4] for x in account.loans if x[0]==j) for j in range(cfg.n)]
+    prior_net = [0.]*cfg.n
+    for order in orders:
+        if order["owner"] == CREDIT:
+            prior_net[order["j"]] = max(0.,order["amount"]-order["fee"])
+
+    def payments(group, amounts):
+        net = prior_net[:]
+        for key,x in zip(group,amounts):
+            if key[1] == CREDIT:
+                net[key[0]] += max(0.,proceeds(key,x))
+        due = bill
+        total = 0.
+        for amount,debt in zip(net,prior_debt):
+            total += min(amount,due+debt)
+            due = max(0.,due-amount)
+        return total
+
+    previously_paid = payments([],[])
+
+    def unsplit_possible(group, lower, widths, funding):
+        # With just one order per buy, each security must be entirely
+        # financed or entirely cash. Check all subset intervals, never
+        # assuming that cash can be split between accounts.
+        upper = lower[:]
+        for (j,o),width in zip(group,widths):
+            upper[j] += width
+        intervals = [(0.,0.)]
+        for j,value in enumerate(upper):
+            if value and cfg.items[j]["finance"]:
+                intervals += [(a+lower[j],b+value) for a,b in intervals
+                              if (a+lower[j])*(1+slip) <= facility+.001]
+        return any(b*(1+slip) >= funding-.001 for a,b in intervals)
 
     def search(group, count):
         nonlocal best
@@ -565,18 +614,30 @@ def plan_sales_for_cash(account, book, bars, needed, orders):
                 continue
             amounts = [v*l for v,l in zip(values,lo)]
             total = sum(amounts)
-            paid = max(0.,sum(min(d,max(0.,proceeds(k,x))) for k,x,d in zip(group,amounts,owed))-bill)
-            costs = 2*slip*total + cfg.Commission*(1+slip)*(nominal+total)
+            paid = payments(group,amounts)-previously_paid
+            costs = 2*slip*total
+            costs += sum(x*(1-slip)-proceeds(k,x) for k,x in zip(group,amounts))
+            # One minimum fee per distinct purchase, even when all buys
+            # of a security can be combined into a single order.
+            purchases_at_low = [p*q for p,q in zip(prices,needed)]
+            for (j,o),x in zip(group,amounts):
+                purchases_at_low[j] += x
+            costs += sum(charge(j,x*(1+slip),False,cfg)
+                         for j,x in enumerate(purchases_at_low) if x)
             funding = nominal*(1+slip)-cash+paid+costs
             if funding > facility+.001:
                 continue
-            lower = max(total,(gap+paid-bill)/(1-slip))
-            if best and count == best[0][0] and lower > best[2]+.01:
+            minimum_turnover = max(total,(gap+paid)/(1-slip))
+            if best and count == best[0][0] and minimum_turnover > best[2]+.01:
                 continue
-            # Necessary final margin, even ignoring incremental sell fees
-            # and the loss of discount relief on old repaid loans.
+            if (best and (count == best[0][0] or
+                          (count+1 == best[0][0] and minimum_turnover > best[2]+.01))
+                    and not unsplit_possible(group,purchases_at_low,
+                                             [v*(h-l) for v,h,l in zip(values,hi,lo)],funding)):
+                continue
+            # Repaid loans lose the discount relief on their financed lots.
             offset = sum(offsets[k[0]] for k,x,d in zip(group,amounts,owed)
-                         if d and proceeds(k,x) >= d+.001)
+                         if d and proceeds(k,x) >= d+bill+.001)
             if any(factor*funding+costs+slip*nominal+offset > limit+sum(
                     c*v*h for c,v,h in zip(coeff,values,hi))+.001
                    for factor,limit,coeff in rows):

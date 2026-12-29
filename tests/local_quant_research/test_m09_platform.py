@@ -383,14 +383,18 @@ def test_bill_precedes_partial_same_security_repayment(repo_root, monkeypatch,ma
     bars = [[p,p,False,11.,9.] for p in prices]
     book.weights = [5856/7856,1000/7856,1000/7856,0,0,0]
     if mandatory:
-        book.weights = [5856/6856,1000/6856,0,0,0,0]
-    orders,_,ok = m.attempt(book,bars,6856 if mandatory else 7856)
+        # Principal alone must exceed the 979.50 left after the bill.
+        prices[0] = 9.80
+        bars[0][:2] = [9.80,9.80]
+        book.open(prices)
+        book.weights = [5880/6880,1000/6880,0,0,0,0]
+    orders,_,ok = m.attempt(book,bars,6880 if mandatory else 7856)
     assert ok and [x["qty"] for x in orders] == [-100,-100,100,100]+([] if mandatory else [100])
     for order in orders:
         book.fill(order)
     assert book.paid[1] == 15.
     assert book.loans[0][1] == pytest.approx(20.5 if mandatory else 14.)
-    assert book.cash[1] == pytest.approx(8.012 if mandatory else 3.012)
+    assert book.cash[1] == pytest.approx(4.01 if mandatory else 3.012)
 
 
 def test_bill_can_be_cleared_without_full_same_symbol_repayment(repo_root, monkeypatch):
