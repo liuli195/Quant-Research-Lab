@@ -340,6 +340,22 @@ def test_monthly_credit(repo_root, monkeypatch, case, expected):
         assert opening["debt"] == 200000.
 
 
+def check_budget(case, plan):
+    # The old 24-step bisection stopped inside the selected lot interval.
+    # Keep its orders and target lots, and now require the very top of it.
+    import math
+
+    def lots(amount):
+        return [int((amount*w/p-q)/100) for w,p,q in
+                zip(case["target"],case["prices"],case["positions"][1],strict=True)]
+
+    chosen = plan["budget"]
+    assert chosen >= case["budget"]
+    assert lots(chosen) == lots(case["budget"])
+    assert lots(math.nextafter(chosen,math.inf)) != lots(chosen)
+    assert plan["reduced_by"] == plan["original_budget"]-chosen
+
+
 def test_maturity_orders(repo_root, monkeypatch):
     """Six isolated opening snapshots from the two archived runs, no full backtest."""
     import json
@@ -365,7 +381,7 @@ def test_maturity_orders(repo_root, monkeypatch):
         print(day, case["cap"], elapsed)
         assert all(x["owner"]==1 for x in host.g.plan["orders"])
         assert [[x["j"], x["qty"], x["method"]] for x in host.g.plan["orders"]] == case["orders"]
-        assert host.g.plan["budget"] == pytest.approx(case["budget"], abs=.01)
+        check_budget(case,host.g.plan)
         assert elapsed < 2  # broad regression guard, not the production target
 
 
@@ -470,7 +486,7 @@ def test_archived_openings_local(repo_root, monkeypatch):
         row = data["daily"][0]
         assert all(x["owner"]==1 for x in row["orders"])
         assert [[x["j"],x["qty"],x["method"]] for x in row["orders"]] == case["orders"]
-        assert row["plan"]["budget"] == pytest.approx(case["budget"],abs=.01)
+        check_budget(case,row["plan"])
 
 
 @pytest.mark.parametrize("bill", [0., 50.])

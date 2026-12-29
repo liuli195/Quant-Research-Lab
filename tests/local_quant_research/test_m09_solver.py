@@ -143,3 +143,43 @@ def test_merged_sales(repo_root,monkeypatch,at_upper_limit,expected):
         b.fill(leg)
         assert leg["fee"] == 5 and b.cash == [20,credit]
     assert b.debt() == 100
+
+
+def test_budget_is_not_monotone(repo_root, monkeypatch):
+    host, day = opening(repo_root,monkeypatch,[1.,2.,5.,4.,1.,1.],
+                        [0,.15,.50,.35,0,0],600,1900, Margin=.25,
+                        Haircut_511090_XSHG=1., Haircut_512890_XSHG=1.,
+                        Haircut_513100_XSHG=1., Limit_513100_XSHG=100.)
+    host.call(day,"open")
+    plan = host.g.plan
+    # Enumerate all target vectors on the rational breakpoints. Only
+    # security three must be fully cash funded (400 > its limit of 100).
+    def affordable(amount):
+        cash = 600
+        targets = [amount*15//20000, amount*50//50000, amount*35//40000]
+        for count,unit in zip(targets,[200,500,400],strict=True):
+            paid = min(count,cash//unit)
+            cash -= paid*unit
+            if unit == 400 and paid != count:
+                return None
+        return targets
+
+    assert affordable(1250) is None and affordable(1500) == [1,1,1]
+    highest = max(x for x in range(2501) if affordable(x) is not None)
+    assert highest == 2285
+    assert [(o["j"],o["qty"]) for o in plan["orders"]] == [(1,100),(3,100),(2,200)]
+    assert 2285 < plan["budget"] < 2286
+    assert plan["original_budget"] == 2500 and plan["unspent"] == "funding"
+
+
+@pytest.mark.parametrize("cash,cap,expected", [(100,0,100),(50,50,0)])
+def test_cash_only_target(repo_root,monkeypatch,cash,cap,expected):
+    host,day = opening(repo_root,monkeypatch,[1.]*6,[1.,0,0,0,0,0],cash,cap,Margin=.25)
+    host.call(day,"open")
+    plan = host.g.plan
+    assert plan["original_budget"] == 100
+    assert sum(leg["qty"] for leg in plan["orders"]) == expected
+    if not expected:
+        assert plan["unspent"] == "funding" and plan["budget"] < 100
+    else:
+        assert plan["budget"] == 100 and "reduced_by" not in plan

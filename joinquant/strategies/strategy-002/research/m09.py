@@ -669,7 +669,46 @@ def plan_sales_for_cash(account, book, bars, needed, orders):
     return best[1] if best else None
 
 
-def attempt(account, bars, amount, liquidate=False, topup=False, cache=None, diagnostics=None):
+def lot_change(amount, weight, price, held, lot):
+    return int((amount*weight/price-held)/lot)*lot
+
+
+def lower_budget(account, prices, amount):
+    """Largest representable lower budget changing at least one target.
+
+    Lot counts are monotone even though feasibility is not. Across zero
+    the existing truncation rule gives the no-trade interval two sides.
+    """
+    candidate = 0.
+    for held,weight,price,lot in zip(account.quantity(),account.weights,prices,account.cfg.lots):
+        if weight <= 0:
+            continue
+        current = lot_change(amount,weight,price,held,lot)
+        if lot_change(candidate,weight,price,held,lot) >= current:
+            continue
+        boundary = (held+current-(lot if current <= 0 else 0))*price/weight
+        low,high = candidate,amount
+        probe = min(high,max(low,boundary))
+        # Invert the exact floating-point lot test. Only bisect a rounding
+        # ambiguity, never use success/failure to discard smaller targets.
+        while True:
+            if lot_change(probe,weight,price,held,lot) < current:
+                low = probe
+                adjacent = float(np.nextafter(low,high))
+                if lot_change(adjacent,weight,price,held,lot) >= current:
+                    break
+            else:
+                high = probe
+                adjacent = float(np.nextafter(high,low))
+                if lot_change(adjacent,weight,price,held,lot) < current:
+                    low = adjacent
+                    break
+            probe = low+(high-low)*.5
+        candidate = low
+    return candidate
+
+
+def attempt(account, bars, amount, liquidate=False, topup=False, diagnostics=None):
     book = deepcopy(account)
     orders, blocked = [], []
     prices = [r[0] for r in bars]
@@ -677,7 +716,7 @@ def attempt(account, bars, amount, liquidate=False, topup=False, cache=None, dia
     for j, held in enumerate(book.quantity()):
         price, _, paused, high, low = bars[j]
         lot = book.cfg.lots[j]
-        change = -held if liquidate else int((amount*book.weights[j]/price-held)/lot)*lot
+        change = -held if liquidate else lot_change(amount,book.weights[j],price,held,lot)
         if topup and change < 0:
             continue
         if change and (paused or (change > 0 and price >= high) or (change < 0 and price <= low)):
@@ -687,13 +726,7 @@ def attempt(account, bars, amount, liquidate=False, topup=False, cache=None, dia
         elif change:
             needed[j] = change
     if not topup and not liquidate:
-        key = tuple(needed), tuple((x["j"],x["qty"],x["owner"]) for x in orders)
-        if cache is not None and key in cache:
-            converted = cache[key]
-        else:
-            converted = plan_sales_for_cash(account,book,bars,needed,orders)
-            if cache is not None:
-                cache[key] = converted
+        converted = plan_sales_for_cash(account,book,bars,needed,orders)
         if converted:
             return converted, blocked, True
     feasible = purchases(book, prices, needed, orders, diagnostics)
@@ -747,19 +780,16 @@ def plan(account, bars, scheduled):
         plan.update(reason="invest",orders=orders,blocked=blocked, funding_gap=not ok)
     elif action == "restore" or account.retry or weekly:
         # Search down only when the intended lots fail the per-account margin checks.
-        low, high, size = 0., budget, budget
-        plan.update(reason="rebalance")
-        cache = {}
-        for _ in range(24):
-            orders, blocked, ok = attempt(account, bars, size, cache=cache, diagnostics=plan if size==budget else None)
+        size = budget
+        plan.update(reason="rebalance",original_budget=budget)
+        while True:
+            orders, blocked, ok = attempt(account,bars,size,diagnostics=plan if size==budget else None)
             if ok:
                 plan.update(orders=orders, blocked=blocked, budget=size)
-                if size == budget:
-                    break
-                low = size
-            else:
-                high = size
-            size = (low+high)/2
+                break
+            if size == 0:
+                raise ValueError("no valid zero-budget settlement")
+            size = lower_budget(account,prices,size)
         if plan["budget"] < budget:
             plan["reduced_by"] = budget-plan["budget"]
     if plan["reason"] in ("invest","rebalance"):
