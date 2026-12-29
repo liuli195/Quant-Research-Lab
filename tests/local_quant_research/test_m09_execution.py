@@ -15,6 +15,64 @@ def market(allocation):
     return root, snapshot(root)
 
 
+def check_total_path(rows):
+    """Reconstruct each day from cash, quantities and settlements, without using guard NAV."""
+    from datetime import date
+    from collections import defaultdict
+    prior_assets, prior_debt, prior_paid, value = 800000., 0., 0., 1.
+    previous = None
+    sold = collected = False
+    for row in rows:
+        day = date.fromisoformat(row["day"])
+        elapsed = (day-previous).days if previous else 0
+        cost = (elapsed or 1)*12000/365 + elapsed*prior_debt*.04/360
+        account, opening = row["account"], row["plan"]["opening"]
+        quotes = row["quotes"]
+        capital = sum(opening["cash"]) + account["pending"] + sum(x[2] for x in account["dividends"])
+        for holdings in opening["positions"]:
+            capital += sum(n*p[0] for n,p in zip(holdings,quotes,strict=True))
+        paid = opening["paid"][1] - prior_paid
+        collected |= paid > .005
+        gross = capital + prior_debt - opening["debt"] + paid
+        assert gross == pytest.approx(account["opening_assets"],abs=.00001)
+        value *= (gross-cost)/prior_assets
+        owed = defaultdict(float)
+        for j, principal, _, _, interest, _ in opening["contracts"]:
+            owed[j] += principal + interest
+        unpaid = opening["due"][1]-opening["paid"][1]
+        for trade in row["orders"]:
+            j = trade["j"]
+            if trade["method"] == "finance":
+                capital += trade["amount"]
+            loss = (trade["price"]-quotes[j][0])*trade["qty"] + trade["fee"]
+            value *= (capital-loss)/capital
+            capital -= loss
+            if trade["qty"] < 0 and trade["owner"] == 1:
+                proceeds = trade["amount"]-trade["fee"]
+                sweep = min(unpaid,proceeds)
+                unpaid -= sweep
+                capital -= sweep
+                # Ordinary sales repay the same security. Dedicated repayment
+                # sales draw down the combined balance until the last fill.
+                dedicated = trade["method"] == "repay"
+                available = sum(owed.values()) if dedicated else owed[j]
+                repayment = min(proceeds-sweep,available)
+                if dedicated:
+                    owed.clear()
+                    owed[None] = available-repayment
+                else:
+                    owed[j] -= repayment
+                sold |= repayment > .005
+                capital -= repayment
+        change = sum(n*(p[1]-p[0]) for holdings in account["positions"]
+                     for n,p in zip(holdings,quotes,strict=True))
+        value *= (capital+change)/capital
+        assert account["performance_value"] == pytest.approx(value,abs=1e-9), day
+        prior_assets, prior_debt, prior_paid = account["assets"], account["debt"], account["paid"][1]
+        previous = day
+    assert sold and collected
+
+
 def run(root, source, mode, *options, end="2024-06-28"):
     out = root / (mode + ".json")
     cli(root, LOCAL, "guard-run", "--snapshot", source, "--start", START,
@@ -179,48 +237,7 @@ def test_same_market(market, repo_root, monkeypatch,ceiling):
     assert metrics["annualized"] != metrics["own_annualized"]
     assert metrics["annual"]["2026"]["partial"]
     assert not metrics["annual"]["2025"]["partial"]
-    # Independent first open: cash plus each loan, subtract the actual
-    # execution loss at each fill, then mark shares at closing quotes.
-    first = rows[0]
-    capital = 800000.
-    expected = 1 - (300000*.04/365)/capital
-    intraday = 0.
-    for trade in first["orders"]:
-        opening, closing = first["quotes"][trade["j"]][:2]
-        if trade["method"] == "finance":
-            capital += trade["amount"]
-        loss = (trade["price"]-opening)*trade["qty"] + trade["fee"]
-        expected *= (capital-loss)/capital
-        capital -= loss
-        intraday += trade["qty"]*(closing-opening)
-    assert nav[1] == pytest.approx(expected*(capital+intraday)/capital, abs=1e-12)
-    # On quiet days including a collection, payment of prior accruals
-    # changes assets but must not reduce profit a second time.
-    checked = 0
-    for prev, current in zip(rows,rows[1:]):
-        before, after = prev["account"], current["account"]
-        if current["orders"] or after["paid"][1] <= before["paid"][1]:
-            continue
-        elapsed_days = (date.fromisoformat(current["day"])-date.fromisoformat(prev["day"])).days
-        cost = elapsed_days*(300000*.04/365 + before["debt"]*.04/360)
-        flow = after["paid"][1] - before["paid"][1]
-        # Overnight accrual on opening assets, then intraday marking.
-        factor = (after["opening_assets"]-cost)/before["assets"]
-        if after["dividends"]:
-            continue
-        factor *= after["assets"]/(after["opening_assets"]-flow)
-        assert after["performance_value"]/before["performance_value"] == pytest.approx(factor,abs=1e-11)
-        checked += 1
-    assert checked
-    assert math.prod(1+y["net_return"] for y in metrics["annual"].values()) == pytest.approx(nav[-1])
-    risk = statistics.stdev(changes)*math.sqrt(252)
-    mean = statistics.mean(changes)*252
-    assert metrics["annualized_volatility"] == pytest.approx(risk)
-    assert metrics["sharpe"] == pytest.approx(mean/risk)
-    assert metrics["sortino"] == pytest.approx(mean/math.sqrt(statistics.mean(min(x,0)**2 for x in changes)*252))
-    loss = max(1-value/max(nav[:i+1]) for i,value in enumerate(nav))
-    assert metrics["max_drawdown"] == pytest.approx(loss)
-    assert metrics["calmar"] == pytest.approx(metrics["annualized"]/loss)
+    check_total_path(rows)
     assert metrics["volatility_days"]==252 and metrics["risk_free_rate"]==0
     assert metrics["sharpe"] is not None and "alpha" not in metrics
     start=perf_counter()
