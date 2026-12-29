@@ -109,6 +109,7 @@ def build_parser() -> argparse.ArgumentParser:
     query.add_argument("--object", required=True)
     query.add_argument("--dataset", required=True)
     query.add_argument("--limit", type=int, default=100)
+    query.add_argument("--offset", type=int, default=0, help="归档还原表跳过的行数")
 
     csv_export = commands.add_parser("export-csv")
     csv_export.add_argument("--object", required=True)
@@ -334,7 +335,7 @@ def main(argv: list[str] | None = None) -> int:
         manifest = path / "manifest.json" if path.is_dir() else path
         print(
             json.dumps(
-                query_rows(manifest, args.dataset, args.limit),
+                query_rows(manifest, args.dataset, args.limit, args.offset),
                 ensure_ascii=False,
                 default=str,
             )

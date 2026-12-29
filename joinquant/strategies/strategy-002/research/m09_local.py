@@ -31,7 +31,12 @@ def selected_market(request, cfg):
     if not start:
         raise ValueError("insufficient M09 history")
     bars, prices, units, claims = guard_engine.fund_prices(view, cfg.codes, days, start-1, stocks=stocks)
-    first_split = units[1]/units[0]
+    splits, announcements = {}, {}
+    for event in view.corporate_actions:
+        if event["event_type"] == "split" and event["status"] == "active" and event["security"] in cfg.codes:
+            effective = str(event["effective_date"])
+            splits.setdefault(effective, {})[event["security"]] = float(event["split_ratio"])
+            announcements.setdefault(effective, {})[event["security"]] = str(event["announcement_date"])
     units = units[1:]
     claims = claims[claims[:,1]>0]
     claims[:,1:4] -= 1
@@ -59,15 +64,15 @@ def selected_market(request, cfg):
             rows.append(dict(row, scheduled=target, volatility=vol, portfolio_vol=risk))
         if not bars[i,:,2].any():
             history = np.append(history,i)
-        if start<=i<stop-1:
+        if start<=i<stop:
             known,_ = m09.calendar_view(days,releases,days[i],False)
-            if len(known)>i+1 and known[i+1]!=days[i+1]:
+            if len(known)>i+1 and (i+1==stop or known[i+1]!=days[i+1]):
                 expected = pd.Timestamp(known[i+1]).to_period("W-FRI")
                 amended[days[i]] = (m09.allocation(prices[history[-cfg.warm:]],cfg)[0]
                                     if expected!=dates[i].to_period("W-FRI") else None)
     return SimpleNamespace(dates=dates[start:stop], bars=bars[start:stop], units=units[:stop-start],
                            claims=claims[claims[:,1]<stop-start], calendar=days, releases=releases, amended=amended, start=start,
-                           first_split=first_split, prior=bars[start-1,:,1]), rows
+                           splits=splits, announcements=announcements, prior=bars[start-1,:,1]), rows
 
 
 def observations(market):
@@ -222,12 +227,17 @@ class _Execution:
             if len(book.calendar)<=tomorrow:
                 rows[i]["calendar_warning"] = "missing next session"
                 next_row = None
-            elif next_row and book.calendar[tomorrow]!=next_row["day"]:
+            elif not next_row or book.calendar[tomorrow]!=next_row["day"]:
                 next_row = dict(day=book.calendar[tomorrow], scheduled=market.amended[day])
         rows[i]["quotes"] = market.bars[i].tolist()
         rows[i]["preview"] = (m09.preview(book, rows[i], market.bars[i,:,1].tolist(),
-                                          next_row["day"], next_row["scheduled"], units[i+1]/units[i] if next_row is rows[i+1] else np.ones(cfg.n))
+                                          next_row["day"], next_row["scheduled"], preview_splits(market,cfg,rows[i]["day"],next_row["day"]))
                               if next_row else None)
+
+
+def preview_splits(market, cfg, day, target):
+    return m09.announced_splits(cfg.codes, target, day, getattr(market,"splits",{}),
+                                getattr(market,"announcements",{}))
 
 
 def execute(market, rows, ordinary, limits, cfg):
@@ -245,7 +255,7 @@ def execute(market, rows, ordinary, limits, cfg):
         rows[0]["initial_calendar"] = book.use_calendar(market.calendar,market.releases,prior,False)
     first = book.calendar[market.start]
     rows[0]["initial"] = m09.preview(book, dict(day=prior), market.prior, first,
-                                     rows[0]["scheduled"], market.first_split if first==rows[0]["day"] else np.ones(cfg.n))
+                                     rows[0]["scheduled"], preview_splits(market,cfg,prior,first))
 
     handlers = _Execution(market, rows, book, events, cfg)
     # Cash and credit are constrained by the virtual subaccounts before order submission.

@@ -111,7 +111,8 @@ def test_net_performance_archive():
         return restore_daily(("\n".join(map(json.dumps, lines))+"\n").encode(), active=True)
 
     assert read("M09/5",1.0302)["results"][0]["gross_value"]==1.0404
-    for change in (lambda b:b.pop("net_annualized"),lambda b:b.update(gross_value=1.04),
+    for change in (lambda b:b.update(equity=float("nan")),lambda b:b.update(debt=-1),
+                   lambda b:b.pop("net_annualized"),lambda b:b.update(gross_value=1.04),
                    lambda b:b.update(annualized_gap_pp=0.),lambda b:b.update(gross_annualized=.3)):
         with pytest.raises(ValueError):
             read("M09/5",1.0302,update=change)
@@ -585,6 +586,20 @@ def test_archive_replay(repo_root, monkeypatch):
     assert sum(x["amount"] for x in tables["positions"] if x["time"]==day)==sum(h.g.book.quantity())
     assert tables["balances"][-1]["equity"] == h.g.last_row["account"]["equity"]
     assert any(x["event"]=="notice" for x in tables["events"])
+    from scripts.joinquant_sync.shared_log import restore_daily
+    parts = [json.loads(line) for line in raw.splitlines()]
+    for batch in parts[1:-1]:
+        items=[json.loads(line) for line in batch["data"].splitlines()]
+        for item in items:
+            if item["event"]=="close" and item["payload"]["orders"]:
+                item["payload"]["orders"][0]["qty"] *= -1
+                break
+        else:
+            continue
+        batch["data"]="".join(json.dumps(i)+"\n" for i in items)
+        break
+    with pytest.raises(ValueError,match="order mismatch"):
+        restore_daily(("\n".join(map(json.dumps,parts))+"\n").encode())
     lines = raw.splitlines(keepends=True)
     for bad in (lines[:-1],lines[:1]+lines[2:],lines[:2]+lines[1:],lines[::-1]):
         with pytest.raises((ValueError,RuntimeError)):
@@ -633,11 +648,15 @@ def test_replay_partial(repo_root,monkeypatch,tmp_path,live):
     archive_example(repo_root,monkeypatch,tmp_path,live)
 
 
-def archive_example(repo_root,monkeypatch,tmp_path,live=False,legacy=False,missing_return=False):
+def archive_example(repo_root,monkeypatch,tmp_path,live=False,legacy=False,missing_return=False,delayed=False):
     import json
     from scripts.joinquant_sync import shared_log
     h=Host(repo_root,monkeypatch)
     h.context.run_params.type="sim_trade" if live else "full_backtest"
+    if delayed:
+        h.releases=[]
+        h.prepare("2025-12-29")
+        del h.releases
     h.prepare("2025-12-30")
     day="2025-12-30"
     h.call(day,"open")
@@ -654,7 +673,7 @@ def archive_example(repo_root,monkeypatch,tmp_path,live=False,legacy=False,missi
     if not live:
         h.app["on_strategy_end"](h.context)
     raw=h.files[h.g.audit_path].encode()
-    archive_and_query(repo_root,tmp_path,h,raw,["2025-12-29",day],live,legacy,missing_return)
+    archive_and_query(repo_root,tmp_path,h,raw,(["2025-12-26"] if delayed else [])+["2025-12-29",day],live,legacy,missing_return)
 
 
 def archive_and_query(repo_root,tmp_path,h,raw,days,live=False,legacy=False,missing_return=False):
@@ -709,6 +728,8 @@ def archive_and_query(repo_root,tmp_path,h,raw,days,live=False,legacy=False,miss
         return
     for key,values in shared_log.restore_daily(raw).items():
         assert query.query_rows(path,"audit_"+key,limit=max(1,len(values)))==values
+        if key=="events":
+            assert query.query_rows(path,"audit_events",limit=2,offset=1)==values[1:3]
 
 
 def test_bad_write(repo_root,monkeypatch):
@@ -1049,3 +1070,16 @@ def test_annual_boundary(repo_root,monkeypatch):
         row=b.finish(prices,dict(day=day))
         for key in ("gross_annualized","net_annualized","annualized_gap_pp"):
             assert row[key]==(0. if day=="2025-12-31" else None)
+
+def test_open_credit_price_gap(repo_root,monkeypatch):
+    host=Host(repo_root,monkeypatch)
+    host.prepare("2025-12-30")
+    api=host.callbacks["open"].__globals__
+    m=api["m09"]
+    book=host.g.book
+    leg=m.ticket(1,1,100,10.005,"finance",book.cfg)
+    book.open_prices=[10.]*6
+    book.ceiling=leg["amount"]+leg["fee"]+.25
+    monkeypatch.setattr(m,"plan",lambda *args:dict(orders=[leg]))
+    host.call("2025-12-30","open")
+    assert not host.orders

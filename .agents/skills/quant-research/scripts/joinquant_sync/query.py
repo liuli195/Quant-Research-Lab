@@ -208,8 +208,10 @@ def export_csv(
 
 
 def query_rows(
-    manifest_path: Path, dataset: str, limit: int = 100
+    manifest_path: Path, dataset: str, limit: int = 100, offset: int = 0
 ) -> list[dict[str, object]]:
+    if offset < 0 or (offset and not dataset.startswith("audit_")):
+        raise QueryError("offset requires a nonnegative audit row offset")
     if limit < 1 or limit > 10_000:
         raise QueryError("limit must be between 1 and 10000")
     if dataset in {"audit_results","audit_balances","audit_positions","audit_orders","audit_events"}:
@@ -225,7 +227,7 @@ def query_rows(
             raw = stream.read()
         if hashlib.sha256(raw).hexdigest() != record["evidence"]["sha256"]:
             raise QueryError("changed audit")
-        return restore_daily(raw,active=manifest["object"]["status"]=="active")[dataset[6:]][:limit]
+        return restore_daily(raw,active=manifest["object"]["status"]=="active")[dataset[6:]][offset:offset+limit]
     import duckdb
 
     connection = duckdb.connect(":memory:")

@@ -24,6 +24,7 @@ DIVIDENDS = [
     ("600900.XSHG","2026-02-11","2026-02-12","2026-02-12",.21),
     ("600900.XSHG","2026-07-16","2026-07-17","2026-07-17",.79),
 ]
+SPLIT_ANNOUNCEMENTS = {}  # ex date -> {security code: announcement date}
 SPLITS = {}  # ex date -> {security code: share multiplier}
 
 
@@ -136,6 +137,8 @@ def prepare(context, day):
     if len(days) < g.cfg.warm:
         raise ValueError("insufficient M09 history")
     if not g.next_day:
+        audit_event("calendar_wait", context, dict(calendar=evidence))
+        flush(context)
         g.closed = day
         return
     g.previous_day = g.previous = None
@@ -145,8 +148,9 @@ def prepare(context, day):
         observe(d, bars)
     g.index.normalize()
     g.weekly, g.vol, g.risk = m09.allocation(g.valid, g.cfg)
-    _start(context)
-    g.forecast = m09.preview(g.book, dict(day=day), g.previous, g.next_day, g.weekly, splits(g.next_day))
+    if not g.audit_count:
+        _start(context)
+    g.forecast = m09.preview(g.book, dict(day=day), g.previous, g.next_day, g.weekly, m09.announced_splits(g.cfg.codes,g.next_day,day,SPLITS,SPLIT_ANNOUNCEMENTS))
     if g.forecast:
         message = dict(g.forecast["notice"], action=g.forecast["reason"])
         g.forecast["plan_id"] = queue("plan", day, g.next_day, message)
@@ -205,9 +209,8 @@ def on_open(context):
         if leg["qty"] > 0:
             required = m09.cash_change(leg["amount"],leg["fee"])
             if leg["method"] == "finance":
-                funded = (available.capacity(prices_now) >= required and
-                          available.available_for(leg["j"]) >= leg["amount"] and
-                          available.cash[1] >= leg["fee"])
+                limit = min(available.capacity(prices_now), available.available_for(leg["j"]))
+                funded = m09.purchase_fits(available, prices_now, (), dict(leg), limit, 0)
             else:
                 funded = available.cash[leg["owner"]] >= required
             if platform_cash is not None and required > platform_cash:
@@ -281,7 +284,7 @@ def on_close(context):
         g.weekly, g.vol, g.risk = m09.allocation(g.valid, g.cfg)
     g.last_row = dict(signal, platform_shortage=g.shortage, account=account, orders=fills, rejected=rejected, plan=g.plan)
     g.book, g.closed = book, day
-    forecast = m09.preview(book, signal, bars[:,2].tolist(), g.next_day, g.weekly, splits(g.next_day))
+    forecast = m09.preview(book, signal, bars[:,2].tolist(), g.next_day, g.weekly, m09.announced_splits(g.cfg.codes,g.next_day,day,SPLITS,SPLIT_ANNOUNCEMENTS))
     g.last_row.update(preview=forecast, calendar=evidence, volatility=vol, portfolio_vol=risk,
                       scheduled=applied, quotes=bars.tolist(), requests=g.requests)
     outcomes = []
@@ -386,7 +389,7 @@ def on_strategy_end(context):
         raise ValueError("missing final close")
     flush(context)
     observed = observed_sessions()
-    start = bisect_right(observed,g.prepared)
+    start = bisect_right(observed,getattr(g,"prepared",None) or g.closed)
     if g.sessions != observed[start:bisect_right(observed,g.closed)]:
         raise ValueError("missing trading day")
     import hashlib

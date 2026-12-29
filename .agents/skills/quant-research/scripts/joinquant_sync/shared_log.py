@@ -215,6 +215,8 @@ def restore_daily(raw, active=False):
     initial = cfg["parameters"]["Own"]
     events, results, balances, positions, orders = [], [], [], [], []
     opened, stamp = None, ""
+    prepared = False
+    waiting = ""
     previous_nav = net = 1.
     previous_interest = [0., 0.]
     identity = dict(schema=first["schema"], return_basis=(
@@ -231,7 +233,17 @@ def restore_daily(raw, active=False):
             stamp = item["simulated"]
             events.append(item)
             event, body = item["event"], item["payload"]
-            if event == "prepare" and len(events)==1 or event == "notice" and len(events)>1:
+            if not prepared:
+                if day <= waiting:
+                    raise ValueError("duplicate preparation day")
+                if event == "calendar_wait" and body.get("calendar"):
+                    waiting = day
+                    continue
+                if event != "prepare":
+                    raise ValueError("missing prepare")
+                prepared = True
+                continue
+            if event == "notice":
                 continue
             if event == "open" and opened is None and len(events)>1:
                 opened = day
@@ -242,6 +254,11 @@ def restore_daily(raw, active=False):
                 raise ValueError("duplicate or unordered close")
             opened = None
             account = body["account"]
+            amounts = [account[k] for k in ("assets", "equity", "debt", "pending")] + account["cash"]
+            if (any(type(v) not in (float,int) or not math.isfinite(v) for v in amounts)
+                    or account["assets"] <= 0 or account["equity"] <= 0 or account["debt"] < 0
+                    or account["pending"] < 0 or min(account["cash"]) < -.005):
+                raise ValueError("invalid settlement amount")
             cash = sum(account["cash"])
             marked = cash + account["pending"]
             for owner, quantities in enumerate(account["positions"]):
@@ -250,7 +267,7 @@ def restore_daily(raw, active=False):
                         marked += qty*quote[2]
                         positions.append(dict(time=day, security=code, pindex=owner,
                                               amount=qty, price=quote[2], side="long"))
-            if abs(marked-account["assets"])>.01:
+            if not math.isfinite(marked) or abs(marked-account["assets"])>.01:
                 raise ValueError("position value mismatch")
             if first["schema"] == "M09/3":
                 net = account["equity"]/initial
@@ -285,16 +302,19 @@ def restore_daily(raw, active=False):
                 fill = next(fills,None) if size else dict(qty=0,amount=0,fee=0,price=None)
                 if (not fill or oid != outcome["order_id"] or abs(leg["qty"]) != outcome["requested"]
                         or abs(fill["qty"]) != size or size > outcome["requested"]
+                        or size and (fill["qty"]*leg["qty"] <= 0
+                                     or any(type(fill[k]) not in (float,int) or not math.isfinite(fill[k])
+                                            or fill[k]<0 for k in ("price","fee","amount"))
+                                     or fill["price"]<=0 or abs(fill["amount"]-size*fill["price"])>.005)
                         or size and any(fill[k]!=leg[k] for k in ("owner","symbol","method"))):
                     raise ValueError("order mismatch")
                 orders.append(dict(fill,**outcome,time=day,pindex=leg["owner"],security=leg["symbol"],
                                    method=leg["method"],planned=leg))
             if next(fills,None) is not None:
                 raise ValueError("unexpected fill")
-    if running:
-        if not events or events[0]["event"]!="prepare":
-            raise ValueError("missing prepare")
-    elif (not events or events[0]["event"]!="prepare" or opened or len(events)!=last["event_count"]
+    if not events or not (prepared or waiting):
+        raise ValueError("missing prepare")
+    if not running and (opened or len(events)!=last["event_count"]
             or [x["time"] for x in results] != last["days"]
             or last["days"] != sorted(set(last["days"]))):
         raise ValueError("incomplete daily coverage")

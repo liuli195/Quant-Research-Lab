@@ -82,7 +82,9 @@ def inspect(folder):
             raise ValueError("invalid terminal balance")
         if (writer.get("shared") or {}).get("JQ_NATIVE_AUDIT"):
             tables = shared_log.restore_daily(raw)
-            if [r["time"] for r in tables["results"]] != days[1:] or len(days)<2:
+            setup = [e["simulated"][:10] for e in tables["events"]
+                     if e["event"] in ("calendar_wait","prepare")]
+            if not tables["results"] or setup + [r["time"] for r in tables["results"]] != days:
                 raise ValueError("strategy and platform dates differ")
             counts.update({"audit_"+k:len(v) for k,v in tables.items()})
     paths = sorted(set(archive._manifest_references(manifest)) | {"params.json","manifest.json"})

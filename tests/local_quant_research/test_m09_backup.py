@@ -10,12 +10,12 @@ import jq_sync
 pytestmark=pytest.mark.real
 
 
-def offline_remote(root,repo_root,monkeypatch,legacy=False):
+def offline_remote(root,repo_root,monkeypatch,legacy=False,delayed=False):
     remote=root/"remote"
     rel="joinquant/strategies/strategy-002/backtests/1"
     folder=remote/rel
     folder.mkdir(parents=True)
-    archive_example(repo_root,monkeypatch,folder,legacy=legacy)
+    archive_example(repo_root,monkeypatch,folder,legacy=legacy,delayed=delayed)
     local=root/"copy"/rel
     shutil.copytree(folder,local)
     def git(*args):
@@ -198,3 +198,9 @@ def test_uncertain_missing():
         with pytest.raises(cloud.ResearchCloudError) as exc:
             cloud._read_research_file(frame,"original.jsonl",remove=False)
         assert not isinstance(exc.value,cloud.ResearchFileMissing)
+
+def test_delayed_backup(repo_root,tmp_path,monkeypatch,capsys):
+    local,_,_=offline_remote(tmp_path,repo_root,monkeypatch,delayed=True)
+    assert jq_sync.main(["backup-verify","--object",str(local)])==0
+    rows=json.loads(capsys.readouterr().out)["rows"]
+    assert rows["results"]==3 and rows["audit_results"]==1

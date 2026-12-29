@@ -438,6 +438,9 @@ def test_rejected_axes(allocation,repo_root,monkeypatch):
     choose = "universe="+json.dumps(dict(choose=dict(count=5,**{"from":codes})))
     assert len(list(preview(base,[choose])))==6
     assert Settings().codes==tuple(sorted(codes))
+    with pytest.raises(ValueError,match="159985"):
+        list(preview(dict(base,assets={"159985.XSHE":dict(ASSETS["159985.XSHE"],finance=True)}),
+                     ["parameters.FacilityLimit=[700000]"]))
     with pytest.raises(ValueError):
         Settings({"assets":{"000000.XSHG":{"name":"缺属性"}}})
     with pytest.raises(ValueError):
@@ -488,3 +491,38 @@ def test_split_flow(allocation,repo_root,monkeypatch,price,threshold,action):
                 assert account["protection_value"]==pytest.approx(.96*price/480)
                 assert account["action"]==action
     assert bool(rows[-1]["orders"])==(action=="exit")
+    if action=="exit":
+        last=root/"exit-last.json"
+        cli(root,LOCAL,"guard-run","--snapshot",json.loads(out.read_bytes())["request"]["snapshot"],
+            "--start","2024-01-04","--until","2024-01-08","--m09",*calendar_args(root),
+            "--scenario",case,"--out",last)
+        assert json.loads(last.read_bytes())["daily"][-1]["preview"]==rows[-2]["preview"]
+
+def test_unpublished_first_split(allocation,repo_root,monkeypatch):
+    import pandas as pd
+    from test_m09_platform import Host
+    root,_=allocation
+    base=baseline(root)
+    raw=json.loads(base.read_bytes())
+    raw["universe"]=["513100.XSHG"]
+    base.write_text(json.dumps(raw))
+    case=root/"picked.json"
+    cli(root,LOCAL,"expand","--baseline",base,"--axis","parameters.Drawdown=[0.08]",
+        "--select","case-1","--out",case)
+    out=root/"first.json"
+    cli(root,LOCAL,"guard-run","--snapshot",snapshot(root),"--start","2024-01-08","--until","2024-01-08",
+        "--m09",*calendar_args(root),"--scenario",case,"--out",out)
+    row=json.loads(out.read_bytes())["daily"][0]
+    frame=pd.read_csv(root/"prices.csv").rename(columns={"date":"time","security":"code"})
+    host=Host(repo_root,monkeypatch)
+    host.callbacks["open"].__globals__["SCENARIO"]=json.loads(case.read_bytes())
+    host.app["initialize"](host.context)
+    host.frame=frame
+    host.g.calendar=sorted(set(frame.time))
+    host.frame.time=pd.to_datetime(frame.time)
+    host.app["SPLITS"]["2024-01-08"]={"513100.XSHG":5}
+    host.prepare("2024-01-08")
+    px=frame[(frame.code=="513100.XSHG") & (frame.time=="2024-01-05")].close.iloc[0]
+    for plan in (row["initial"],host.g.forecast):
+        assert plan["orders"][0]["price"]==pytest.approx(px*1.0005)
+    assert row["orders"][0]["price"]==pytest.approx(row["quotes"][0][0]*1.0005)

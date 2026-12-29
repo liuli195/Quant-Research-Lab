@@ -77,6 +77,8 @@ def normalize(raw):
         raise ValueError("invalid assets")
     assets.update(extra)
     fields = catalog(assets)
+    if assets["159985.XSHE"]["finance"]:
+        raise ValueError("159985.XSHE requires cash")
     pool = raw.get("universe", list(ASSETS))
     if (not isinstance(pool,list) or not pool or any(not isinstance(s,str) for s in pool)
             or len(set(pool)) != len(pool) or set(pool)-set(assets)):

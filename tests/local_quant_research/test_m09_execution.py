@@ -267,6 +267,7 @@ def test_same_market(market, repo_root, monkeypatch,ceiling):
                                    (host.frame.time >= event.ex_date) & (host.frame.paused == 0)]
             applied = str(effective.time.min().date())
             host.app["SPLITS"].setdefault(applied, {})[j] = event.split_ratio
+            host.app["SPLIT_ANNOUNCEMENTS"].setdefault(applied, {})[j] = event.announcement_date
         else:
             host.app["DIVIDENDS"].append((j, event.record_date, event.ex_date, event.pay_date,
                                           event.cash_per_share))
@@ -395,21 +396,19 @@ def test_same_market(market, repo_root, monkeypatch,ceiling):
             compare(receipt["orders"], row["orders"], day+".receipt.orders")
             assert "勿重复" in receipt["text"], day
         previous_day, previous_id = day, None
-        if day != rows[-1]["day"]:
-            plans = [x for x in messages if x["phase"]=="plan"]
-            assert len(plans) == int(bool(row["preview"])), day+".planned"
-            if plans:
-                msg = plans[0]
-                assert msg["signal_date"] == day and msg["trade_date"] == row["preview"]["trade_date"], day
-                previous_id = msg["batch_id"]
-                assert day in previous_id and msg["trade_date"] in previous_id, day
-                for k,v in row["preview"]["notice"].items():
-                    value=msg[k].split("\n",1)[1] if k=="text" else msg[k]
-                    compare(value, v, day+".sent."+k)
+        plans = [x for x in messages if x["phase"]=="plan"]
+        assert len(plans) == int(bool(row["preview"])), day+".planned"
+        if plans:
+            msg = plans[0]
+            assert msg["signal_date"] == day and msg["trade_date"] == row["preview"]["trade_date"], day
+            previous_id = msg["batch_id"]
+            assert day in previous_id and msg["trade_date"] in previous_id, day
+            for k,v in row["preview"]["notice"].items():
+                value=msg[k].split("\n",1)[1] if k=="text" else msg[k]
+                compare(value, v, day+".sent."+k)
         for field in ("day","traded","orders","target","weights","value","ma40","ma100","account","plan"):
             compare(actual[field], row[field], day+"."+field)
-        if day != rows[-1]["day"]:
-            compare((actual["preview"] or {}).get("notice"), (row["preview"] or {}).get("notice"), day+".notice")
+        compare((actual["preview"] or {}).get("notice"), (row["preview"] or {}).get("notice"), day+".notice")
     assert any(row["account"]["action"] == "restore" for row in rows)
     assert any(row["account"]["dividends"] for row in rows)
     assert host.g.closed == rows[-1]["day"]
