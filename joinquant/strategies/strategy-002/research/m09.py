@@ -281,7 +281,7 @@ class Accounts:
         return any(not self.calendar or x[3] > self.calendar[-1] for x in self.loans)
 
     def amount_owed(self, loan):
-        # During a single execution, retain the part of a partial
+        # Until the contract closes, retain the part of a partial
         # settlement that cannot be represented in the numeric log.
         tail = next((v for item,v in self.payment_tails if item is loan),0)
         return decimal(loan[1])+decimal(loan[4])+tail
@@ -372,7 +372,7 @@ class Accounts:
             tail = remaining-decimal(principal)-decimal(interest)
             if tail:
                 self.payment_tails.append((loan,tail))
-        self.loans = [x for x in self.loans if x[1] > 1e-7]
+        self.loans = [x for x in self.loans if self.amount_owed(x)>0]
         return float(proceeds)
 
     def mark(self, prices):
@@ -429,7 +429,6 @@ class Accounts:
             if cursor.day == cfg.SettlementDay:
                 self.collect = True
         self.last = today
-        self.payment_tails = []
         self.locked = [0.]*cfg.n
         self.rights.extend(right for ex, right in self.registered if ex == day)
         self.registered = [(ex, right) for ex, right in self.registered if ex > day]

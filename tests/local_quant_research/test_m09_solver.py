@@ -487,3 +487,26 @@ def test_partial_calendar_sale_settlement(repo_root,monkeypatch):
     b.fill(leg)
     assert b.loans[0][1]==450.
     assert not b.permits_sale(m.ticket(1,4,-100,5.05,"repay",b.cfg))
+
+@pytest.mark.parametrize("debts,cash", [([100.],.052499999999997),([100.,99.9475],99.99999999)])
+def test_delayed_decimal_settlement(repo_root,monkeypatch,debts,cash):
+    h,day=opening(repo_root,monkeypatch,[1.05]*6,[1.,0,0,0,0,0],cash,0)
+    m=h.app["m09"]
+    b=h.g.book
+    b.cfg.Slippage=.0005
+    b.cfg.Minimum=5.
+    b.cfg.BrokerRate=0.
+    b.pos[1][1]=150
+    b.loans=[[1,x,50,day,0.,"2025-06-30"] for x in debts]
+    b.begin(day,[])
+    b.open([1.05]*6)
+    assert len(b.loans)==len(debts)
+    plan=dict(orders=[],blocked=[])
+    m.due_sales(b,[[1.05,1.,True,2.,0.]]*6,plan)
+    assert not plan["orders"]
+    next_book=m.deepcopy(b)
+    next_book.begin(b.calendar[1],[])
+    next_book.open([1.05]*6)
+    m.due_sales(next_book,[[1.05,1.,False,2.,0.]]*6,plan)
+    assert [o["qty"] for o in plan["orders"]]==[-150]
+    assert not next_book.loans
