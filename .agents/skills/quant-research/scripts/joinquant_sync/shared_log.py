@@ -243,6 +243,8 @@ def restore_daily(raw, active=False):
                     raise ValueError("missing prepare")
                 prepared = True
                 continue
+            if event=="pending_equity" and opened==day and body.get("reason"):
+                continue
             if event == "notice":
                 continue
             if event == "open" and opened is None and len(events)>1:

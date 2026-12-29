@@ -132,11 +132,11 @@ def field(row, name):
     return None if pd.isna(value) else value
 
 
-def native_events(day):
+def native_events(day,only=None):
     from jqdata import finance, query
     for stock in (False, True):
         codes = {s if stock else s.split(".")[0]:s for s,a in zip(g.cfg.codes,g.cfg.items)
-                 if (a["kind"]=="stock")==stock}
+                 if (a["kind"]=="stock")==stock and (only is None or only==s)}
         if not codes:
             continue
         table = finance.STK_XR_XD if stock else finance.FUND_DIVIDEND
@@ -147,6 +147,8 @@ def native_events(day):
         if len(data)>=3000:
             raise ValueError("权益查询不完整，请分段核实 "+str(list(codes)))
         for row in data.to_dict("records"):
+            if str(row["code"]) not in codes:
+                continue
             code = codes[str(row["code"])]
             def stamp(name):
                 x = field(row,name)
@@ -194,9 +196,11 @@ def native_events(day):
                        cash=amount if ratio is None else 0,ratio=ratio,id=str(row["id"]))
 
 
-def update_events(day):
+def update_events(day,only=None):
     global DIVIDENDS, SPLIT_ANNOUNCEMENTS, SPLITS
-    rows = list(native_events(day))
+    rows = list(native_events(day,only))
+    if only:
+        rows += [v for v in g.observed_events.values() if v["code"]!=only]
     cash, forecasts, observed = [], {}, {}
     ids = set()
     for event in rows:
@@ -235,14 +239,14 @@ def restore_events():
         SPLITS = g.effective_splits
 
 
-def confirm_splits(day, current=None, bars=None, positions=None):
+def confirm_splits(day, current=None, bars=None, positions=None, only=None):
     # A schedule is only a forecast. A real position switch or an observed
     # ex-reference confirms the first effective session, never a price drop.
     for ex,events in SPLIT_ANNOUNCEMENTS.items():
         if day<ex:
             continue
         for code,(released,ratio) in events.items():
-            if released>=day or (ex,code) in g.confirmed:
+            if (only and code!=only) or released>=day or (ex,code) in g.confirmed:
                 continue
             j = g.cfg.codes.index(code)
             if current is not None:
@@ -256,9 +260,14 @@ def confirm_splits(day, current=None, bars=None, positions=None):
                 ref = getattr(quote,"pre_close",None)
                 if actual==held and quote.paused:
                     continue
-                if (actual!=expected or expected==held or ref is None or not np.isfinite(ref)
-                        or abs(g.previous[j]/ratio-ref)>.0005001):
-                    raise ValueError(code+" 拆合份额与参考价未同步，暂停相关交易")
+                if actual!=expected or expected==held:
+                    raise ValueError(code+" 拆合份额未同步")
+                if ref is None:
+                    # get_current_data does not guarantee a reference. Record
+                    # verified units, defer trading and verify the daily bar.
+                    g.price_pending.add(code)
+                elif not np.isfinite(ref) or abs(g.previous[j]/ratio-ref)>.0005001:
+                    raise ValueError(code+" 拆合参考价未同步")
             else:
                 if g.previous is None:
                     continue
@@ -333,6 +342,7 @@ def prices(days):
 
 
 def observe(day, bars):
+    offsets = dict(g.cash_offsets)
     ref, opening, close, paused = bars.T
     # A suspended security may retain its pre-distribution mark. Strip only
     # verified cash rights until the native reference switches on resumption.
@@ -341,10 +351,10 @@ def observe(day, bars):
             due = sum(a for s,_,ex,_,a in DIVIDENDS if s==code and ex==day)
             carried = g.cash_offsets.get(code,0.)
             if (due or carried) and paused[j] and abs(ref[j]-g.previous[j]-carried)<.0005:
-                g.cash_offsets[code] = carried+due
+                offsets[code] = carried+due
                 bars[j,:3] -= carried+due
             else:
-                g.cash_offsets.pop(code,None)
+                offsets.pop(code,None)
     target = None
     if len(g.valid) == g.cfg.warm and (g.index.weights is None or not same_week(day,g.previous_day)):
         target, _, _ = m09.allocation(g.valid, g.cfg)
@@ -364,6 +374,7 @@ def observe(day, bars):
     signal = g.index.step(day, ref, opening, close, target) if len(g.valid)==g.cfg.warm else None
     if not paused.any():
         g.valid = g.valid[1-g.cfg.warm:]+[(close*g.factor).tolist()]
+    g.cash_offsets = offsets
     g.previous, g.previous_day = close, day
     return signal
 
@@ -455,15 +466,32 @@ def on_open(context):
             g.weekly = None
     current = get_current_data()
     g.open_holdings = g.book.quantity()
-    g.equity_block = None
     restore_events()
+    errors = {}
+    g.price_pending = set()
     try:
         events = update_events(day)
-        confirm_splits(day,current=current,positions=getattr(getattr(context,"portfolio",None),"positions",{}))
-    except Exception as error:
-        g.equity_block = str(error) or type(error).__name__
-        log.warning("权益待核实，保留独立还款及减险 "+g.equity_block)
+    except Exception:
+        # Requery individually only on a failed batch, never infer scope from text.
+        for code in g.cfg.codes:
+            try:
+                update_events(day,code)
+            except Exception as error:
+                errors[code] = str(error) or type(error).__name__
         events = list(g.observed_events.values())
+    positions = getattr(getattr(context,"portfolio",None),"positions",{})
+    for code in g.cfg.codes:
+        if code not in errors:
+            try:
+                confirm_splits(day,current=current,positions=positions,only=code)
+            except Exception as error:
+                errors[code] = str(error) or type(error).__name__
+    for code in g.price_pending:
+        errors[code] = "等待日线参考价核对"
+    g.blocked_codes = set(errors)
+    g.equity_block = str(errors) if errors else None
+    if errors:
+        log.warning("权益待核实，保留独立还款及减险 "+g.equity_block)
     bars = []
     for symbol in g.cfg.codes:
         quote = current[symbol]
@@ -472,19 +500,22 @@ def on_open(context):
             px = g.previous[g.cfg.codes.index(symbol)]-sum(a for s,_,ex,_,a in DIVIDENDS if s==symbol and ex==day)
         if not np.isfinite(px) or px <= 0:
             raise ValueError("missing opening quote")
-        blocked = g.equity_block and (symbol in g.equity_block or
-                    not any(s in g.equity_block for s in g.cfg.codes))
+        blocked = symbol in errors
         bars.append([px, None, int(bool(quote.paused or blocked)), quote.high_limit, quote.low_limit])
     book = deepcopy(g.book)
     if g.closed:
         refresh_calendar(book, day, True)
     book.begin(day, splits(day))
-    if g.equity_block:
-        book.deferred = False
-        book.retry = False
-        if book.guard.action=="restore":
-            book.guard.action = "flat"
-    plan = m09.plan(book, bars, None if g.equity_block else g.weekly)
+    if g.equity_block and book.guard.action!="exit":
+        pending = (book.retry,book.guard.action,book.deferred or g.weekly is not None)
+        book.retry = book.deferred = False
+        book.guard.action = "hold"
+        plan = m09.plan(book,bars,None)
+        book.retry,book.guard.action,book.deferred = pending
+        if g.weekly is not None:
+            book.weights = g.weekly
+    else:
+        plan = m09.plan(book,bars,g.weekly)
     g.book, g.opened, g.plan, g.requests = book, day, plan, []
     # Never fund purchases from assumed sale proceeds. Reserve pending buys at
     # their planned cost and stop new purchases on any sale shortfall.
@@ -559,13 +590,16 @@ def on_close(context):
     if g.opened != day:
         raise ValueError("opening not processed")
     restore_events()
+    fills, rejected, statuses = reconcile()
     if g.equity_block:
+        audit_event("pending_equity",context,dict(day=day,reason=g.equity_block,orders=fills,
+                                                  requests=g.requests,direct=g.book.direct))
+        flush(context)
         update_events(day)
-        if any(ex<=day and (ex,s) not in g.confirmed
-               for ex,row in SPLIT_ANNOUNCEMENTS.items() for s in row):
+        if any(ex<=day and (ex,s) not in g.confirmed and g.open_holdings[g.cfg.codes.index(s)]
+               and s in g.blocked_codes for ex,row in SPLIT_ANNOUNCEMENTS.items() for s in row):
             raise ValueError(g.equity_block+" 请复核开盘份额并重放")
     bars = prices([day])[0]
-    fills, rejected, statuses = reconcile()
     book = deepcopy(g.book)
     for leg in fills:
         book.fill(leg)

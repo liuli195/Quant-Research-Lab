@@ -276,6 +276,10 @@ def test_dynamic_actions(tmp_path,monkeypatch):
     h.future.append(datetime.date(2024,1,3))
     h.call("2024-01-03","open")
     assert "511090" in h.g.equity_block and not any(o["qty"]>0 for o,_ in h.g.requests)
+    assert h.g.equity_block
+    with pytest.raises(ValueError,match="511090"):
+        h.call("2024-01-03","15:30")
+    assert "pending_equity" in h.log
     h.events["fund"]=[cash]
     h.price[("2024-01-03","511090.XSHG")]=dict(paused=1)
     h.price[("2024-01-04","511090.XSHG")]=dict(pre_close=8.5)
@@ -317,7 +321,7 @@ def test_native_split(tmp_path,monkeypatch,ratio):
         h.context.portfolio.positions[symbol]=NS(total_amount=qty*multiple)
         h.price[(day,symbol)]=dict(open=10/multiple,pre_close=10/multiple,close=10/multiple,paused=int(d==3))
         old=h.api["get_current_data"]()
-        old[symbol].pre_close=old[symbol].day_open=10/multiple
+        old[symbol].day_open=10/multiple
         old[symbol].paused=d==3
         h.callbacks["open"].__globals__["get_current_data"]=lambda:old
         h.call(day,"open")
@@ -347,6 +351,8 @@ def test_unsynced_units(tmp_path,monkeypatch,multiple,price):
     h.call("2023-12-29","15:30")
     h.call("2024-01-02","open")
     h.call("2024-01-02","15:30")
+    h.events["fund"]+=[dict(id=7,code="511090",pub_date="2023-12-29",event_id=404002,
+                         process_id=405002,ex_date="2024-01-03",split_ratio=.5)]*2
     h.g.book.guard.action="exit"
     symbol="513100.XSHG"
     h.context.portfolio.positions[symbol]=NS(total_amount=h.g.book.quantity()[3]*multiple)
@@ -355,6 +361,6 @@ def test_unsynced_units(tmp_path,monkeypatch,multiple,price):
     h.callbacks["open"].__globals__["get_current_data"]=lambda:current
     h.future.append(datetime.date(2024,1,3))
     h.call("2024-01-03","open")
-    assert h.g.equity_block and h.g.requests
+    assert h.g.blocked_codes=={symbol,"511090.XSHG"} and h.g.requests
     assert all(leg["symbol"]!=symbol and leg["qty"]<0 for leg,oid in h.g.requests if oid)
     assert any(oid for leg,oid in h.g.requests)
