@@ -1,6 +1,11 @@
 """Local adapter to the existing M09 market and protected-account replay."""
 import numpy as np
-import guard_engine
+from types import SimpleNamespace
+from scripts.project_paths import project_root
+from scripts.research.market_data.query import open_snapshot
+from scripts.research.local_quant_research.fund_actions import fund_prices
+
+guard_engine = SimpleNamespace(project_root=project_root, open_snapshot=open_snapshot, fund_prices=fund_prices)
 import m09
 
 
@@ -76,6 +81,7 @@ def selected_market(request, cfg):
 
 
 def observations(market):
+    import guard_engine
     index = m09.Index()
     previous = None
     # The original market object keeps only 100 calendar rows before entry.
@@ -121,6 +127,7 @@ def run(request):
         cfg = m09.Settings(request.get("scenario"))
         market, rows = selected_market(request, cfg)
         return execute(market, rows, request["ordinary"], request["limits"], cfg)
+    import guard_engine
     market = guard_engine.history(request["snapshot"], request["start"], request["until"])
     rows = list(observations(market))
     # Cross-check the portable state machine against the original continuous ledger.

@@ -1,0 +1,547 @@
+"""Offline public deployment commands."""
+import json
+import os
+import subprocess
+import sys
+import pytest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+SKILL = ROOT / ".agents/skills/quant-research"
+
+
+def cli(root, *args, status=0, skill=SKILL, entry="jq_sync.py"):
+    result = subprocess.run([sys.executable, str(skill/"scripts"/entry), *map(str,args)],
+                            cwd=root, env=dict(os.environ, QUANT_PROJECT_ROOT=str(root),
+                                              PYTHONPATH="", PYTHONIOENCODING="utf-8"),
+                            text=True, encoding="utf8", capture_output=True, timeout=35)
+    assert result.returncode == status, (result.stdout, result.stderr)
+    return json.loads(result.stdout)
+
+
+def test_readiness(tmp_path):
+    code = ROOT/"joinquant/strategies/strategy-001/backtests/115/code.py"
+    checks = cli(tmp_path, "backtest", "check", "--source", code)["checks"]
+    assert checks["syntax"]["status"] == "verified"
+    assert checks["fills"]["status"] == "pending"
+    assert checks["ledger"]["status"] == "not_applicable"
+    bad = tmp_path/"bad.py"
+    bad.write_text("def initialize(ctx): pass")
+    report = cli(tmp_path, "backtest", "check", "--source", bad, status=2)
+    assert report["checks"]["audit"]["status"] == "failed"
+    assert not (tmp_path/".local").exists()
+    source = code.read_text("utf8")
+    start = source.index("    write_file(path,")
+    bad.write_text(source[:start]+"    pass"+source[source.index("\n", start):], "utf8")
+    check = cli(tmp_path, "backtest", "check", "--source", bad, status=2)
+    assert "append" in check["checks"]["audit"]["evidence"]
+    for wrong in ['write_file("other",', 'x = lambda: write_file(path,']:
+        bad.write_text(source.replace("write_file(path,", wrong), "utf8")
+        cli(tmp_path, "backtest", "check", "--source", bad, status=2)
+    bad.write_text(source.replace("    write_file(path,", '    path = "other"\n    write_file(path,'), "utf8")
+    cli(tmp_path, "backtest", "check", "--source", bad, status=2)
+    for assignment in ['path = "other"\n    if flag: path: str\n    ', 'path = "other"; path: str; ', 'path: str = "other"; ', 'path = "other"; ']:
+        bad.write_text(source.replace("    write_file(path,", '    '+assignment+'write_file(path,'), "utf8")
+        result = cli(tmp_path, "backtest", "check", "--source", bad, status=2)
+        assert result["checks"]["audit"]["evidence"] == "wrong log destination"
+    failed = cli(tmp_path, "backtest", "prepare", "--run", "bad", "--archive",
+                 tmp_path/"audit-missing", "--study", "a", "--account", "b", status=2)
+    assert failed["next"] == failed["checks"]["inputs"]["next"]
+
+
+LOCAL = "research/local_quant_research/cli.py"
+
+
+def test_portable_axes(tmp_path):
+    import shutil
+    skill = tmp_path / "copy"
+    shutil.copytree(SKILL, skill, ignore=shutil.ignore_patterns("__pycache__"))
+    baseline = tmp_path/"input.json"
+    config = dict(project_id="orchard", universe=["a","b"],
+                  parameters=dict(speed=-2, ceiling=4),
+                  expansion=dict(fields={"parameters.speed": [-5,5], "parameters.ceiling":[1,8]},
+                                 pool=["a","b","c"], constraints=[["parameters.speed","<","parameters.ceiling"]]))
+    baseline.write_text(json.dumps(config))
+    def expand(*args, cwd=tmp_path, status=0):
+        return cli(cwd, "expand", "--baseline", baseline, *args, entry=LOCAL, skill=skill, status=status)
+    axes = ["--axis","parameters.speed=-2:0:2","--axis",'universe={"choose":{"from":["a","b","c"],"count":2}}']
+    assert expand(*axes)["count"] == 5
+    first = expand(*axes, "--product")
+    assert first["unique"] == 6 and first == expand(*axes,"--product",cwd=skill)
+    assert expand("--axis",'universe=[["a","b"],["b","a"]]')["unique"] == 1
+    for op in ['{"add":["c"]}', '{"remove":["a"]}', '{"replace":[["b","c"]]}']:
+        assert expand("--axis","universe="+op)["count"] == 1
+    out = tmp_path/"case.json"
+    expand(*axes,"--select","case-2","--out",out)
+    assert json.loads(out.read_text())["parameters"]["speed"] == 0
+    for bad in ['parameters.speed=[4]', 'parameters.speed=[-6]', 'parameters.speed=[0.5]',
+                'parameters.no=[1]', 'universe=[["z"]]', 'parameters.speed=1:2000:1']:
+        assert expand("--axis",bad,status=2)["reason"]
+
+
+def setup_project(tmp_path):
+    import shutil
+    (tmp_path/".local").mkdir(exist_ok=True)
+    project = "strategy-004"
+    home = tmp_path/"joinquant"/"strategies"/project/"research"
+    shutil.copytree(ROOT/"joinquant/strategies"/project/"research", home)
+    shutil.copytree(ROOT/"joinquant/libraries", tmp_path/"joinquant/libraries")
+    cli(tmp_path,"study","question","--id","compare","--strategy",project,"--text","compare",entry=LOCAL)
+    return home
+
+
+def prepare(root, home, run, index):
+    case = root/(run+".json")
+    cli(root, "expand","--baseline",home/"baseline.json","--axis",
+        "parameters.FacilityLimit=[700000,1350000]", "--select","case-"+str(index),"--out",case,entry=LOCAL)
+    cli(root,"backtest","prepare","--run",run,"--project",home/"deployment.json",
+        "--scenario",case,"--account","offline","--study","compare")
+    return root/".local"/("backtest-"+run)/"plan.json"
+
+
+def test_source_deployment(tmp_path):
+    home = setup_project(tmp_path)
+    configs = []
+    for i, cap in enumerate((700000,1350000),1):
+        run = "trial"+str(i)
+        path = prepare(tmp_path,home,run,i)
+        plan = json.loads(path.read_text("utf8"))
+        code = plan["form"]["code"]
+        artifact = path.with_name("strategy.py")
+        assert artifact.read_text("utf8") == code
+        loaded = subprocess.check_output([sys.executable,"-I","-B","-c",
+            "import sys,runpy,json;sys.path.insert(0,'joinquant/libraries');"
+            "d=runpy.run_path(sys.argv[1]);print(json.dumps(d['Settings'](d['SCENARIO']).data))",
+            str(artifact)], cwd=tmp_path)
+        actual = json.loads(loaded)
+        assert actual == plan["scenario"]
+        actual.pop("scenario_id")
+        assert actual["parameters"].pop("FacilityLimit") == cap
+        configs.append(actual)
+        assert "import m09" not in code
+        assert plan["scenario"]["parameters"]["FacilityLimit"] == cap
+        assert plan["token"]+".jsonl" in code
+        assert cli(tmp_path,"backtest","rehearse","--run",run)["offline"]
+        library = tmp_path/"joinquant/libraries/JQAuditLog.py"
+        library.rename(library.with_suffix(".bak"))
+        assert cli(tmp_path,"backtest","rehearse","--run",run,status=2)["reason"]
+        library.with_suffix(".bak").rename(library)
+        artifact.write_bytes((code+"# changed").encode())
+        assert cli(tmp_path,"backtest","rehearse","--run",run,status=2)["reason"]
+        artifact.write_bytes(code.encode())
+        plan["scenario"]["parameters"]["FacilityLimit"] = 99
+        path.write_text(json.dumps(plan))
+        assert cli(tmp_path,"backtest","rehearse","--run",run,status=2)["reason"]
+
+
+    assert configs[0] == configs[1]
+
+
+def test_baseline_export():
+    import runpy
+    home = ROOT/"joinquant/strategies/strategy-004/research"
+    raw = json.loads((home/"baseline.json").read_text("utf8"))
+    spec = raw.pop("expansion")
+    cfg = runpy.run_path(str(home/"m09_config.py"))["Settings"]({"project_id":"strategy-004"})
+    assert raw == cfg.data and sorted(spec["pool"]) == list(cfg.codes)
+    fields = cfg.describe()
+    assert spec["fields"] == {"parameters."+n:[d["minimum"],d["maximum"]] for n,d in fields.items()}
+    assert spec["units"] == {"parameters."+n:d["unit"] for n,d in fields.items()}
+
+
+def test_missing_rules_and_mixed_plan(tmp_path):
+    home = setup_project(tmp_path)
+    plan = prepare(tmp_path,home,"clean",1)
+    data = json.loads(plan.read_text("utf8"))
+    cli(tmp_path,"study","question","--id","second","--strategy","strategy-004","--text","other",entry=LOCAL)
+    plan.write_bytes(json.dumps(dict(data, study="second")).encode())
+    assert cli(tmp_path,"backtest","rehearse","--run","clean",status=2)["reason"]
+    cli(tmp_path,"expand","--baseline",tmp_path/"clean.json","--axis","parameters.FastWindow=[200]",entry=LOCAL,status=2)
+    src = home/"m09_joinquant.py"
+    original = src.read_text("utf8")
+    for n, line in enumerate(["HEADERS={'X-API-Key':'sample'}","g.api_key='sample'","AUTH=dict(api_key='sample')","AUTH={'service_api_key':'sample'}","API_KEY='sample'", "BACKTEST_NOTIFY: str = 'all'"]):
+        src.write_bytes((original+"\n"+line+"\n").encode())
+        assert cli(tmp_path,"backtest","prepare","--run","bad"+str(n),"--project",home/"deployment.json",
+                   "--scenario",tmp_path/"clean.json","--account","offline","--study","compare",status=2)["reason"]
+
+
+class Platform:
+    def __init__(self, home, file, monkeypatch, end="2023-12-29", next_day="2024-01-02",days=None):
+        import runpy
+        import pandas as pd
+        from types import SimpleNamespace as NS
+        monkeypatch.syspath_prepend(str(home.parents[2]/"libraries"))
+        self.days = days or list(pd.bdate_range(end=end,periods=136).date)
+        self.future = [pd.Timestamp(next_day).date()]
+        self.g, self.callbacks, self.orders, self.messages = NS(), {}, {}, []
+        self.context = NS(run_params=NS(type="full_backtest"),
+                          portfolio=NS(cash=2150000.,available_cash=2150000.,total_value=2150000.,positions={}))
+        self.log = ""
+        self.trades = {}
+        self.events={"fund":[],"stock":[dict(id=1,code="600900.XSHG",implementation_pub_date="2023-07-12",
+            a_registration_date="2023-07-20",a_xr_date="2023-07-21",a_bonus_date="2023-07-21",bonus_ratio_rmb=8.533)]}
+        class Column:
+            def in_(self,values): return list(values)
+            def __lt__(self,day): return str(day)
+            def __ge__(self,day): return str(day)
+        class Query:
+            def __init__(self,table): self.table=table
+            def filter(self,*criteria): self.criteria=criteria;return self
+            def limit(self,n): return self
+        def read(q):
+            codes,cutoff,start=q.criteria
+            assert cutoff<=str(self.context.current_dt.date()) and codes and start
+            return pd.DataFrame(self.events[q.table.kind])
+        fund=NS(kind="fund",code=Column(),pub_date=Column())
+        stock=NS(kind="stock",code=Column(),implementation_pub_date=Column())
+        monkeypatch.setitem(sys.modules,"jqdata",NS(query=Query,finance=NS(FUND_DIVIDEND=fund,STK_XR_XD=stock,run_query=read)))
+        self.price = {("2023-07-21","600900.XSHG"):dict(pre_close=9.15)}
+        self.profiles=[]
+        self.api = dict(g=self.g,enable_profile=lambda:self.profiles.append(True),set_option=lambda *a:None,run_daily=lambda f,time,**k:self.callbacks.update({time:f}),
+            get_all_trade_days=lambda:self.days+self.future,
+            get_price=self.prices, get_current_data=lambda:{s:NS(day_open=10.,high_limit=11.,low_limit=9.,paused=False)
+                                                            for s in self.g.cfg.codes},
+            order=self.order,get_trades=lambda:self.trades,get_orders=lambda:{o.order_id:o for o in self.orders.values() if o.add_time.date()==self.context.current_dt.date()},log=NS(info=self.messages.append,warning=self.messages.append),
+            set_order_cost=lambda *a,**k:None, OrderCost=dict,set_slippage=lambda *a,**k:None,PriceRelatedSlippage=float,
+            read_file=lambda path:self.log,write_file=self.write)
+        self.app = runpy.run_path(str(file),init_globals=self.api)
+        self.app["initialize"](self.context)
+        assert self.profiles==[True]
+
+    def write(self,path,line,append):
+        assert append and path==self.app["JQ_AUTO_AUDIT_PATH"]
+        self.log += line
+
+    def order(self,symbol,qty):
+        from types import SimpleNamespace as NS
+        i = len(self.orders)+1
+        self.orders[i] = NS(order_id=i,security=symbol,filled=abs(qty),price=10.,amount=abs(qty),signed=qty,status="filled")
+        order=self.orders[i]
+        order.add_time=self.context.current_dt
+        order.is_buy=qty>0
+        order.commission=5.
+        self.trades[i]=NS(time=self.context.current_dt,trade_id=i,order_id=i,amount=abs(qty),price=10.,security=symbol)
+        portfolio=self.context.portfolio
+        portfolio.cash-=qty*10+order.commission
+        portfolio.available_cash=portfolio.cash
+        portfolio.total_value-=order.commission
+        portfolio.positions.setdefault(symbol,NS(total_amount=0)).total_amount+=qty
+        return order
+
+    def prices(self,codes,start_date,end_date,**kw):
+        import pandas as pd
+        assert end_date <= str(self.context.current_dt.date()) and self.context.current_dt.hour==15
+        return pd.DataFrame([dict(dict(time=d,code=s,open=10.,close=10.,pre_close=10.,paused=0),**self.price.get((str(d),s),{}))
+                             for d in self.days+self.future if start_date<=str(d)<=end_date for s in codes])
+
+    def call(self,day,time):
+        import datetime
+        self.context.current_dt=datetime.datetime.strptime(day+" "+("09:30" if time=="open" else time),"%Y-%m-%d %H:%M")
+        if time=="open":
+            self.trades={k:v for k,v in self.trades.items() if str(v.time.date())==day}
+        self.callbacks[time](self.context)
+
+
+def test_dynamic_sessions(tmp_path,monkeypatch):
+    home = setup_project(tmp_path)
+    file = prepare(tmp_path,home,"dynamic",1).with_name("strategy.py")
+    h = Platform(home,file,monkeypatch,next_day="2024-01-03")
+    h.call("2023-12-29","open")
+    import pytest
+    h.future=[]
+    for d in h.days[:60]:
+        h.price[(str(d),h.g.cfg.codes[0])]=dict(paused=1)
+    with pytest.raises(ValueError,match="历史"):
+        h.call("2023-12-29","15:30")
+    h.call("2023-12-29","15:40")
+    h.price={key:v for key,v in h.price.items() if "paused" not in v}
+    h.call("2023-12-29","15:30")
+    import datetime
+    h.future=[datetime.date(2024,1,2)]
+    assert "sessions" in h.log
+    assert h.g.next_day=="2024-01-02" and h.g.forecast and not h.orders
+    h.call("2023-12-29","15:40")
+    h.call("2024-01-02","open")
+    assert h.orders
+    before=len(h.orders)
+    h.call("2024-01-02","open")
+    assert len(h.orders)==before
+    prior=Platform(home,prepare(tmp_path,home,"prior",1).with_name("strategy.py"),monkeypatch,"2023-12-26")
+    prior.call("2023-12-26","15:30")
+    assert prior.g.next_day is None and not prior.orders
+
+
+def test_dynamic_actions(tmp_path,monkeypatch):
+    import pytest
+    home=setup_project(tmp_path)
+    file=prepare(tmp_path,home,"actions",1).with_name("strategy.py")
+    h=Platform(home,file,monkeypatch)
+    cash=dict(id=2,code="511090",event_id=404001,pub_date="2023-12-28",process_id=405002,
+              record_date="2024-01-02",ex_date="2024-01-03",pay_date="2024-01-05",proportion=1.5)
+    h.events["fund"]=[cash,dict(cash,id=3,dividend_cancel_date="2023-12-28"),dict(cash,id=4,pub_date="2024-01-02")]
+    h.call("2023-12-29","15:30")
+    assert "511090.XSHG" in h.log
+    h.call("2024-01-02","open")
+    h.callbacks["open"].__globals__["DIVIDENDS"]=[]
+    h.call("2024-01-02","15:30")
+    assert sum(r[-1] for _,r in h.g.book.registered)==1.5*h.g.book.quantity()[1]>0
+    assert "equity_events" in h.log
+    h.events["fund"]=[cash,dict(cash,ex_date="2024-01-04")]
+    import datetime
+    h.future.append(datetime.date(2024,1,3))
+    h.call("2024-01-03","open")
+    assert "511090" in h.g.equity_block and not any(o["qty"]>0 for o,_ in h.g.requests)
+    assert h.g.equity_block
+    with pytest.raises(ValueError,match="511090"):
+        h.call("2024-01-03","15:30")
+    assert "pending_equity" in h.log
+    h.events["fund"]=[cash]
+    h.price[("2024-01-03","511090.XSHG")]=dict(paused=1)
+    h.price[("2024-01-04","511090.XSHG")]=dict(pre_close=8.5)
+    for day in ("2024-01-03","2024-01-04","2024-01-05"):
+        if day>"2024-01-03":
+            h.future.append(datetime.date.fromisoformat(day))
+        if day>"2024-01-03":
+            h.call(day,"open")
+        h.call(day,"15:30")
+        if day=="2024-01-03":
+            assert h.g.last_row["platform"]["verified"]
+            assert h.g.last_row["platform"]["mark_difference"]>0
+        if day<"2024-01-05":
+            assert h.g.last_row["account"]["pending"]>0
+    from scripts.joinquant_sync.shared_log import restore_daily
+    report=restore_daily(h.log.encode(),active=True)
+    assert any(x["amount"]>0 and x["security"]=="511090.XSHG" and x["price"]==8.5 for x in report["positions"])
+    assert report["balances"][-1]["cash"]==sum(h.g.book.cash)
+    assert h.g.last_row["account"]["pending"]==0
+    assert sum(v[-1] for v in h.g.last_row["account"]["dividends"])>0
+
+
+@pytest.mark.parametrize("ratio,ex",[(5.,3),(.5,4)])
+def test_native_split(tmp_path,monkeypatch,ratio,ex):
+    import datetime
+    from types import SimpleNamespace as NS
+    home=setup_project(tmp_path)
+    file=prepare(tmp_path,home,"split",1).with_name("strategy.py")
+    h=Platform(home,file,monkeypatch)
+    symbol="513100.XSHG"
+    h.events["fund"]=[dict(id=3,code="513100",pub_date="2023-12-28",event_id=404002,
+                           process_id=405002,ex_date="2024-01-0"+str(ex),split_ratio=ratio)]
+    h.call("2023-12-29","15:30")
+    h.call("2024-01-02","open")
+    h.call("2024-01-02","15:30")
+    qty=h.g.book.quantity()[3]
+    assert qty>0
+    count=len(h.orders)
+    for d,multiple in ((3,1),(4,ratio)):
+        day="2024-01-0"+str(d)
+        h.future.append(datetime.date(2024,1,d))
+        h.context.portfolio.positions[symbol]=NS(total_amount=qty*multiple)
+        h.price[(day,symbol)]=dict(open=10/multiple,pre_close=10/multiple,close=10/multiple,paused=int(d==3))
+        old=h.api["get_current_data"]()
+        old[symbol].day_open=10/multiple
+        old[symbol].paused=d==3
+        h.callbacks["open"].__globals__["get_current_data"]=lambda:old
+        h.call(day,"open")
+        if d==4:
+            original=h.events["fund"]
+            for changed in ([],[dict(original[0],split_ratio=4)]):
+                h.events["fund"]=changed
+                for _ in range(2):
+                    with pytest.raises(ValueError,match="513100.*2024-01-0"+str(ex)+".*重放"):
+                        h.call(day,"15:30")
+            h.events["fund"]=original
+        h.call(day,"15:30")
+        assert h.g.book.quantity()[3]==qty*multiple
+        assert len(h.orders)==count and h.g.book.guard.action!="exit"
+
+
+def test_archive_switch():
+    import pandas as pd
+    data=ROOT/"joinquant/strategies/strategy-002/backtests/12/data"
+    def rows(name):
+        frame=pd.read_parquet(data/(name+".parquet"))
+        return frame[(frame.security=="513100.XSHG") & frame.time.astype(str).str[:10].isin(["2022-01-13","2022-01-14"])]
+    assert list(rows("positions").sort_values("time").amount)==[24200,121000]
+    assert rows("orders").empty
+
+
+@pytest.mark.parametrize("multiple,price",[(1,2.),(5,10.)])
+def test_unsynced_units(tmp_path,monkeypatch,multiple,price):
+    from types import SimpleNamespace as NS
+    import datetime
+    home=setup_project(tmp_path)
+    h=Platform(home,prepare(tmp_path,home,"switch",1).with_name("strategy.py"),monkeypatch)
+    h.events["fund"]=[dict(id=4,code="513100",pub_date="2023-12-28",event_id=404002,
+                           process_id=405002,ex_date="2024-01-03",split_ratio=5.)]
+    h.call("2023-12-29","15:30")
+    h.call("2024-01-02","open")
+    h.call("2024-01-02","15:30")
+    h.events["fund"]+=[dict(id=7,code="511090",pub_date="2023-12-29",event_id=404002,
+                         process_id=405002,ex_date="2024-01-03",split_ratio=.5)]*2
+    h.g.book.guard.action="exit"
+    symbol="513100.XSHG"
+    h.context.portfolio.positions[symbol]=NS(total_amount=h.g.book.quantity()[3]*multiple)
+    current=h.api["get_current_data"]()
+    current[symbol].pre_close=current[symbol].day_open=price
+    h.callbacks["open"].__globals__["get_current_data"]=lambda:current
+    h.future.append(datetime.date(2024,1,3))
+    h.call("2024-01-03","open")
+    assert h.g.blocked_codes=={symbol,"511090.XSHG"} and h.g.requests
+    assert all(leg["symbol"]!=symbol and leg["qty"]<0 for leg,oid in h.g.requests if oid)
+    assert any(oid for leg,oid in h.g.requests)
+
+
+def test_initial_pending(tmp_path,monkeypatch):
+    import datetime
+    home=setup_project(tmp_path)
+    h=Platform(home,prepare(tmp_path,home,"pending",1).with_name("strategy.py"),monkeypatch)
+    h.call("2023-12-29","15:30")
+    h.events["fund"]=[dict(id=9,code="511090",pub_date="2023-12-29",process_id=None)]
+    h.call("2024-01-02","open")
+    assert not h.orders
+    h.events["fund"]=[]
+    h.call("2024-01-02","15:30")
+    assert h.g.book.deferred
+    h.future.append(datetime.date(2024,1,3))
+    h.call("2024-01-03","open")
+    assert h.orders
+    h.price[("2024-01-03","511090.XSHG")]=dict(pre_close=7.)
+    with pytest.raises(ValueError,match="511090"):
+        h.call("2024-01-03","15:30")
+    from scripts.joinquant_sync.shared_log import restore_daily
+    report=restore_daily(h.log.encode(),active=True)
+    assert report["events"][-1]["payload"]["orders"]
+    del h.price[("2024-01-03","511090.XSHG")]
+    h.call("2024-01-03","15:30")
+    assert len(restore_daily(h.log.encode(),active=True)["orders"])==len(h.orders)
+
+
+def test_trade_evidence(tmp_path,monkeypatch):
+    home=setup_project(tmp_path)
+    file=prepare(tmp_path,home,"fills",1).with_name("strategy.py")
+    h=Platform(home,file,monkeypatch)
+    h.call("2023-12-29","15:30")
+    h.call("2024-01-02","open")
+    assert h.orders
+    item=h.trades.pop(1)
+    with pytest.raises(ValueError,match="成交"):
+        h.call("2024-01-02","15:30")
+    h.trades[1]=item
+    h.call("2024-01-02","15:30")
+    evidence=h.g.last_row["platform"]
+    assert evidence["verified"] and len(evidence["trades"])==len(h.orders)
+    assert evidence["cash"]==h.context.portfolio.cash
+    assert h.g.book.quantity()==evidence["quantities"]
+    h.app["on_strategy_end"](h.context)
+    from scripts.joinquant_sync.shared_log import restore_daily
+    report=restore_daily(h.log.encode())
+    assert len(report["orders"])==len(h.orders) and report["events"][-1]
+
+
+@pytest.mark.parametrize("missing",["fee","tax","quantity"])
+def test_unverified_platform(tmp_path,monkeypatch,missing):
+    home=setup_project(tmp_path)
+    h=Platform(home,prepare(tmp_path,home,"unverified",1).with_name("strategy.py"),monkeypatch)
+    h.call("2023-12-29","15:30")
+    h.call("2024-01-02","open")
+    if missing=="fee":
+        h.orders[1].commission=None
+    elif missing=="tax":
+        h.context.portfolio.cash-=.01
+        h.context.portfolio.total_value-=.01
+    else:
+        h.context.portfolio.positions[h.orders[1].security].total_amount+=1
+    h.call("2024-01-02","15:30")
+    assert not h.g.last_row["platform"]["verified"]
+    assert "暂停买入" in h.log and "目标" in h.log
+    assert not any(o["qty"]>0 for o in h.g.forecast["orders"])
+    assert "目标" in h.g.forecast["notice"]["text"] and "%" in h.g.forecast["notice"]["text"]
+    with pytest.raises(ValueError,match="未核实 2024-01-02"):
+        h.app["on_strategy_end"](h.context)
+    assert "run_end" not in h.log
+
+
+def test_platform_bounds(tmp_path,monkeypatch):
+    import datetime
+    home=setup_project(tmp_path)
+    h=Platform(home,prepare(tmp_path,home,"bounds",1).with_name("strategy.py"),monkeypatch)
+    h.context.portfolio.cash+=1
+    with pytest.raises(ValueError,match="垫资"):
+        h.call("2023-12-29","15:30")
+    h.context.portfolio.cash-=1
+    h.call("2023-12-29","15:30")
+    def later(code,qty):
+        result=h.order(code,qty)
+        h.trades[result.order_id].time+=datetime.timedelta(minutes=1)
+        return result
+    h.callbacks["open"].__globals__["order"]=later
+    h.call("2024-01-02","open")
+    assert len(h.orders)==1
+    h.call("2024-01-02","15:30")
+    assert h.g.last_row["platform"]["verified"]
+    h.context.portfolio.cash-=1
+    h.context.portfolio.total_value-=1
+    with pytest.raises(ValueError,match="终值"):
+        h.app["on_strategy_end"](h.context)
+
+
+@pytest.mark.parametrize("fill",[0,100])
+def test_partial_and_retry(tmp_path,monkeypatch,fill):
+    import runpy
+    from types import SimpleNamespace as NS
+    home=setup_project(tmp_path)
+    file=prepare(tmp_path,home,"retry",1).with_name("strategy.py")
+    h=Platform(home,file,monkeypatch)
+    api=h.callbacks["open"].__globals__
+    sent=[]
+    fake=NS(report_signal_plan=lambda msg: sent.append(msg) or len(sent)>1)
+    api.update(BACKTEST_NOTIFY="all",FeishuRelayTools=fake)
+    h.call("2023-12-29","15:30")
+    h.call("2023-12-29","15:40")
+    h.call("2023-12-29","15:40")
+    assert len(sent)==2 and sent[0]==sent[1] and "勿执行" in sent[0]["text"]
+    calls=[]
+    def partial(code,qty):
+        calls.append(code)
+        if not fill:
+            return None
+        result=h.order(code,fill)
+        result.amount=qty
+        result.status="cancelled"
+        return result
+    api["order"]=partial
+    h.call("2024-01-02","open")
+    before=list(calls)
+    from copy import deepcopy
+    h.api["g"]=h.g=deepcopy(h.g)
+    app=runpy.run_path(str(file),init_globals=h.api)
+    app["on_open"].__globals__["order"]=partial
+    app["on_open"](h.context)
+    h.context.current_dt=h.context.current_dt.replace(hour=15)
+    app["on_close"](h.context)
+    app["on_close"](h.context)
+    assert h.g.last_row["platform"]["verified"]
+    assert before==calls and before
+    assert sum(h.g.book.quantity())==fill
+    assert h.g.last_row["rejected"]
+    assert len(h.orders)==int(bool(fill))
+
+
+def test_split_exit_notice(tmp_path,monkeypatch):
+    home=setup_project(tmp_path)
+    h=Platform(home,prepare(tmp_path,home,"exit",1).with_name("strategy.py"),monkeypatch)
+    h.events["fund"]=[dict(id=4,code="513100",pub_date="2023-12-28",event_id=404002,
+                           process_id=405002,ex_date="2024-01-03",split_ratio=5.)]
+    h.call("2023-12-29","15:30")
+    with pytest.raises(ValueError,match="缺少交易日"):
+        h.app["on_strategy_end"](h.context)
+    h.call("2024-01-02","open")
+    for symbol in h.g.cfg.codes:
+        h.price[("2024-01-02",symbol)]=dict(close=9.)
+    h.context.portfolio.cash-=.01
+    h.context.portfolio.total_value-=sum(o.amount for o in h.orders.values())+.01
+    h.call("2024-01-02","15:30")
+    msg=h.g.forecast["notice"]
+    assert "暂停买入" in msg["text"] and "目标" in msg["text"]
+    assert sum(o["qty"] for o in msg["orders"] if o["j"]==3)==-5*h.g.book.quantity()[3]<0

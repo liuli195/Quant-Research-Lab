@@ -197,6 +197,9 @@ def _strategy_id(index_path: Path, name: str, url: str) -> str:
                     match := re.fullmatch(r"strategy-(\d+)", row.get("strategy_id", ""))
                 )
             }
+            used.update(int(match.group(1)) for folder in index_path.parent.iterdir()
+                        if (match:=re.fullmatch(r"strategy-(\d+)",folder.name))
+                        and (folder/"research/deployment.json").is_file())
             number = next(
                 value for value in range(1, len(used) + 2) if value not in used
             )
@@ -1770,6 +1773,7 @@ def sync_selected_backtest(
     target_selector: str,
     *,
     attribution_path: str = "",
+    execution: Path | None = None,
 ) -> dict[str, object]:
     strategy = fetch_strategy_default_code(page, strategy_name)
     targets = discover_history_targets(page, strategy_name)
@@ -1784,13 +1788,33 @@ def sync_selected_backtest(
     target = matches[0]
     before = _target_fingerprint(target)
     index_path = repository / "joinquant" / "strategies" / "strategy_index.csv"
-    strategy_id = _strategy_id(index_path, strategy_name, str(strategy["edit_url"]))
-    strategy_dir = repository / "joinquant" / "strategies" / strategy_id
-    _write_strategy(strategy_dir, strategy)
-    object_dir = strategy_dir / "backtests" / str(target["page_ordinal"])
+    browser = fetch_backtest_browser_evidence(page, str(target["detail_url"]))
+    code = str(browser["code"]).replace("\r\n","\n")
+    project_source = re.search(r"^PLATFORM_CAPITAL\s*=\s*\d+",code,re.M)
+    if project_source or execution:
+        if not execution:
+            raise IntegrityError("project source requires --execution")
+        from scripts.research.deployment import archive_target
+        from scripts.research.delivery import read
+        try:
+            proof = read(execution)
+            strategy_id,local_id = archive_target(proof,target,code)
+        except (OSError,ValueError,TypeError,KeyError) as error:
+            raise IntegrityError("wrong execution: "+str(error)) from error
+        object_dir = index_path.parent/strategy_id/"backtests"/local_id
+        if object_dir.resolve()!=object_dir.absolute():
+            raise IntegrityError("unsafe deployment destination")
+    else:
+        strategy_id = _strategy_id(index_path, strategy_name, str(strategy["edit_url"]))
+        strategy_dir = repository / "joinquant" / "strategies" / strategy_id
+        _write_strategy(strategy_dir, strategy)
+        object_dir = strategy_dir / "backtests" / str(target["page_ordinal"])
     existing: dict[str, object] | None = None
     if (object_dir / "manifest.json").is_file():
         existing, contract_current = _load_existing_for_sync(object_dir)
+        if execution and (existing["source"]["url"]!=proof["receipt"]
+                          or existing["object"]["local_id"]!=local_id):
+            raise IntegrityError("conflicting existing project archive")
         if contract_current:
             existing = _ensure_queryable_attribution(object_dir, existing)
         source = existing.get("source")
@@ -1807,7 +1831,6 @@ def sync_selected_backtest(
                     ]
                 )
             )
-    browser = fetch_backtest_browser_evidence(page, str(target["detail_url"]))
     browser_before_fingerprint = _backtest_browser_fingerprint(browser)
     attribution = detect_attribution_writer(str(browser["code"]))
     selected_attribution_path = attribution_path or str(attribution["path"])
@@ -1913,7 +1936,7 @@ def sync_selected_backtest(
                 or not _backtest_identity_matches(object_dir,existing,target,str(browser["code"]))
                 or verify_existing_manifest(object_dir)!=existing):
             raise IntegrityError("cleaned archive or source changed")
-        return dict(status="unchanged",strategy_id=strategy_id,backtest_id=target["page_ordinal"],
+        return dict(status="unchanged",strategy_id=strategy_id,backtest_id=object_dir.name,
                     manifest=existing)
     staging_root = repository / ".local" / "joinquant-sync"
     staging_root.mkdir(parents=True, exist_ok=True)
@@ -1923,6 +1946,14 @@ def sync_selected_backtest(
         manifest, staged = _build_backtest_batch(
             Path(directory), target, browser, research, attribution
         )
+        if execution:
+            if final["detail_url"]!=proof["receipt"]:
+                raise IntegrityError("project source changed during sync")
+            manifest["source"]["page_ordinal"]=target["page_ordinal"]
+            manifest["object"]["local_id"]=local_id
+            if manifest["gate"]["status"]=="pass":
+                from scripts.research.deployment import verify_archived
+                verify_archived(proof,proof["scenario"],manifest,Path(directory))
         if (
             existing is not None
             and contract_current
@@ -1934,16 +1965,17 @@ def sync_selected_backtest(
         ):
             _update_backtest_params_pointer(object_dir, existing)
             _cleanup_unreferenced_backtest_files(object_dir, existing)
-            _update_strategy_latest(
-                index_path,
-                strategy_id,
-                "latest_backtest_id",
-                str(target["page_ordinal"]),
-            )
+            if not execution:
+                _update_strategy_latest(
+                    index_path,
+                    strategy_id,
+                    "latest_backtest_id",
+                    str(target["page_ordinal"]),
+                )
             return {
                 "status": "unchanged",
                 "strategy_id": strategy_id,
-                "backtest_id": target["page_ordinal"],
+                "backtest_id": object_dir.name,
                 "manifest": existing,
             }
         partial = manifest["gate"]["status"] != "pass"
@@ -1959,13 +1991,14 @@ def sync_selected_backtest(
         else:
             verify_existing_manifest(object_dir)
         _cleanup_unreferenced_backtest_files(object_dir, manifest)
-    _update_strategy_latest(
-        index_path, strategy_id, "latest_backtest_id", str(target["page_ordinal"])
-    )
+    if not execution:
+        _update_strategy_latest(
+            index_path, strategy_id, "latest_backtest_id", str(target["page_ordinal"])
+        )
     return {
         "status": "partial" if partial else "committed",
         "strategy_id": strategy_id,
-        "backtest_id": target["page_ordinal"],
+        "backtest_id": object_dir.name,
         "manifest": manifest,
     }
 

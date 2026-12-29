@@ -25,6 +25,15 @@ def relative(folder):
     return name
 
 
+class CoverageError(ValueError):
+    """Preserve the first mismatched date even when verification must stop."""
+    def __init__(self,message,field,expected,actual):
+        from itertools import zip_longest
+        super().__init__(message)
+        a,b=next(((a,b) for a,b in zip_longest(expected,actual) if a!=b),(None,None))
+        self.difference=dict(day=min(filter(None,(a,b)),default=None),field=field,expected=a,actual=b)
+
+
 def _daily(connection, counts):
     from datetime import date
     dates = {}
@@ -44,9 +53,15 @@ def _daily(connection, counts):
                     or row.get("pindex") is None or name=="orders" and not row.get("action")):
                 raise ValueError("missing trade identity")
     days = sorted(set(dates["results"]))
-    if (not days or dates["balances"]!=days or dates["results"]!=days or
-            not set(dates["positions"]+dates["orders"])<=set(days)):
-        raise ValueError("daily coverage mismatch")
+    if not days:
+        raise ValueError("missing results")
+    for name in ("balances","results"):
+        if dates[name]!=days:
+            raise CoverageError("daily coverage mismatch",name+".time",days,dates[name])
+    for name in ("positions","orders"):
+        extra=sorted(set(dates[name])-set(days))
+        if extra:
+            raise CoverageError("daily coverage mismatch",name+".time",[],extra)
     return days
 
 
@@ -85,7 +100,8 @@ def inspect(folder):
             setup = [e["simulated"][:10] for e in tables["events"]
                      if e["event"] in ("calendar_wait","prepare")]
             if not tables["results"] or setup + [r["time"] for r in tables["results"]] != days:
-                raise ValueError("strategy and platform dates differ")
+                raise CoverageError("strategy and platform dates differ","strategy/platform.time",
+                                    setup+[r["time"] for r in tables["results"]],days)
             counts.update({"audit_"+k:len(v) for k,v in tables.items()})
     paths = sorted(set(archive._manifest_references(manifest)) | {"params.json","manifest.json"})
     info = dict(object=relative(folder),source=source,bytes=len(raw),sha256=digest(raw),

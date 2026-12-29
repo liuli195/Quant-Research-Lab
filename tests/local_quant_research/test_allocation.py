@@ -35,7 +35,7 @@ def allocation(repo_root, isolated_research_repo, request):
     style = getattr(request, "param", "")
     root = isolated_research_repo
     folder = "joinquant/strategies/strategy-002/research"
-    for rel in (SCRIPTS, folder):
+    for rel in (SCRIPTS, folder, "joinquant/strategies/strategy-004/research"):
         shutil.copytree(
             repo_root / rel,
             root / rel,

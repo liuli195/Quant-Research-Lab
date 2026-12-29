@@ -11,7 +11,7 @@ pytestmark = pytest.mark.real
 
 class Host:
     def __init__(self, repo_root, monkeypatch):
-        root = repo_root / "joinquant/strategies/strategy-002/research"
+        root = repo_root / "joinquant/strategies/strategy-004/research"
         monkeypatch.syspath_prepend(str(root))
         monkeypatch.syspath_prepend(str(repo_root/"joinquant/libraries"))
         self.files = {}
@@ -38,11 +38,12 @@ class Host:
         self.app["initialize"].__globals__.update(JQ_AUTO_AUDIT_PATH=key+".jsonl",
             JQ_LIVE_LOG=key+"live.jsonl", JQ_LIVE_OWNER="offline", read_file=self.files.__getitem__,
             write_file=write)
-        self.app["DIVIDENDS"].clear()  # synthetic feed, no issuer actions
+        self.app["initialize"].__globals__["update_events"] = lambda day: []  # legacy injected events
         self.codes = self.app["m09"].SYMBOLS
         self.frame = pd.DataFrame([dict(time=d, code=s, open=10., close=10., pre_close=10.,
                                         paused=0, high_limit=11., low_limit=9.)
                                    for d in self.dates for s in self.codes])
+        self.app["initialize"].__globals__["enable_profile"]=lambda:pytest.fail("simulation profiling")
         self.app["initialize"](self.context)
 
     def prepare(self, start):
@@ -74,9 +75,10 @@ class Host:
             dict(known_at="2000-01-01T00:00",source="fixture",through=self.g.calendar[-1],
                  days=self.g.calendar)])
         self.context.current_dt = dt.datetime.combine(pd.Timestamp(day).date(),
-            dt.time(9,30) if time == "open" else dt.time(15,30))
+            dt.time(9,30) if time == "open" else dt.time.fromisoformat(time))
         if not self.g.audit_count and not getattr(self.g,"activation",None):
             self.callbacks[time].__globals__["JQ_ORIGINAL_START"] = day
+        self.callbacks[time].__globals__["wall_time"] = lambda: getattr(self,"clock",day+"T15:40")
         self.callbacks[time](self.context)
 
 
@@ -472,7 +474,7 @@ def test_archived_openings_local(repo_root, monkeypatch):
     from copy import deepcopy
     import numpy as np
     monkeypatch.syspath_prepend(str(repo_root/"joinquant/strategies/strategy-002/guard"))
-    monkeypatch.syspath_prepend(str(repo_root/"joinquant/strategies/strategy-002/research"))
+    monkeypatch.syspath_prepend(str(repo_root/"joinquant/strategies/strategy-004/research"))
     from scripts.research.local_quant_research.vectorbt_runtime import vbt
     import m09_local
     import m09
@@ -578,7 +580,7 @@ def test_archive_replay(repo_root, monkeypatch):
     h.app["on_strategy_end"](h.context)
     from scripts.joinquant_sync.shared_log import replay
     raw = h.files[h.g.audit_path].encode()
-    code = (repo_root/"joinquant/strategies/strategy-002/research/m09_joinquant.py").read_text(encoding="utf8")
+    code = (repo_root/"joinquant/strategies/strategy-004/research/m09_joinquant.py").read_text(encoding="utf8")
     writer = detect_attribution_writer(code.replace("jq93UNSET.jsonl",h.g.audit_path))
     tables = replay(raw, writer, "2025-12-29", day, dict(total_value=100.,cash=12.))
     assert len(tables["balances"]) == len(tables["results"]) == 2
@@ -613,7 +615,7 @@ def test_archive_limits(repo_root,monkeypatch):
     first = Host(repo_root,monkeypatch)
     first.prepare("2025-12-30")
     api = first.callbacks["open"].__globals__
-    source = (repo_root/"joinquant/strategies/strategy-002/research/m09_joinquant.py").read_text(encoding="utf8")
+    source = (repo_root/"joinquant/strategies/strategy-004/research/m09_joinquant.py").read_text(encoding="utf8")
     for name in ("JQ_AUTO_AUDIT_PATH","JQ_LIVE_LOG","JQ_LIVE_OWNER","JQ_ORIGINAL_START"):
         import re
         source = re.sub("^"+name+" = .*",name+" = "+repr(api[name]),source,flags=re.M)
@@ -676,16 +678,35 @@ def archive_example(repo_root,monkeypatch,tmp_path,live=False,legacy=False,missi
     archive_and_query(repo_root,tmp_path,h,raw,(["2025-12-26"] if delayed else [])+["2025-12-29",day],live,legacy,missing_return)
 
 
-def archive_and_query(repo_root,tmp_path,h,raw,days,live=False,legacy=False,missing_return=False):
+def archive_and_query(repo_root,tmp_path,h,raw,days,live=False,legacy=False,missing_return=False,prepared=None):
     import json
     from scripts.joinquant_sync import shared_log, archive, sync_pipeline, query
     start,day=days[0],days[-1]
-    code=(repo_root/"joinquant/strategies/strategy-002/research/m09_joinquant.py").read_text(encoding="utf8").replace("jq93UNSET.jsonl",h.g.audit_path)
+    code=(repo_root/"joinquant/strategies/strategy-004/research/m09_joinquant.py").read_text(encoding="utf8").replace("jq93UNSET.jsonl",h.g.audit_path)
+    if prepared:
+        code=prepared["form"]["code"]
     target=dict(status="done",page_ordinal="1",detail_url="https://www.joinquant.com/algorithm/backtest/detail?backtestId=offline",date_range=start+" "+day,fence=dict(before_sha256="a"*64,after_sha256="a"*64),collection_fence=dict(collection_before_sha256="b"*64,collection_after_sha256="b"*64))
     browser=dict(code=code,source_raw=code.encode(),official_summary=("day\n"+"".join(str(i+1)+"\n" for i in range(len(days)))).encode(),normal_log=b"",normal_log_status="complete",normal_log_rows=0,normal_log_raw_pages=[dict(offset=0,response=dict(data=dict(logArr=[])))])
     bundle=dict(params=dict(start_date=start,end_date=day),status="done",results=[dict(time=d,returns=0.) for d in days],
         balances=[dict(time=d,total_value=100.,cash=12.) for d in days],
         orders=[],positions=[],records=[],risk=dict(alpha=0.),period_risks={})
+    if prepared:
+        a=h.context.portfolio
+        bundle["params"].update(name="004-offline",initial_cash=2150000,frequency="day")
+        bundle["balances"]=[dict(time=start,total_value=2150000.,cash=2150000.),
+                            dict(time=day,total_value=a.total_value,cash=a.cash)]
+        bundle["results"][-1]["returns"]=a.total_value/2150000-1
+        bundle["positions"]=[dict(time=day,security=c,pindex=0,side="long",amount=v.total_amount,price=10.)
+                             for c,v in a.positions.items()]
+        bundle["orders"]=[dict(time=day,security=v.security,pindex=0,side="long",entrust_time=day,amount=v.amount,filled=v.filled,price=v.price,
+                               action="open",status="filled",commission=v.commission) for v in h.orders.values()]
+        from scripts.research.analysis_data.views import _SCHEMAS
+        for table in ("results","balances","orders","positions","risk"):
+            for record in ([bundle[table]] if table=="risk" else bundle[table]):
+                if "time" in record:
+                    record["time"]+=" 15:00:00"
+                for field,kind in _SCHEMAS[table]:
+                    record.setdefault(field,dict(VARCHAR="",BIGINT=0,DOUBLE=0.)[kind])
     if missing_return=="date":
         for i,record in enumerate(bundle["balances"]):
             record["time"]=start+" 15:0"+str(i)+":00"
@@ -719,6 +740,8 @@ def archive_and_query(repo_root,tmp_path,h,raw,days,live=False,legacy=False,miss
     fence=sync_pipeline._canonical_sha256(dict(pair,target=sync_pipeline._target_fingerprint(target)))
     target.update(fence=dict.fromkeys(target["fence"],fence),
                   collection_fence=dict.fromkeys(target["collection_fence"],sync_pipeline._canonical_sha256(pair)))
+    if prepared:
+        return target,browser,research
     manifest,_=sync_pipeline._build_backtest_batch(tmp_path,target,browser,research,archive.detect_attribution_writer(code))
     (tmp_path/"params.json").write_bytes((tmp_path/manifest["code"]["params"]["path"]).read_bytes())
     path=tmp_path/"manifest.json"
@@ -1093,3 +1116,56 @@ def test_declared_date_not_future_resumption(repo_root, monkeypatch):
     h.prepare("2025-12-26")
     prices=[leg["price"] for leg in h.g.forecast["orders"] if leg["symbol"]==code]
     assert prices and all(p==pytest.approx(2.001) for p in prices)
+
+
+@pytest.mark.parametrize("clock,phase",[("2025-12-30T03:30","plan"),("2025-12-30T09:30","expired")])
+def test_delayed_clock(repo_root,monkeypatch,clock,phase):
+    h=Host(repo_root,monkeypatch)
+    h.clock=clock
+    api=h.callbacks["open"].__globals__
+    sent=[]
+    api.update(NOTIFY=True,FeishuRelayTools=NS(report_signal_plan=lambda p:sent.append(p) or True))
+    h.prepare("2025-12-30")
+    h.call("2025-12-29","15:40")
+    assert [p["phase"] for p in sent]==[phase]
+
+
+def test_new_live_calendar_before_expiry(repo_root,monkeypatch):
+    h=Host(repo_root,monkeypatch)
+    api=h.callbacks["open"].__globals__
+    api["SESSION_RELEASES"]=None
+    h.dates=pd.bdate_range(end="2026-12-31",periods=136).append(pd.DatetimeIndex(["2027-01-04"]))
+    h.frame=pd.DataFrame([dict(time=d,code=s,open=10.,close=10.,pre_close=10.,paused=0)
+                          for d in h.dates for s in h.codes])
+    api["JQ_ORIGINAL_START"]="2026-12-30"
+    api["wall_time"]=lambda:"2026-12-31T03:00"
+    for day,phase in (("2026-12-30","15:30"),("2026-12-31","open"),("2026-12-31","15:30")):
+        h.context.current_dt=pd.Timestamp(day+(" 09:30" if phase=="open" else " 15:30"))
+        if phase=="open":
+            h.current=lambda:{s:NS(day_open=10.,high_limit=11.,low_limit=9.,paused=False) for s in h.codes}
+            api["get_current_data"]=h.current
+        h.callbacks[phase](h.context)
+    assert h.g.next_day=="2027-01-04"
+
+
+def test_retry_clock_crosses_open(repo_root,monkeypatch):
+    h=Host(repo_root,monkeypatch)
+    h.prepare("2025-12-30")
+    api=h.callbacks["open"].__globals__
+    clock=iter(["2025-12-30T09:29","2025-12-30T09:30"])
+    sent=[]
+    api.update(NOTIFY=True,wall_time=lambda:next(clock),
+               FeishuRelayTools=NS(report_signal_plan=lambda p:sent.append(p) or True))
+    h.g.outbox={k:dict(phase="plan",trade_date="2025-12-30",batch_id=k) for k in ("a","b")}
+    h.callbacks["15:40"](h.context)
+    assert [p["phase"] for p in sent]==["plan","expired"]
+
+
+@pytest.mark.parametrize("minute,known",[("30","2027-01-04"),("31",None)])
+def test_live_cutoff(repo_root,monkeypatch,minute,known):
+    h=Host(repo_root,monkeypatch)
+    api=h.callbacks["open"].__globals__
+    api.update(SESSION_RELEASES=None,wall_time=lambda:"2026-12-31T15:"+minute)
+    h.dates=pd.DatetimeIndex(["2026-12-31","2027-01-04"])
+    api["refresh_calendar"](h.g.book,"2026-12-31")
+    assert h.g.next_day==known

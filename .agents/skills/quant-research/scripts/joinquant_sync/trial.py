@@ -10,7 +10,7 @@ import uuid
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import backtest_editor as editor, rehearsal
+from . import backtest_editor as editor, rehearsal, readiness
 from .archive import object_lock, detect_attribution_writer
 from .browser import (
     open_authenticated_context,
@@ -28,11 +28,14 @@ REMOTE = ("preflight", "create", "inspect", "upload", "submit", "status", "colle
 def register(commands):
     p = commands.add_parser("backtest", help="独立回测，默认离线，线上须明确授权")
     sub = p.add_subparsers(dest="operation", required=True)
+    sub.add_parser("check", help="仅离线检查策略文件").add_argument("--source", type=Path, required=True)
     for op in ("prepare", "rehearse", *REMOTE):
         a = sub.add_parser(op)
         a.add_argument("--run", required=True)
         if op == "prepare":
-            a.add_argument("--archive", type=Path, required=True)
+            source = a.add_mutually_exclusive_group(required=True)
+            source.add_argument("--archive", type=Path)
+            source.add_argument("--project", type=Path)
             a.add_argument("--scenario", type=Path)
             a.add_argument("--study", required=True)
             a.add_argument("--account", required=True)
@@ -45,6 +48,10 @@ def register(commands):
 
 def run(args, profile):
     try:
+        if args.operation == "check":
+            checks = readiness.check(args.source.read_text(encoding="utf-8-sig"))
+            print(json.dumps(dict(offline=True, checks=checks), ensure_ascii=False))
+            return 2 if readiness.blocked(checks) else 0
         rehearsal.journal(args.run)
         out = rehearsal.LOCAL / ("backtest-" + args.run)
         if out.resolve() != out.absolute() or (out / ".sync.lock").is_symlink():
@@ -53,13 +60,27 @@ def run(args, profile):
             raise ValueError("prepare_required")
         with object_lock(out):
             job = Trial(out)
-            job.execute(args, profile)
+            return job.execute(args, profile) or 0
         return 0
     except Exception as exc:
+        reason = str(exc).splitlines()[0][:160] if str(exc) else type(exc).__name__
+        if args.operation == "prepare":
+            key, action = {
+                "unknown notification dependency": ("notice", "核对通知禁用声明"),
+                "cannot isolate audit output": ("audit", "核对独立日志路径"),
+                "missing_account": ("account", "填写账号显示名"),
+                "existing_run": ("run", "使用新的独立编号"),
+            }.get(reason, ("inputs", "核对来源、研究归属和场景"))
+            print(json.dumps(dict(stopped="prepare", error=type(exc).__name__,
+                                  reason=reason, next=action, checks={key: dict(
+                                      status="failed", evidence=reason, next=action)}),
+                             ensure_ascii=False))
+            return 2
         print(
             json.dumps(
                 dict(
                     stopped=args.operation,
+                    next="核对输入与记录，不重复提交",
                     error=type(exc).__name__,
                     reason=str(exc).splitlines()[0][:160] if str(exc) else "",
                 ),
@@ -72,46 +93,66 @@ def run(args, profile):
 class Trial:
     def __init__(self, out):
         self.out = out
+        self.shared = False
 
     def execute(self, args, profile):
         op = args.operation
         if op == "prepare":
-            if (
-                not args.study.strip()
-                or not args.account.strip()
-                or (self.out / "plan.json").exists()
-            ):
-                raise ValueError("invalid_or_existing_run")
-            token = "bt-" + uuid.uuid4().hex
-            form, original, condition = rehearsal.build_form(
-                args.archive, args.scenario, token, allow_window=True
-            )
-            base=read(args.archive.parents[1]/"research/baseline.json")
+            if not args.study.strip():
+                raise ValueError("missing_study")
+            if not args.account.strip():
+                raise ValueError("missing_account")
+            if (self.out / "plan.json").exists():
+                raise ValueError("existing_run")
+            if args.project:
+                from scripts.research import deployment
+                original, base, scenario = deployment.prepare(args.project,args.scenario)
+                base["nonce"] = uuid.uuid4().hex
+                token = deployment.identity(base,scenario,args.run,args.study)
+                form = deployment.assemble(original, scenario, token)
+                condition = deployment.condition(scenario)
+            else:
+                token = "bt-" + uuid.uuid4().hex
+                form, original, condition = rehearsal.build_form(
+                    args.archive, args.scenario, token, allow_window=True
+                )
+                base=read(args.archive.parents[1]/"research/baseline.json")
+                scenario = read(args.scenario) if args.scenario else base
             from scripts.research.actions import require_study
             require_study(rehearsal.LOCAL, args.study, base["project_id"])
-            if args.archive.parents[1].name!=base["project_id"]:
+            if args.archive and args.archive.parents[1].name!=base["project_id"]:
                 raise ValueError("baseline_project_mismatch")
+            checks = readiness.check(form["code"])
+            if readiness.blocked(checks):
+                print(json.dumps(dict(stopped=op, checks=checks, next="按失败项修复后重新准备"),
+                                 ensure_ascii=False))
+                return 2
+            checks["inputs"].update(status="verified", evidence=[base["project_id"], condition])
+            checks["notice"].update(status="verified", evidence="准备副本已禁用飞书发送")
+            if args.project:
+                with (self.out/"strategy.py").open("xb") as stream:
+                    stream.write(form["code"].encode())
             self.save(
                 "plan.json",
                 dict(
-                    run=args.run,
+                    checks=checks, run=args.run,
                     study=args.study,
                     account=args.account,
-                    archive=str(args.archive.resolve()),
+                    archive=str(args.archive.resolve()) if args.archive else None,
                     token=token,
                     baseline=base,source=original,
-                    scenario=read(args.scenario) if args.scenario else base,
+                    scenario=scenario,
                     condition=condition,
                     form=form,
                     marker=fingerprint(form),
                 ),
             )
             self.log(
-                prepared=args.run,
+                prepared=args.run, checks=checks,
                 condition=condition,
                 settings=form["settings"],
                 marker=fingerprint(form),
-                diff=list(
+                diff=[] if args.project else list(
                     difflib.unified_diff(
                         original.splitlines(), form["code"].splitlines(), n=0
                     )
@@ -121,12 +162,27 @@ class Trial:
         plan = read(self.out / "plan.json")
         self.form = plan["form"]
         self.token = plan["token"]
-        self.path = "jq_auto_audit/" + self.token + ".jsonl"
+        self.shared = plan.get("archive") is None
+        if self.shared:
+            from scripts.research.actions import require_study
+            require_study(rehearsal.LOCAL, plan["study"],plan["baseline"]["project_id"])
+            from scripts.research import deployment
+            file = self.out/"strategy.py"
+            if file.resolve()!=file or file.read_bytes()!=self.form["code"].encode():
+                raise ValueError("strategy artifact changed")
+            deployment.require_library(json.loads(plan["source"])["library"])
+            if (deployment.identity(plan["baseline"],plan["scenario"],args.run,plan["study"]) != self.token
+                    or deployment.digest(plan["source"]) != plan["baseline"]["logic_sha256"]
+                    or deployment.condition(plan["scenario"]) != plan["condition"]
+                    or plan["baseline"]["project_id"] != plan["scenario"]["project_id"]
+                    or deployment.assemble(plan["source"],plan["scenario"],self.token) != self.form):
+                raise ValueError("plan_changed")
+        self.path = ("" if self.shared else "jq_auto_audit/") + self.token + ".jsonl"
         if (
             plan["run"] != args.run
             or fingerprint(self.form) != plan["marker"]
             or detect_attribution_writer(self.form["code"])["path"] != self.path
-            or not re.fullmatch("bt-[a-f0-9]{32}", self.token)
+            or (not self.shared and not re.fullmatch("bt-[a-f0-9]{32}", self.token))
         ):
             raise ValueError("plan_changed")
         if op == "rehearse":
@@ -139,7 +195,10 @@ class Trial:
                 and (self.out / "submit-intent.json").exists()
             ):
                 raise ValueError("already_requested_use_status")
-            self.name = read(self.out / "binding.json")["name"]
+            binding = read(self.out / "binding.json")
+            self.name = binding["name"]
+            if self.shared and binding.get("identity") != fingerprint([self.token,self.name]):
+                raise ValueError("mixed target")
             if args.target != self.name:
                 raise ValueError("wrong_target")
         if op == "create" and (self.out / "create-intent.json").exists():
@@ -240,7 +299,7 @@ class Trial:
         if len(tabs) != 1:
             raise ValueError("unconfirmed_created_editor")
         self.save("template.json", editor.read_form(tabs[0]))
-        self.save("binding.json", dict(name=self.name))
+        self.save("binding.json", dict(name=self.name, identity=fingerprint([self.token,self.name])))
         self.log(target=self.name)
 
     def save(self, name, value):
@@ -362,6 +421,11 @@ class Trial:
         try:
             frame = _research_frame(other)
             result = frame.evaluate(_FILE_JS, {"path": self.path, "remove": False})
+            if self.shared:
+                if not result.get("ok") or result.get("content") != "":
+                    raise ValueError("need unique precreated empty log")
+                self.log(empty_shared_log=self.path)
+                return
             if result.get("ok") or not str(result.get("error")).startswith("404 "):
                 raise ValueError("audit_destination_not_confirmed_empty")
             self.log(log_absent=self.path)
@@ -430,6 +494,15 @@ class Trial:
             "created_at"
         ] != item["created_at"]:
             raise ValueError("receipt_mismatch")
+        if self.shared:
+            if read(self.out/"submit-intent.json")["strategy"] != self.name:
+                raise ValueError("wrong target receipt")
+            if (self.out/"receipt.json").exists():
+                saved = read(self.out/"receipt.json")
+                executed = hashlib.sha256(self.form["code"].replace("\r\n","\n").strip().encode()).hexdigest()
+                if (saved["url"] != item["detail_url"] or
+                        saved.get("binding") != fingerprint([saved["url"],self.token,executed])):
+                    raise ValueError("receipt_mismatch")
         self.log(
             status=item["status"],
             strategy=self.name,
@@ -461,6 +534,8 @@ class Trial:
                       binding=fingerprint([url, self.token, recovered])))
         saved = read(self.out / "receipt.json")
         receipt = saved["url"]
+        if self.shared and receipt != item["detail_url"]:
+            raise ValueError("wrong history receipt")
         proof={key:plan[key] for key in ("study","run","source","baseline","scenario","token")}
         executed=hashlib.sha256(code.replace("\r\n","\n").strip().encode()).hexdigest()
         if saved.get("binding") != fingerprint([receipt, self.token, executed]):
@@ -506,6 +581,13 @@ class Trial:
         ):
             if str(params[key]).split()[0] != settings[field]:
                 raise ValueError("result_settings_mismatch")
+        if self.shared:
+            from .shared_log import replay
+            daily = replay((self.out/"audit.jsonl").read_bytes(),
+                           detect_attribution_writer(self.form["code"]),
+                           settings["start_date"], settings["end_date"], bundle["balances"][-1])
+            self.log(audit="complete",rows=len(daily["results"]))
+            return
         audit = validate_attribution(
             (self.out / "audit.jsonl").read_bytes().splitlines(),
             "done",

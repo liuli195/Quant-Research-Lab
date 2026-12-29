@@ -100,7 +100,7 @@ def test_settlement(allocation):
 
 
 def test_contracts(allocation, repo_root, monkeypatch):
-    monkeypatch.syspath_prepend(str(repo_root/"joinquant/strategies/strategy-002/research"))
+    monkeypatch.syspath_prepend(str(repo_root/"joinquant/strategies/strategy-004/research"))
     import m09
     b = m09.Accounts(calendar=["2024-01-01","2024-01-31","2024-02-01"])
     b.begin("2024-01-01", [])
@@ -173,7 +173,7 @@ def test_reinvest(allocation):
 
 
 def test_conversion(allocation, repo_root, monkeypatch):
-    monkeypatch.syspath_prepend(str(repo_root/"joinquant/strategies/strategy-002/research"))
+    monkeypatch.syspath_prepend(str(repo_root/"joinquant/strategies/strategy-004/research"))
     import m09
     bars = [[10.,10.,False,11.,9.]]*6
     assert not m09.adjust([.5,.5],[.45,.55])
@@ -203,7 +203,7 @@ def test_conversion(allocation, repo_root, monkeypatch):
 
 
 def test_split_cash(allocation, repo_root, monkeypatch):
-    monkeypatch.syspath_prepend(str(repo_root/"joinquant/strategies/strategy-002/research"))
+    monkeypatch.syspath_prepend(str(repo_root/"joinquant/strategies/strategy-004/research"))
     import m09
     bars = [[10.,10.,False,11.,9.]]*6
     book = m09.Accounts(calendar=["2024-01-02","2024-01-03","2024-01-04"])
@@ -238,7 +238,7 @@ def test_split_cash(allocation, repo_root, monkeypatch):
 
 
 def test_collateral_conversion(allocation,repo_root,monkeypatch):
-    monkeypatch.syspath_prepend(str(repo_root/"joinquant/strategies/strategy-002/research"))
+    monkeypatch.syspath_prepend(str(repo_root/"joinquant/strategies/strategy-004/research"))
     import m09
     cfg = m09.Settings({"parameters":{"Haircut_159985_XSHE":.6}})
     book = m09.Accounts(cfg=cfg,calendar=["2024-01-02","2024-01-03","2024-01-04"])
@@ -421,7 +421,7 @@ def observe_effect(cfg):
 
 
 def test_rejected_axes(allocation,repo_root,monkeypatch):
-    monkeypatch.syspath_prepend(str(repo_root/"joinquant/strategies/strategy-002/research"))
+    monkeypatch.syspath_prepend(str(repo_root/"joinquant/strategies/strategy-004/research"))
     from scripts.research.parameters import preview
     from m09_config import ASSETS, Settings
     base = dict(project_id="m09")
@@ -534,3 +534,203 @@ def test_end_at_registration(allocation):
         "--until","2024-01-04","--m09",*calendar_args(root),"--out",out)
     assert json.loads(out.read_bytes())["daily"][-1]["account"]["pending"]==0
     assert cli(root,LOCAL,"guard-verify","--source",out)["verified"]
+
+
+@pytest.mark.parametrize("tier",[1,2])
+def test_same_session_inputs(allocation,repo_root,monkeypatch,tier,request):
+    import pandas as pd
+    import shutil
+    monkeypatch.syspath_prepend(str(repo_root/"tests/joinquant_sync"))
+    from test_deploy import Platform, prepare, cli as command, LOCAL as entry
+    base,_=allocation
+    root=base/"isolated"
+    root.mkdir()
+    for name in ("prices.csv","actions.csv","manifest.json"):
+        shutil.copyfile(base/name,root/name)
+    project="joinquant/strategies/strategy-004/research"
+    shutil.copytree(repo_root/project,root/project)
+    copy=root/"tools"
+    shutil.copytree(repo_root/".agents/skills/quant-research",copy,ignore=shutil.ignore_patterns("__pycache__"))
+    import test_deploy
+    from functools import partial
+    command=partial(command,skill=copy)
+    monkeypatch.setattr(test_deploy,"cli",command)
+    home=root/"joinquant/strategies/strategy-004/research"
+    shutil.copytree(repo_root/"joinquant/libraries",root/"joinquant/libraries")
+    (root/".local").mkdir(exist_ok=True)
+    command(root,"study","question","--id","compare","--strategy","strategy-004","--text","compare",entry=entry)
+    manifest=home/"deployment.json"
+    manifest.write_bytes(json.dumps(dict(json.loads(manifest.read_bytes()),end_date=START)).encode())
+    file=prepare(root,home,"matching",tier).with_name("strategy.py")
+    frame=pd.read_csv(root/"prices.csv")
+    for col in ("open","close","pre_close","high","low"):
+        frame[col]=10.
+    stock=frame.security=="600900.XSHG"
+    frame.loc[stock & (frame.date=="2023-07-21"),"pre_close"]=9.15
+    frame.to_csv(root/"prices.csv",index=False)
+    actions=pd.read_csv(root/"actions.csv")
+    row=actions[actions.security=="600900.XSHG"].copy()
+    row["announcement_date"]="2023-07-12"
+    row["record_date"]="2023-07-20"
+    for name in ("ex_date","effective_date","pay_date"):
+        row[name]="2023-07-21"
+    row["cash_per_share"]=.8533
+    row.to_csv(root/"actions.csv",index=False)
+    host=Platform(home,file,monkeypatch,days=list(pd.to_datetime(sorted(set(frame.date[frame.date<START]))).date))
+    from types import SimpleNamespace as NS
+    rows=frame[frame.security.isin(host.g.cfg.codes)]
+    host.price={(v.date,v.security):dict(open=v.open,close=v.close,pre_close=v.pre_close,paused=v.paused)
+                for v in rows.itertuples()}
+    current={v.security:NS(day_open=v.open,paused=v.paused,high_limit=v.high_limit,low_limit=v.low_limit)
+             for v in rows[rows.date==START].itertuples()}
+    host.callbacks["open"].__globals__["get_current_data"]=lambda:current
+    host.call("2023-12-29","15:30")
+    host.call(START,"open")
+    path=root/"release.json"
+    path.write_bytes(json.dumps(host.app["PUBLICATIONS"]).encode())
+    out=root/"session.json"
+    snap=command(root,"receive-mixed","--source",root,"--root",root/".local/market-data",
+                 *(part for code in host.g.cfg.codes for part in ("--security",code)),entry="research/market_data/cli.py")["snapshot"]
+    command(root,"guard-run","--snapshot",snap,"--start",START,"--until",START,
+        "--m09","--calendar",path,"--scenario",root/"matching.json","--out",out,entry=entry)
+    first=command(root,"guard-read","--source",out,entry=entry)["daily"][0]
+    for field in ("signal_date","trade_date","orders"):
+        assert first["initial"][field]==host.g.forecast[field]
+    assert first["plan"]["orders"]==host.g.plan["orders"]
+    assert first["orders"] and [(v["symbol"],v["qty"]) for v in first["orders"]]==[
+        (o.security,o.signed) for o in host.orders.values()]
+
+    from test_m09_platform import archive_and_query
+    plan=file.with_name("plan.json")
+    prepared=json.loads(plan.read_bytes())
+    assert command(root,"backtest","rehearse","--run","matching")["offline"]
+    host.call(START,"15:30")
+    host.app["on_strategy_end"](host.context)
+    folder=home.parent/"backtests"/str(int(prepared["token"][4:],16))
+    import sys
+    from pathlib import Path
+    monkeypatch.syspath_prepend(str(copy))
+    def discard_copy():
+        for name,mod in list(sys.modules.items()):
+            if name=="scripts" or name.startswith("scripts."):
+                if copy in Path(getattr(mod,"__file__",None) or "").parents:
+                    del sys.modules[name]
+    request.addfinalizer(discard_copy)
+    for module in list(sys.modules):
+        if module=="scripts" or module.startswith("scripts."):
+            monkeypatch.delitem(sys.modules,module)
+    from scripts.joinquant_sync import sync_pipeline as pipeline
+    assert copy in Path(pipeline.__file__).parents
+    from scripts.research.deployment import digest
+    target,browser,research=archive_and_query(repo_root,folder,host,host.log.encode(),["2023-12-29",START],prepared=prepared)
+    target.update(name="004-offline",aliases=["offline"])
+    target["detail_url"]=target["detail_url"].replace("=offline","="+prepared["token"][4:36])
+    browser.update(normal_log=b'{"offset":0,"text":"line"}\n',normal_log_rows=1,
+                   normal_log_raw_pages=[dict(cursor=0,response=dict(data=dict(logArr=["line"])))])
+    browser.update(performance_profile_surface_supported=True,performance_profile=b"Timer unit: 1 s\nTotal time: 1 s\nLine #")
+    if tier==2:
+        research["bundle"]["orders"][0]["price"]+=.1
+        research["raw"]=json.dumps(research["bundle"]).encode()
+    monkeypatch.setattr(pipeline,"fetch_strategy_default_code",lambda *a:{})
+    monkeypatch.setattr(pipeline,"discover_history_targets",lambda *a:[dict(target)])
+    monkeypatch.setattr(pipeline,"fetch_backtest_browser_evidence",lambda *a:dict(browser))
+    monkeypatch.setattr(pipeline,"fetch_research_backtest",lambda *a,**k:dict(research))
+    # Synthetic transport evidence stays inside the fixture. Never invoke a browser.
+    proof={k:prepared[k] for k in ("study","run","source","baseline","scenario","token")}
+    sha=digest(browser["code"].strip())
+    proof.update(offline=False,ordinal="1",target=target["name"],receipt=target["detail_url"],executed_sha256=sha,
+                 receipt_binding=digest(json.dumps([target["detail_url"],proof["token"],sha])))
+    path=root/"fixture-proof.json"
+    path.write_bytes(json.dumps(proof).encode())
+    with pytest.raises(pipeline.IntegrityError):
+        pipeline.sync_selected_backtest(None,root,target["name"],"1")
+    assert not folder.exists()
+    offline=dict(target,detail_url=target["detail_url"].split("=")[0]+"=offline")
+    fake=dict(proof,receipt=offline["detail_url"],receipt_binding=digest(json.dumps([offline["detail_url"],proof["token"],sha])))
+    from scripts.research.deployment import archive_target
+    with pytest.raises(ValueError):
+        archive_target(fake,offline,browser["code"])
+    result=pipeline.sync_selected_backtest(None,root,target["name"],"1",execution=path)
+    assert result["strategy_id"]=="strategy-004" and result["backtest_id"]==folder.name
+    command(root,"verify","--object",folder)
+
+    command(root,"deliver","--source",folder,"--execution",path,"--config",root/"matching.json",
+            "--out",root/"package",entry=entry)
+    for table in ("orders","audit_orders"):
+        def page(offset,limit):
+            return command(root,"query","--object",folder,"--dataset",table,"--offset",offset,"--limit",limit)
+        first_two=page(0,2)
+        assert len(first_two)==2 and first_two[0]!=first_two[1] and page(1,1)==first_two[1:]
+    report=command(root,"parity","--cloud",folder,"--local",out,"--plan",plan,
+                   "--out",root/"difference",entry="analyze_quant_robustness.py")
+
+    assert report["comparison"]["first"]["day"]==START
+    assert report["comparison"]["offline"]
+    differences=json.loads((root/"difference").read_bytes())["differences"]
+    assert [v["field"].split(".")[-1] for v in differences if v["field"].startswith("platform.")]==([] if tier==1 else ["price"])
+    assert report["comparison"]["first"]["field"].startswith("orders")
+    prepared["study"]="wrong"
+    plan.write_bytes(json.dumps(prepared).encode())
+    command(root,"parity","--cloud",folder,"--local",out,"--plan",plan,
+            "--out",root/"wrong",entry="analyze_quant_robustness.py",status=2)
+    assert json.loads((root/"wrong").read_bytes())["first"]["reason"]=="wrong run"
+    def failed(name):
+        command(root,"parity","--cloud",folder,"--local",out,"--execution",path,
+                "--out",root/name,entry="analyze_quant_robustness.py",status=2)
+        return json.loads((root/name).read_bytes())["first"]
+    path.write_bytes(json.dumps(dict(proof,ordinal="2")).encode())
+    wrong=failed("ordinal")
+    assert (wrong["field"],wrong["expected"],wrong["actual"])==("source.page_ordinal","2","1")
+    path.write_bytes(json.dumps(proof).encode())
+    path.write_bytes(json.dumps(dict(proof,receipt=target["detail_url"]+"0")).encode())
+    assert failed("receipt")["field"]=="source.url"
+    path.write_bytes(json.dumps(proof).encode())
+    raw=folder/"manifest.json"
+    original=raw.read_bytes()
+    doc=json.loads(original)
+    doc["datasets"]["orders"]["pagination"]["terminal"]=False
+    raw.write_bytes(json.dumps(doc).encode())
+    missing=failed("missing")
+    assert missing["field"]=="orders.pagination.terminal" and missing["expected"] and not missing["actual"]
+    assert missing["day"] is None and missing["date_reason"]
+    doc=json.loads(original)
+    normal=doc["datasets"]["normal_log"]
+    if tier==1:
+        normal["pagination"]["pages"]=2
+    else:
+        for i,item in enumerate(normal["files"]):
+            if item["format"]=="json.gz":
+                normal["files"][i]=pipeline._gzip_record(b"[]",folder/"raw/normal-log-pages-test.json.gz",folder,"json.gz")
+    raw.write_bytes(json.dumps(doc).encode())
+    pages=failed("pages")
+    assert (pages["field"],pages["expected"],pages["actual"])==("normal_log.pagination.pages",3-tier,2-tier),pages
+    assert pages["day"] is None and pages["date_reason"]
+    raw.write_bytes(original)
+    # Separate evidence with unchanged row count and a missing session.
+    good=folder
+    folder=root/"gap"/good.relative_to(root)
+    shutil.copytree(good,folder,ignore=shutil.ignore_patterns(
+        "research-response-*.json.gz",*(n+suffix for suffix in (".parquet",".json.gz") for n in (
+            "orders","positions","balances","results","records","risk","period_risks"))))
+    doc=json.loads(original)
+    bundle=json.loads(research["raw"])
+    if tier==1:
+        bundle["results"][1]["time"]="2023-12-29 15:01:00"
+    else:
+        bundle["results"].pop()
+    pipeline._stage_structured(folder,bundle,doc["datasets"])
+    doc["research_response"],_=pipeline._stage_research_response(
+        folder,dict(raw=json.dumps(bundle).encode()),doc["datasets"])
+    doc["research_lineage"]=[doc["research_response"]]
+    (folder/"manifest.json").write_bytes(json.dumps(doc).encode())
+    gap=failed("dates")
+    assert gap["day"]==START and gap["field"]=="balances/results.time",gap["reason"]
+    assert gap["expected"]==START and gap["actual"] is None
+    folder=good
+    data=next((folder/"raw").glob("attribution-log-*.jsonl.gz"))
+    data.write_bytes(data.read_bytes()[:-7])
+    command(root,"query","--object",folder,"--dataset","audit_events",status=3)
+    command(root,"parity","--cloud",folder,"--local",out,"--execution",path,
+            "--out",root/"broken",entry="analyze_quant_robustness.py",status=2)
+    broken=json.loads((root/"broken").read_bytes())["first"]
+    assert data.name in broken["field"] and broken["expected"]!=broken["actual"]

@@ -5,6 +5,8 @@ description: Use when 用户或 Agent 需要行情导入与选版、参数展开
 
 # 量化研究
 
+新策略、双端适配和发布先按[开发与部署清单](references/strategy.md)执行。只检查成品用 `scripts/jq_sync.py backtest check --source 文件`，不会上传或回测。
+
 按需选择 [本地研究和行情](references/local.md)、[分析](references/analysis.md) 或下方聚宽命令。[迁移表](references/commands.md) 列出入口。项目根默认为工作目录或安装本包的项目，可用环境变量 QUANT_PROJECT_ROOT 指定数据项目。所有线上动作必须另获批准。
 
 # 聚宽归档同步
@@ -68,7 +70,7 @@ description: Use when 用户或 Agent 需要行情导入与选版、参数展开
 
 ## 独立日频回测
 
-沿用 jq_sync.py。每次执行用一个新编号，研究编号可以复用。仅支持有对应研究基线、独立归因日志和可关闭通知的已归档日频策略。参数扫描沿用研究工具，单次调用接收一个完整场景文件。
+沿用 jq_sync.py。每次执行用一个新编号，研究编号可以复用。支持原归档及项目源码。首次部署用 --project 项目部署声明文件和 --scenario 所选场景替代 --archive，见 references/commands.md 的“从项目源码准备”。参数扫描沿用研究工具，单次调用接收一个完整场景文件。
 
 - `backtest prepare --run <执行编号> --study <研究编号> --account <账号显示名> --archive <历史回测目录> [--scenario <场景文件>]` 先用本地研究命令登记与策略对应的问题。离线核对源码、日期、资金和参数，生成差异和独立日志路径。资料位于 `.local/backtest-<执行编号>/`。
 - `backtest rehearse --run <执行编号>` 使用同一份源码与设置，在断网浏览器内演练上传、提交和查询。模拟回执不能当真实结果。

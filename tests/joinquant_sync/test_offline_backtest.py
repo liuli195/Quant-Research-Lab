@@ -220,6 +220,10 @@ def test_recover_receipt_after_timeout(tmp_path, monkeypatch):
     assert not calls and not (tmp_path / "receipt.json").exists()
     monkeypatch.setattr(trial, "read_backtest_source", lambda *_: ("example source", None))
     job.history(page, "collect")
+    job.shared = True
+    with pytest.raises(ValueError, match="receipt"):
+        job.token = "jq93"+"2"*32
+        job.history(page,"status")
     assert calls == ["example"]
     assert rehearsal.read(tmp_path / "receipt.json")["recovered"]
     assert rehearsal.read(tmp_path / "execution.json")["receipt"] == item["detail_url"]
