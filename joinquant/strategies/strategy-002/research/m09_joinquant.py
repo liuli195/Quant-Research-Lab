@@ -5,39 +5,40 @@ import pandas as pd
 import m09
 
 START = "2023-06-13"
-ORDINARY = 0
+SCENARIO = globals().get("SCENARIO", {})
 LIMITS = {}
-# Verified snapshot 1306b008c, (security index, register, ex, payment, per share).
+# Verified snapshot 1306b008c, (security code, register, ex, payment, per share).
 # Extend before a later distribution. Never infer cash from a price gap.
 DIVIDENDS = [
-    (1,"2024-04-23","2024-04-24","2024-04-29",1.5),
-    (1,"2024-08-20","2024-08-21","2024-08-26",1.5),
-    (1,"2024-10-25","2024-10-28","2024-10-31",1.5),
-    (1,"2025-04-18","2025-04-21","2025-04-24",1.5),
-    (1,"2025-11-28","2025-12-01","2025-12-04",1.5),
-    (5,"2023-07-20","2023-07-21","2023-07-21",.8533),
-    (5,"2024-07-18","2024-07-19","2024-07-19",.82),
-    (5,"2025-01-23","2025-01-24","2025-01-24",.21),
-    (5,"2025-07-17","2025-07-18","2025-07-18",.733),
-    (5,"2026-02-11","2026-02-12","2026-02-12",.21),
-    (5,"2026-07-16","2026-07-17","2026-07-17",.79),
+    ("511090.XSHG","2024-04-23","2024-04-24","2024-04-29",1.5),
+    ("511090.XSHG","2024-08-20","2024-08-21","2024-08-26",1.5),
+    ("511090.XSHG","2024-10-25","2024-10-28","2024-10-31",1.5),
+    ("511090.XSHG","2025-04-18","2025-04-21","2025-04-24",1.5),
+    ("511090.XSHG","2025-11-28","2025-12-01","2025-12-04",1.5),
+    ("600900.XSHG","2023-07-20","2023-07-21","2023-07-21",.8533),
+    ("600900.XSHG","2024-07-18","2024-07-19","2024-07-19",.82),
+    ("600900.XSHG","2025-01-23","2025-01-24","2025-01-24",.21),
+    ("600900.XSHG","2025-07-17","2025-07-18","2025-07-18",.733),
+    ("600900.XSHG","2026-02-11","2026-02-12","2026-02-12",.21),
+    ("600900.XSHG","2026-07-16","2026-07-17","2026-07-17",.79),
 ]
-SPLITS = {}  # ex date -> {security index: share multiplier}
+SPLITS = {}  # ex date -> {security code: share multiplier}
 
 
 def initialize(context):
     set_option("use_real_price", True)
     set_option("avoid_future_data", True)
+    cfg = g.cfg = m09.Settings(SCENARIO)
     for asset in ("stock", "fund"):
-        set_order_cost(OrderCost(open_tax=0, close_tax=.0005 if asset=="stock" else 0,
-                                 open_commission=.0001, close_commission=.0001,
-                                 min_commission=5), type=asset)
-        set_slippage(PriceRelatedSlippage(.001), type=asset)
+        set_order_cost(OrderCost(open_tax=0, close_tax=cfg.Stamp if asset=="stock" else 0,
+                                 open_commission=cfg.Commission, close_commission=cfg.Commission,
+                                 min_commission=cfg.Minimum), type=asset)
+        set_slippage(PriceRelatedSlippage(2*cfg.Slippage), type=asset)
     g.forecast = None
     g.sequence, g.sent, g.outbox = 0, set(), {}
     g.audit_path = "m09-%s.jsonl" % getattr(context.run_params, "start_date", "offline")
-    g.book = m09.Accounts(ORDINARY, LIMITS)
-    g.index = m09.Index()
+    g.book = m09.Accounts(None, LIMITS, cfg)
+    g.index = m09.Index(cfg)
     g.valid = []
     g.previous = g.previous_day = g.next_day = g.weekly = None
     g.opened = g.closed = None
@@ -52,13 +53,13 @@ def same_week(a, b):
 
 
 def prices(days):
-    data = get_price(list(m09.SYMBOLS), start_date=days[0], end_date=days[-1],
+    data = get_price(list(g.cfg.codes), start_date=days[0], end_date=days[-1],
                      frequency="daily", fields=["pre_close","open","close","paused"],
                      skip_paused=False, fq=None, panel=False)
     data = data.copy()
     data["time"] = pd.to_datetime(data.time).dt.strftime("%Y-%m-%d")
-    frame = data.set_index(["time","code"]).reindex(pd.MultiIndex.from_product([days, m09.SYMBOLS]))
-    raw = frame[["pre_close","open","close","paused"]].to_numpy(dtype=float).reshape(len(days),6,4)
+    frame = data.set_index(["time","code"]).reindex(pd.MultiIndex.from_product([days, g.cfg.codes]))
+    raw = frame[["pre_close","open","close","paused"]].to_numpy(dtype=float).reshape(len(days),g.cfg.n,4)
     if not np.isfinite(raw).all() or raw[:,:,:3].min() <= 0:
         raise ValueError("incomplete M09 close")
     return raw
@@ -67,55 +68,77 @@ def prices(days):
 def observe(day, bars):
     ref, opening, close, paused = bars.T
     target = None
-    if len(g.valid) == 100 and (g.index.weights is None or not same_week(day,g.previous_day)):
-        target, _, _ = m09.allocation(g.valid)
+    if len(g.valid) == g.cfg.warm and (g.index.weights is None or not same_week(day,g.previous_day)):
+        target, _, _ = m09.allocation(g.valid, g.cfg)
     if g.previous is None:
-        g.factor = np.ones(6)
+        g.factor = np.ones(g.cfg.n)
     else:
         expected = g.previous.copy()
         for j, _, ex, _, amount in DIVIDENDS:
-            if day == ex:
-                expected[j] -= amount
+            if day == ex and j in g.cfg.codes:
+                expected[g.cfg.codes.index(j)] -= amount
         for j, split in SPLITS.get(day, {}).items():
-            expected[j] /= split
-        if np.any(abs(expected-ref) > np.array([.0005001]*5+[.005001])):
+            if j in g.cfg.codes:
+                expected[g.cfg.codes.index(j)] /= split
+        if np.any(abs(expected-ref) > np.array([.005001 if a["kind"]=="stock" else .0005001 for a in g.cfg.items])):
             raise ValueError("unverified corporate action " + day)
         g.factor *= g.previous/ref
-    signal = g.index.step(day, ref, opening, close, target) if len(g.valid)==100 else None
+    signal = g.index.step(day, ref, opening, close, target) if len(g.valid)==g.cfg.warm else None
     if not paused.any():
-        g.valid = g.valid[-99:]+[(close*g.factor).tolist()]
+        g.valid = g.valid[1-g.cfg.warm:]+[(close*g.factor).tolist()]
     g.previous, g.previous_day = close, day
     return signal
 
 
-def prepare(day):
-    if g.previous_day is None:
-        days = g.calendar[:g.calendar.index(day)]
-        if len(days) < 100:
-            raise ValueError("insufficient M09 history")
-        for d, bars in zip(days, prices(days)):
-            observe(d, bars)
-        g.index.normalize()
-        g.weekly, g.vol, g.risk = m09.allocation(g.valid)
-    elif day != g.next_day:
-        raise ValueError("missing close or expired plan")
+def splits(day):
+    return [SPLITS.get(day, {}).get(code,1) for code in g.cfg.codes]
+
+
+def prepare(context, day):
+    days = g.calendar[:g.calendar.index(day)+1]
+    if len(days) < g.cfg.warm:
+        raise ValueError("insufficient M09 history")
+    g.book.calendar = tuple(g.calendar)
+    g.previous_day = g.previous = None
+    g.valid = []
+    g.index = m09.Index(g.cfg)
+    for d, bars in zip(days, prices(days)):
+        observe(d, bars)
+    g.index.normalize()
+    g.weekly, g.vol, g.risk = m09.allocation(g.valid, g.cfg)
+    g.next_day = next((d for d in g.calendar if d > day), None)
+    if not g.next_day:
+        raise ValueError("missing next trading date")
+    g.forecast = m09.preview(g.book, dict(day=day), g.previous, g.next_day, g.weekly, splits(g.next_day))
+    if g.forecast:
+        message = dict(g.forecast["notice"], action=g.forecast["reason"])
+        g.forecast["plan_id"] = queue("plan", day, g.next_day, message)
+    g.closed = day
+    audit("prepare", context, dict(config=g.cfg.data, preview=g.forecast,
+                                   warning="请核对分红拆分资料覆盖及平台可用资金"))
+    deliver(context)
 
 
 def on_open(context):
     day = str(context.current_dt.date())
     if g.opened == day:
         return
-    prepare(day)
+    if g.previous_day is None:
+        g.opened = day
+        log.warning("未有建仓前预案，延后至下一交易日，今日收盘准备")
+        return
+    if day != g.next_day:
+        raise ValueError("missing close or expired plan")
     current = get_current_data()
     bars = []
-    for symbol in m09.SYMBOLS:
+    for symbol in g.cfg.codes:
         quote = current[symbol]
         px = float(quote.day_open)
         if not np.isfinite(px) or px <= 0:
             raise ValueError("missing opening quote")
         bars.append([px, None, int(quote.paused), quote.high_limit, quote.low_limit])
     book = deepcopy(g.book)
-    book.begin(day, [SPLITS.get(day, {}).get(j,1) for j in range(6)])
+    book.begin(day, splits(day))
     plan = m09.plan(book, bars, g.weekly)
     g.book, g.opened, g.plan, g.requests = book, day, plan, []
     # Never fund purchases from assumed sale proceeds. Reserve pending buys at
@@ -123,6 +146,8 @@ def on_open(context):
     available = deepcopy(book)
     prices_now = [bar[0] for bar in bars]
     shortfall = False
+    platform_cash = getattr(getattr(context,"portfolio",None),"available_cash",None)
+    g.shortage = False
     audit("open", context, dict(day=day, opening=bars, plan=plan))
     for leg in plan["orders"]:
         if leg["qty"] > 0:
@@ -133,6 +158,9 @@ def on_open(context):
                           available.cash[1] >= leg["fee"])
             else:
                 funded = available.cash[leg["owner"]] >= required
+            if platform_cash is not None and required > platform_cash:
+                g.shortage = True
+                shortfall = True
             if shortfall or not funded:
                 g.requests.append((leg, None))
                 continue
@@ -142,10 +170,17 @@ def on_open(context):
             if result is None or abs(result.filled) != -leg["qty"]:
                 shortfall = True
             else:
-                available.fill(m09.ticket(leg["owner"], leg["j"], leg["qty"],
-                                          float(result.price), leg["method"]))
-        elif result is not None:
-            available.fill(leg)
+                sale = m09.ticket(leg["owner"], leg["j"], leg["qty"],float(result.price), leg["method"], g.cfg)
+                available.fill(sale)
+                if platform_cash is not None:
+                    platform_cash += sale["amount"]-sale["fee"]
+        elif result is not None and abs(result.filled)==leg["qty"]:
+            bought = m09.ticket(leg["owner"], leg["j"], leg["qty"],float(result.price), leg["method"],g.cfg)
+            available.fill(bought)
+            if platform_cash is not None:
+                platform_cash -= bought["amount"]+bought["fee"]
+        else:
+            shortfall = True
 
 
 def reconcile():
@@ -160,7 +195,7 @@ def reconcile():
             rejected.append(leg["symbol"])
         if size:
             fills.append(m09.ticket(leg["owner"], leg["j"], size if leg["qty"]>0 else -size,
-                                    float(result.price), leg["method"]))
+                                    float(result.price), leg["method"], g.cfg))
     return fills, rejected
 
 
@@ -168,6 +203,9 @@ def on_close(context):
     day = str(context.current_dt.date())
     if g.closed == day:
         deliver(context)
+        return
+    if g.previous_day is None:
+        prepare(context, day)
         return
     if g.opened != day:
         raise ValueError("opening not processed")
@@ -179,18 +217,20 @@ def on_close(context):
     if rejected and book.guard.action == "restore":
         book.retry = True
     signal = observe(day, bars)
-    claims = [(j, ex, pay, amount) for j, rec, ex, pay, amount in DIVIDENDS if rec == day]
+    claims = [(g.cfg.codes.index(j), ex, pay, amount) for j, rec, ex, pay, amount in DIVIDENDS
+              if rec == day and j in g.cfg.codes]
     account = book.finish(bars[:,2].tolist(), signal, claims)
+    applied = g.weekly
+    vol, risk = (g.vol,g.risk) if applied is not None else (None,None)
     g.next_day = next((d for d in g.calendar if d > day), None)
     g.weekly = None
     if g.next_day and not same_week(day,g.next_day):
-        g.weekly, g.vol, g.risk = m09.allocation(g.valid)
-    g.last_row = dict(signal, account=account, orders=fills, rejected=rejected, plan=g.plan)
+        g.weekly, g.vol, g.risk = m09.allocation(g.valid, g.cfg)
+    g.last_row = dict(signal, platform_shortage=g.shortage, account=account, orders=fills, rejected=rejected, plan=g.plan)
     g.book, g.closed = book, day
-    splits = [SPLITS.get(g.next_day, {}).get(j,1) for j in range(6)]
-    forecast = m09.preview(book, signal, bars[:,2].tolist(), g.next_day, g.weekly, splits)
-    g.last_row.update(preview=forecast, volatility=g.vol, portfolio_vol=g.risk,
-                      scheduled=g.weekly, quotes=bars.tolist(), requests=g.requests)
+    forecast = m09.preview(book, signal, bars[:,2].tolist(), g.next_day, g.weekly, splits(g.next_day))
+    g.last_row.update(preview=forecast, volatility=vol, portfolio_vol=risk,
+                      scheduled=applied, quotes=bars.tolist(), requests=g.requests)
     publish(context, g.last_row)
 
 
@@ -204,7 +244,7 @@ except ImportError:
 
 def audit(event, context, payload):
     import json
-    record = dict(event=event, simulated=str(context.current_dt), version="M09-40-100/1",
+    record = dict(event=event, simulated=str(context.current_dt), version="M09/2",
                   sequence=g.sequence, payload=payload)
     text = json.dumps(record, ensure_ascii=False, allow_nan=False, default=str)
     if context.run_params.type == "sim_trade" and "write_file" in globals():
@@ -214,7 +254,7 @@ def audit(event, context, payload):
 
 
 def queue(phase, signal, trade, payload):
-    key = "M09-40-100/v1/%s/%s/%s/%s" % (signal,trade,payload["action"],phase)
+    key = "M09/v2/%s/%s/%s/%s" % (signal,trade,payload["action"],phase)
     if key not in g.sent:
         g.outbox[key] = dict(payload, phase=phase, batch_id=key, signal_date=signal,
                              trade_date=trade, asof_date=signal)
@@ -250,6 +290,10 @@ def publish(context, row):
     if (prior or row["orders"] or row["rejected"] or row["plan"]["blocked"]
             or account["alert"] or account["arrears"]>.005):
         lines = ["M09 %s 模拟成交/风险，勿重复操作" % day]
+        lines.append("信用直接还本 %.2f元 直接还款利息 %.2f元 融资余额 %.2f元" %
+                     (account["direct_principal"],account["direct_interest"],account["debt"]))
+        if g.shortage:
+            lines.append("平台资金不足，已拒绝未覆盖的买单")
         expected = prior["orders"] if prior else row["plan"]["orders"]
         if prior and not row["orders"] and expected:
             lines.append("原计划取消或未成交，勿补单")
@@ -267,7 +311,7 @@ def publish(context, row):
                 lines.append("%s %s %s %s%d股/份" % (("普通","信用")[owner],
                              m09.METHODS[method], code, "预案剩余" if qty>0 else "较预案多", abs(qty)))
         for j in row["plan"]["blocked"]:
-            lines.append("未完成 "+m09.SYMBOLS[j])
+            lines.append("未完成 "+g.cfg.codes[j])
         for leg, identifier in row["requests"]:
             if leg["symbol"] in row["rejected"]:
                 result = get_orders().get(identifier)
@@ -275,7 +319,11 @@ def publish(context, row):
                 if left:
                     lines.append("未完成 %s %s %s 剩余%d股/份" % (
                         ("普通","信用")[leg["owner"]], m09.METHODS[leg["method"]],leg["symbol"],left))
-        if account["alert"]:
+        if account["calendar_incomplete"]:
+            lines.append("到期日期暂定，须补齐交易日历")
+        if account["alert"] in ("maturity","overdue"):
+            lines.append("待还本息缺口 %.2f元，停止新增融资" % account["maturity_gap"])
+        elif account["alert"]:
             lines.append("风险线" if account["alert"]=="risk" else "警戒线")
             lines.append("维持担保比例 %.2f%%，停止新增融资" % (100*account["ratio"]))
         if account["arrears"]>.005:

@@ -4,6 +4,54 @@ import guard_engine
 import m09
 
 
+def selected_market(request, cfg):
+    from types import SimpleNamespace
+    import pandas as pd
+
+    source = request["snapshot"]
+    data = guard_engine.open_snapshot(source, root=guard_engine.project_root()/".local/market-data")
+    days = sorted({str(r["date"]) for r in data.rows})
+    start, stop = days.index(request["start"]), days.index(request["until"])+1
+    if stop <= start:
+        raise ValueError("empty interval")
+    view = SimpleNamespace(rows=[r for r in data.rows if r["security"] in cfg.codes],
+                           corporate_actions=data.corporate_actions)
+    stocks = {code for code,item in zip(cfg.codes,cfg.items) if item["kind"] == "stock"}
+    if not start:
+        raise ValueError("insufficient M09 history")
+    bars, prices, units, claims = guard_engine.fund_prices(view, cfg.codes, days, start-1, stocks=stocks)
+    first_split = units[1]/units[0]
+    units = units[1:]
+    claims = claims[claims[:,1]>0]
+    claims[:,1:4] -= 1
+    raw = pd.DataFrame([dict(r) for r in view.rows])
+    raw.date = raw.date.astype(str)
+    refs = raw.pivot(index="date",columns="security",values="pre_close").loc[days,list(cfg.codes)]
+    history = np.flatnonzero(~bars[:start,:,2].any(axis=1))
+    if len(history) < cfg.warm:
+        raise ValueError("insufficient M09 history")
+    history = history[:cfg.warm]
+    dates = pd.DatetimeIndex(days)
+    index = m09.Index(cfg)
+    rows = []
+    for i in range(int(history[cfg.warm-1])+1, stop):
+        if i == start:
+            index.normalize()
+        weekly = dates[i-1].to_period("W-FRI") != dates[i].to_period("W-FRI")
+        target = vol = risk = None
+        if weekly or i == start or index.weights is None:
+            target,vol,risk = m09.allocation(prices[history[-cfg.warm:]], cfg)
+        row = index.step(days[i], refs.iloc[i].to_numpy(), bars[i,:,0], bars[i,:,1],
+                         target if weekly or index.weights is None else None)
+        if i >= start:
+            rows.append(dict(row, scheduled=target, volatility=vol, portfolio_vol=risk))
+        if not bars[i,:,2].any():
+            history = np.append(history,i)
+    return SimpleNamespace(dates=dates[start:stop], bars=bars[start:stop], units=units[:stop-start],
+                           claims=claims[claims[:,1]<stop-start], calendar=days, start=start,
+                           first_split=first_split, prior=bars[start-1,:,1]), rows
+
+
 def observations(market):
     index = m09.Index()
     previous = None
@@ -40,12 +88,16 @@ def run(request):
     fields = {"m09", "snapshot", "start", "until"}
     if accounts:
         fields.update(("ordinary", "limits"))
+    if accounts and "scenario" in request:
+        fields.add("scenario")
     if set(request) != fields or request["m09"] not in ("signals", "accounts"):
         raise ValueError("invalid m09 request")
+    if accounts:
+        cfg = m09.Settings(request.get("scenario"))
+        market, rows = selected_market(request, cfg)
+        return execute(market, rows, request["ordinary"], request["limits"], cfg)
     market = guard_engine.history(request["snapshot"], request["start"], request["until"])
     rows = list(observations(market))
-    if accounts:
-        return execute(market, rows, request["ordinary"], request["limits"])
     # Cross-check the portable state machine against the original continuous ledger.
     signals = np.zeros((len(rows), 4))
     for i, row in enumerate(rows):
@@ -53,7 +105,7 @@ def run(request):
         if row["ma100"] is not None:
             signals[i, 2:] = (row["ma40"] > row["ma100"], 1.)
     reference = guard_engine.MODULE.protected(market, signals, (2, 8, 0, 0, 0, True))
-    protection = m09.Protection()
+    protection = m09.Protection(initial=1500000.)
     for row, day in zip(rows, reference["daily"], strict=True):
         guard = day["guard"]
         action = protection.check(guard["value"], any(day["shares"]), row)
@@ -65,47 +117,72 @@ def run(request):
     return dict(kind="M09-signals/1", daily=rows, summary=dict(days=len(rows)))
 
 
-def execute(market, rows, ordinary, limits):
+def execute(market, rows, ordinary, limits, cfg):
     """Use vectorbt's flexible order callback for multiple funding legs per symbol."""
     from scripts.research.local_quant_research.vectorbt_runtime import vbt, nb, OrderStatus
-    book = m09.Accounts(ordinary, limits)
+    book = m09.Accounts(ordinary, limits, cfg, market.calendar)
     events = {}
     for j, rec, ex, pay, amount in market.claims:
         payment = str(market.dates[int(pay)].date()) if pay < len(rows) else "9999-12-31"
         events.setdefault(int(rec), []).append((int(j), str(market.dates[int(ex)].date()),
                                                    payment, float(amount)))
     units = market.units
+    prior = market.calendar[market.start-1]
+    rows[0]["initial"] = m09.preview(book, dict(day=prior), market.prior, rows[0]["day"],
+                                     rows[0]["scheduled"], market.first_split)
 
     def order(c):
         i = c.i
         row = rows[i]
         if not c.call_idx:
-            split = units[i]/units[i-1] if i else np.ones(6)
+            split = units[i]/units[i-1] if i else np.ones(cfg.n)
+            row["previous_paid"] = book.paid[1]
             book.begin(row["day"], split)
             row["plan"] = m09.plan(book, market.bars[i].tolist(), row["scheduled"])
             row["orders"] = []
         orders = row["plan"]["orders"]
-        if c.call_idx >= len(orders):
+        if c.call_idx == len(orders) or row.get("stop") == c.call_idx:
+            # The last, zero-value column books only net cash distributions and interest.
+            copy = m09.deepcopy(book)
+            delta = sum(x[2] for x in copy.settle(row["day"])) - (copy.paid[1]-row["previous_paid"])
+            if abs(delta) > 1e-9:
+                return 2*cfg.n, nb.order_nb(size=1., price=1., fixed_fees=-1.-delta,
+                                             allow_partial=False, raise_reject=True)
+        if c.call_idx >= len(orders) or "stop" in row:
             return -1, nb.NoOrder
         leg = orders[c.call_idx]
         j = leg["j"]
-        return j + 6*leg["owner"], nb.order_nb(
+        return j + cfg.n*leg["owner"], nb.order_nb(
             size=leg["qty"]/units[i,j], price=leg["price"]*units[i,j],
-            fixed_fees=leg["fee"], allow_partial=False, raise_reject=True)
+            fixed_fees=leg["fee"], allow_partial=True)
 
     def fill(c):
         row = rows[c.i]
-        leg = row["plan"]["orders"][len(row["orders"])]
-        if c.order_result.status != OrderStatus.Filled:
-            raise ValueError("unfilled simulated order")
+        if c.col == 2*cfg.n:
+            return
+        leg = row["plan"]["orders"][c.call_idx].copy()
+        result = c.order_result
+        if result.status != OrderStatus.Filled:
+            row.update(stop=c.call_idx+1, rejection=int(result.status_info))
+            return
+        unit = units[c.i,leg["j"]]
+        qty = int(round(result.size*unit)) * (1 if leg["qty"] > 0 else -1)
+        if qty != leg["qty"]:
+            row.update(stop=c.call_idx+1, partial=True)
+        leg.update(qty=qty, amount=result.size*result.price, price=result.price/unit, fee=result.fees)
         book.fill(leg)
         row["orders"].append(leg)
 
     def close(c):
         i = c.i
-        if not np.allclose(c.last_position.reshape(2,6)*units[i], book.pos, atol=.0001, rtol=0):
+        if not np.allclose(c.last_position[:-1].reshape(2,cfg.n)*units[i], book.pos, atol=.0001, rtol=0):
             raise ValueError("position mismatch")
-        rows[i]["account"] = book.finish(market.bars[i,:,1].tolist(), rows[i], events.get(i, []))
+        reserve = cfg.FacilityLimit-book.debt()
+        pending = sum(x[2] for x in book.rights if x[0] > rows[i]["day"])
+        ledger = c.last_value[0]-reserve+pending
+        rows[i]["account"] = book.finish(market.bars[i,:,1].tolist(), rows[i], events.get(i, []), ledger)
+        if abs(sum(book.cash)-(c.last_cash[0]-reserve)) > .005:
+            raise ValueError("cash mismatch")
 
         next_row = rows[i+1] if i+1 < len(rows) else None
         rows[i]["quotes"] = market.bars[i].tolist()
@@ -115,9 +192,35 @@ def execute(market, rows, ordinary, limits):
 
     # Cash and credit are constrained by the virtual subaccounts before order submission.
     vbt.Portfolio.from_order_func(
-        np.tile(market.bars[:,:,1]*units, (1,2)), order, flexible=True,
+        np.column_stack((np.tile(market.bars[:,:,1]*units, (1,2)), np.zeros(len(rows)))), order, flexible=True,
         post_order_func_nb=fill, post_segment_func_nb=close, call_post_segment=True,
-        group_by=True, cash_sharing=True, init_cash=np.inf, use_numba=False,
-        max_orders=len(rows)*24)
-    return dict(kind="M09-accounts/1", daily=rows,
-                summary=dict(days=len(rows), equity=rows[-1]["account"]["equity"]))
+        group_by=True, cash_sharing=True, init_cash=cfg.cash+cfg.FacilityLimit, use_numba=False,
+        max_orders=len(rows)*(cfg.n*5+1))
+    return dict(kind="M09-accounts/2", config=cfg.data, parameters=cfg.describe(), daily=rows,
+                summary=summary(rows,cfg))
+
+
+def summary(rows,cfg):
+    from collections import Counter
+    from datetime import date
+
+    daily = [r["account"] for r in rows]
+    equity = np.array([cfg.Own]+[d["equity"] for d in daily])
+    nav = np.array([1.]+[d["protection_value"] for d in daily])
+    debt = [d["debt"] for d in daily]
+    span = (date.fromisoformat(rows[-1]["day"])-date.fromisoformat(rows[0]["day"])).days+1
+    annual = {}
+    for row,d in zip(rows,daily):
+        annual[row["day"][:4]] = dict(day=row["day"],equity=d["equity"],preserved=bool(d["equity"]>=cfg.Own))
+    return dict(days=len(rows),start=rows[0]["day"],end=rows[-1]["day"],equity=float(equity[-1]),
+                net_return=float(equity[-1]/cfg.Own-1),
+                annualized=float((equity[-1]/cfg.Own)**(365/span)-1) if span>=365 else None,
+                equity_drawdown=float(max(1-equity/np.maximum.accumulate(equity))),
+                nav_drawdown=float(max(1-nav/np.maximum.accumulate(nav))),annual=annual,
+                financing_peak=max(debt),financing_average=sum(debt)/len(debt),
+                above_700000=sum(d>700000 for d in debt),interest=daily[-1]["interest"],
+                fees=sum(o["fee"] for r in rows for o in r["orders"]),
+                alerts=dict(Counter(d["alert"] for d in daily if d["alert"])),
+                unused=dict(Counter(r["plan"]["unspent"] for r in rows if "unspent" in r["plan"])),
+                exits=sum(d["action"]=="exit" and (not i or daily[i-1]["action"]!="exit")
+                          for i,d in enumerate(daily)))

@@ -49,7 +49,7 @@ def diagnostic(request, timeout=120, worker="scripts.research.guard_cli", checkp
     scripts = Path(__file__).resolve().parents[1]
     base, files = code_files()
     if "m09" in request:
-        files.extend([base/"research/m09.py", base/"research/m09_local.py"])
+        files.extend([base/"research/m09_config.py", base/"research/m09.py", base/"research/m09_local.py"])
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
         code = work / "strategy"
@@ -109,6 +109,8 @@ def funding_amount(scheme):
 
 
 def run(args):
+    if args.scenario is not None and (args.m09 != "accounts" or args.ordinary is not None or args.limits is not None):
+        raise ValueError("M09 scenario cannot be combined with overrides")
     if (args.ordinary is not None or args.limits is not None) and args.m09 != "accounts":
         raise ValueError("ordinary needs m09")
     if args.m09:
@@ -118,7 +120,14 @@ def run(args):
             raise ValueError("m09 needs dates only")
         request = dict(m09=args.m09, snapshot=args.snapshot, start=args.start, until=args.until)
         if args.m09 == "accounts":
-            request["ordinary"] = args.ordinary or 0
+            if args.scenario is not None:
+                from .delivery import read
+                config = read(args.scenario)
+                if (not isinstance(config, dict) or config.get("project_id") != "m09"
+                        or not isinstance(config.get("scenario_id"), str) or not config["scenario_id"]):
+                    raise ValueError("expected selected M09 scenario")
+                request["scenario"] = config
+            request["ordinary"] = args.ordinary
             request["limits"] = {} if args.limits is None else args.limits
         result = diagnostic(request)
         save(args.out, result)
@@ -273,7 +282,9 @@ def replay_single(data):
 
 def inspect(args):
     data = verified(args.source)
-    if data.get("kind") in ("M09-index/1", "M09-signals/1", "M09-accounts/1"):
+    if data.get("kind") == "M09-accounts/1" and args.action == "guard-read":
+        return dict(data, legacy=True, verified=False)
+    if data.get("kind") in ("M09-index/1", "M09-signals/1", "M09-accounts/2"):
         if digest(replay_single(data)) != digest(data):
             raise ValueError("index replay mismatch")
         return data if args.action == "guard-read" else {"verified": True, "summary": data["summary"]}
@@ -309,6 +320,7 @@ def register_guard(commands):
     source = cmd.add_mutually_exclusive_group(required=True)
     source.add_argument("--broker", type=int)
     source.add_argument("--m09", dest="m09", action="store_const", const="accounts")
+    cmd.add_argument("--scenario", type=Path)
     cmd.add_argument("--ordinary", type=int)
     cmd.add_argument("--limits", type=json.loads)
     source.add_argument("--m09-signals", dest="m09", action="store_const", const="signals")

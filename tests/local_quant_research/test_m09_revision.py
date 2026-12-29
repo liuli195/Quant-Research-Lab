@@ -1,0 +1,467 @@
+"""Synthetic M09 scenarios through the shipped research commands."""
+import json
+import pytest
+
+from test_allocation import allocation
+from test_gold import LOCAL, cli
+from test_guard import snapshot
+from test_multiyear import START
+
+pytestmark = [pytest.mark.real, pytest.mark.parametrize("allocation", ["curve_stock"], indirect=True)]
+
+
+def baseline(root, **values):
+    path = root / "inputs/base.json"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(json.dumps(dict(project_id="m09", parameters=values)))
+    return path
+
+
+def test_pool(allocation):
+    root, _ = allocation
+    expand = (LOCAL, "expand", "--baseline", baseline(root, Own=1000000),
+              "--axis", 'universe={"remove":["159985.XSHE"]}',
+              "--axis", "parameters.FacilityLimit=[700000,1350000]", "--product")
+    assert cli(root, *expand)["unique"] == 2
+    data = snapshot(root)
+    for i in (1, 2):
+        selected, out = root/f"{i}.json", root/f"run{i}.json"
+        cli(root, *expand, "--select", f"case-{i}", "--out", selected)
+        cli(root, LOCAL, "guard-run", "--snapshot", data, "--start", START,
+            "--until", "2024-01-05", "--m09", "--scenario", selected, "--out", out)
+        report = cli(root, LOCAL, "guard-read", "--source", out)
+        assert len(report["config"]["universe"]) == 5
+        assert "159985.XSHE" not in report["config"]["universe"]
+        first = report["daily"][0]["account"]
+        assert (first["debt"] > 700000) == (i == 2)
+        assert cli(root, LOCAL, "guard-verify", "--source", out)["verified"]
+
+
+def test_warmup(allocation):
+    root, _ = allocation
+    data = snapshot(root)
+    def first(mode):
+        out = root/(mode+".json")
+        cli(root, LOCAL, "guard-run", "--snapshot", data, "--start", START,
+            "--until", "2024-01-05", mode, "--out", out)
+        return json.loads(out.read_bytes())["daily"][0]
+    actual, expected = first("--m09"), first("--m09-signals")
+    for field in ("value","weights","target"):
+        assert actual[field] == pytest.approx(expected[field], abs=1e-9)
+    args = (LOCAL, "expand", "--baseline", baseline(root), "--axis", "parameters.Own=[1000000]")
+    case = cli(root, *args, "--select", "case-1")["selected"]["params"]
+    del case["parameters"]["FacilityLimit"]
+    path = root / "broken.json"
+    path.write_text(json.dumps(case))
+    assert "incomplete" in cli(root, LOCAL, "expand", "--baseline", path,
+                               "--axis","parameters.Own=[900000]",ok=False)
+    del case["scenario_id"]
+    path.write_text(json.dumps(case))
+    assert "selected M09" in cli(root, LOCAL, "guard-run", "--snapshot", data,
+        "--start", START, "--until", "2024-01-05", "--m09", "--scenario", path,
+        "--out", root/"invalid.json", ok=False)
+
+
+def single(root, data, end, name="sample", *args):
+    out = root / (name+".json")
+    cli(root, LOCAL, "guard-run", "--snapshot", data, "--start", START,
+        "--until", end, "--m09", "--out", out, *args)
+    return json.loads(out.read_bytes())["daily"]
+
+
+def test_settlement(allocation):
+    root, _ = allocation
+    scenario = root/"stable.json"
+    cli(root, LOCAL, "expand", "--baseline", baseline(root, Drawdown=1., RebalanceThreshold=.9),
+        "--axis", "parameters.Power=[0]", "--select", "case-1", "--out", scenario)
+    rows = single(root, snapshot(root), "2024-07-03", "sample", "--scenario", scenario)
+    days = {r["day"]:r["account"] for r in rows}
+    first = days[START]
+    assert first["debt"] > 0
+    assert first["interest"][1] == 0
+    assert 0.998 < first["protection_value"] <= 1
+    assert days["2024-01-03"]["interest"][1] == pytest.approx(first["debt"]*.04/360)
+    assert days["2024-01-19"]["due"][1] == 0
+    assert days["2024-01-22"]["due"][1] > 0
+    assert days["2024-01-22"]["paid"][0] == 0
+    assert not any(r["plan"]["reason"]=="payment" for r in rows)
+    assert all(x[3] == "2024-07-02" for x in first["contracts"])
+    due = days["2024-06-28"]
+    assert due["direct_principal"]+due["direct_interest"] == pytest.approx(due["direct"])
+    notice = next(r["preview"]["notice"] for r in rows if r["day"]=="2024-06-27")
+    previous = days["2024-06-27"]
+    principal = sum(x[1] for x in previous["contracts"] if x[3]=="2024-07-02")
+    assert notice["interest_due"] == pytest.approx(due["due"][1]-previous["paid"][1],abs=.01)
+    assert principal <= notice["principal"]+.01 < previous["debt"]
+    assert notice["principal"] == pytest.approx(previous["debt"]-due["debt"],abs=.01)
+    assert any(r["day"]=="2024-06-28" and r["plan"]["reason"]=="maturity" for r in rows)
+    assert not any(x[3] <= "2024-07-02" for x in days["2024-07-02"]["contracts"])
+
+
+def test_contracts(allocation, repo_root, monkeypatch):
+    monkeypatch.syspath_prepend(str(repo_root/"joinquant/strategies/strategy-002/research"))
+    import m09
+    b = m09.Accounts(calendar=["2024-01-01","2024-01-31","2024-02-01"])
+    b.begin("2024-01-01", [])
+    b.loans = [[1,100.,100,"2024-01-31",0., "2023-07-31"],
+               [2,100.,100,"2024-02-01",0., "2023-08-01"]]
+    b.repay(2, 10, ordinary=True)
+    b.repay(2, 20)
+    assert [x[1] for x in b.loans] == [80.,90.]
+    b.begin("2024-01-02", [])
+    b.repay(2, 40)
+    assert b.loans[1][1] == 90
+    b = m09.Accounts()
+    b.begin("2024-01-02", [])
+    b.cash[1] = 0
+    b.pos[1][1] = 8000
+    prices = [96.]*6
+    b.open(prices)
+    assert b.nav == pytest.approx(.96)
+    order = m09.ticket(1, 1, 2000, 96., "finance")
+    order["fee"] = 0.
+    b.fill(order)
+    b.mark([91.2]*6)
+    assert b.nav == pytest.approx(.912)
+    assert b.guard.check(.92, True, {}) == "exit"
+
+    assert b.calendar_gap()
+    orders = []
+    m09.sell(b, 1, 3000, 96., orders)
+    assert orders[0]["method"] == "sell" and b.cash[1] > 90000
+    b = m09.Accounts(calendar=["2024-01-02","2024-06-28","2024-07-01","2024-07-03"])
+    b.begin("2024-01-02", [])
+    assert b.maturity() == "2024-07-03"
+    b.loans = [[1,100.,100,b.maturity(),0., "2024-01-02"]]
+    assert not b.calendar_gap() and not b.maturing()
+    b.begin("2024-06-28", [])
+    assert b.maturing() > 0
+
+    b.calendar = b.calendar[:2]
+    with pytest.raises(ValueError, match="calendar"):
+        b.maturing()
+    with pytest.raises(ValueError, match="priority"):
+        b.repay(2, 90)
+
+
+def test_reinvest(allocation):
+    root,_ = allocation
+    rows = single(root, snapshot(root), "2024-07-03")
+    topups = [r for r in rows if r["plan"]["reason"] == "invest" and r["orders"]]
+    assert topups
+    for row in topups:
+        assert row["scheduled"]
+        assert all(x["qty"]>0 for x in row["orders"])
+    assert all(r["plan"]["unspent"] for r in rows if r["scheduled"] and r["plan"]["reason"] in ("invest","rebalance"))
+
+
+def test_conversion(allocation, repo_root, monkeypatch):
+    monkeypatch.syspath_prepend(str(repo_root/"joinquant/strategies/strategy-002/research"))
+    import m09
+    bars = [[10.,10.,False,11.,9.]]*6
+    assert not m09.adjust([.5,.5],[.45,.55])
+    for count in (1,2):
+        book = m09.Accounts(calendar=["2024-01-02","2024-01-03","2024-01-04"])
+        book.begin("2024-01-02", [])
+        book.cash[1] = 500
+        book.pos[1][1] = 80000//count
+        if count == 2:
+            book.pos[1][2] = 40000
+        book.open([10.]*6)
+        book.weights = [.4,.6,0,0,0,0] if count==1 else [.4,.3,.3,0,0,0]
+        orders, blocked, ok = m09.attempt(book,bars,1334000)
+        assert ok and not blocked
+        assert sum(x["qty"]<0 for x in orders)==count
+        assert next(x for x in orders if x["qty"]>0)["j"] == 0
+        assert all(x["method"]!="finance" for x in orders if x["j"]==0)
+        for x in orders:
+            book.fill(x)
+        assert min(book.cash)>=0
+
+        room = book.capacity([10.]*6)
+        j = book.loans[0][0]
+        sale = m09.ticket(1,j,-10000,10.,"sell")
+        book.fill(sale)
+        assert book.capacity([10.]*6) <= room+.01
+
+
+def test_split_cash(allocation, repo_root, monkeypatch):
+    monkeypatch.syspath_prepend(str(repo_root/"joinquant/strategies/strategy-002/research"))
+    import m09
+    bars = [[10.,10.,False,11.,9.]]*6
+    book = m09.Accounts(calendar=["2024-01-02","2024-01-03","2024-01-04"])
+    book.begin("2024-01-02", [])
+    book.cash = [600.,600.]
+    book.pos[1][1] = 80000
+    book.open([10.]*6)
+    book.weights = [1000/801000,800000/801000,0,0,0,0]
+    orders,_,ok = m09.attempt(book,bars,801000)
+    assert ok and orders[0]["qty"] == -100 and orders[1]["j"]==0
+    book.pos[1][1:3] = [40000,40000]
+    book.caps[1:3] = [300000,300000]
+    book.weights = [.4,.3,.3,0,0,0]
+    orders,_,ok = m09.attempt(book,bars,1334000)
+    assert ok and len([x for x in orders if x["qty"]<0]) == 2
+
+    book.pos[1][1:3] = [300,300]
+    book.cash = [0.,510.]
+    bars[2] = [13.,13.,False,14.,12.]
+    book.weights = [5000/11900,3000/11900,3900/11900,0,0,0]
+    orders,_,ok = m09.attempt(book,bars,11900)
+    assert ok and [x["qty"] for x in orders if x["qty"]<0]==[-200,-200]
+
+    book.cash = [650.,650.]
+    book.pos[0][1] = book.pos[1][1] = 200
+    book.pos[1][2] = 0
+    book.cfg = m09.Settings({"parameters":{"Margin":.25}})
+    book.weights = [2000/3040,1040/3040,0,0,0,0]
+    bars[1] = [2.6,2.6,False,3.,2.]
+    orders,_,ok = m09.attempt(book,bars,3040)
+    assert ok and [x["qty"] for x in orders if x["qty"]<0]==[-200,-200]
+
+
+def test_collateral_conversion(allocation,repo_root,monkeypatch):
+    monkeypatch.syspath_prepend(str(repo_root/"joinquant/strategies/strategy-002/research"))
+    import m09
+    cfg = m09.Settings({"parameters":{"Haircut_159985_XSHE":.6}})
+    book = m09.Accounts(cfg=cfg,calendar=["2024-01-02","2024-01-03","2024-01-04"])
+    book.begin("2024-01-02", [])
+    book.cash = [0.,150.]
+    book.pos[1][5] = 300
+    book.weights = [1000/5400,1400/5400,0,0,0,3000/5400]
+    bars = [[p,p,False,11.,0.] for p in [10.,1.,10.,10.,10.,10.]]
+    book.open([x[0] for x in bars])
+    orders,_,ok = m09.attempt(book,bars,5400)
+    assert ok and orders[0]["qty"]==-200
+
+
+def test_catalog(allocation,repo_root,monkeypatch):
+    from scripts.research.local_quant_research.cli import _parser
+    from test_m09_platform import Host
+    root,_ = allocation
+    host = Host(repo_root,monkeypatch)
+    import m09_config as config
+    parser = _parser()
+    path = baseline(root)
+    from scripts.research import guard_cli
+    import pandas as pd
+    monkeypatch.syspath_prepend(str(repo_root/"joinquant/strategies/strategy-002/guard"))
+    import m09_local
+    from test_gold import SCRIPTS
+    source = cli(root,SCRIPTS+"research/market_data/cli.py","receive-mixed","--source",root,
+                 "--root",root/".local/market-data",
+                 *(x for code in [*config.ASSETS,"159819.XSHE"] for x in ("--security",code)))["snapshot"]
+    fixture = m09_local.guard_engine.open_snapshot(source,root=root/".local/market-data")
+    monkeypatch.setattr(m09_local.guard_engine,"open_snapshot",lambda *a,**kw:fixture)
+    # Reuse only read-only source data. Every execution recreates both accounts.
+    data = pd.read_csv(root/"prices.csv",parse_dates=["date"]).rename(columns={"date":"time","security":"code"})
+    host.frame = data
+    days = sorted(set(data.time.dt.strftime("%Y-%m-%d")))
+    fields = config.catalog(config.ASSETS)
+    values = dict(Own=1000000,Bank=200000,Ordinary=100000,FacilityLimit=700000,Frozen=20000,
+                  BankRate=.03,BrokerRate=.03,BankDays=360,BrokerDays=365,SettlementDay=2,
+                  Months=3,LeadDays=1,Margin=1.2,Warning=2.,Danger=1.2,Release=1.45,
+                  Transfer=4.,VolWindow=59,RiskWindow=39,AnnualDays=240,Power=.7,
+                  RebalanceThreshold=.07,Drawdown=.06,FastWindow=30,SlowWindow=99,
+                  Commission=.0003,Minimum=30,Slippage=.001,Stamp=.002,TransferFee=.0005)
+    for name in fields.keys()-values.keys():
+        values[name] = dict(Haircut=.55,Lot=300,Limit=10000)[name.split("_")[0]]
+    assert len(fields)==len(values)==47
+    reference = observe_effect(config.Settings())
+    alternate = dict(config.ASSETS["518880.XSHG"],name="样例")
+    path.write_text(json.dumps(dict(project_id="m09",assets={"159819.XSHE":alternate})))
+    pool = list(config.ASSETS)
+    axes = {k:f"parameters.{k}=[{v}]" for k,v in values.items()}
+    axes.update(default="parameters.FacilityLimit=[1350000]",five='universe={"remove":["159985.XSHE"]}',
+                seven='universe={"add":["159819.XSHE"]}',
+                reverse="universe="+json.dumps([pool[::-1]]))
+    observed = {}
+    for name,axis in axes.items():
+        src = root/(name+".json")
+        args = parser.parse_args(["expand","--baseline",str(path),"--axis",
+                                  axis,"--select","case-1","--out",str(src)])
+        selected = args.handler(args)["selected"]["params"]
+        if name in values:
+            assert selected["parameters"][name]==values[name]
+            ranged = parser.parse_args(["expand","--baseline",str(path),"--axis",
+                f"parameters.{name}={values[name]}:{values[name]}:1","--select","case-1"])
+            assert ranged.handler(ranged)["selected"]["params"]==selected
+        else:
+            assert len(selected["universe"])=={"five":5,"seven":7,"reverse":6,"default":6}[name]
+        api = host.callbacks["open"].__globals__
+        api["SCENARIO"] = selected
+        host.app["initialize"](host.context)
+        assert host.g.cfg.data == selected
+        assert host.g.book.cfg is host.g.cfg and host.g.index.cfg is host.g.cfg
+        if name in values:
+            assert host.g.cfg.describe()[name]["expandable"]
+            assert observe_effect(host.g.cfg)!=reference,name
+        end = {"Months":"2024-04-03","LeadDays":"2024-07-02","default":"2024-07-02",
+               "RebalanceThreshold":"2024-02-02","SettlementDay":"2024-02-02",
+               "FastWindow":"2024-04-30","SlowWindow":"2024-04-30",
+               "Stamp":"2024-02-02"}.get(name,"2024-01-03")
+        request = dict(m09="accounts",scenario=json.loads(src.read_bytes()),ordinary=None,limits={},
+                       start=START,until=end,snapshot=source)
+        out = root/(name+".result.json")
+        guard_cli.save(out,m09_local.run(request))
+        actual = guard_cli.verified(out)
+        assert actual["config"]==selected
+        assert guard_cli.digest(m09_local.run(request))==guard_cli.digest(actual)
+        host.g.calendar = days
+        api["SPLITS"] = {"2024-01-08":{"513100.XSHG":5,"512890.XSHG":2}}
+        api["DIVIDENDS"] = [(x.security,x.record_date,x.ex_date,x.pay_date,x.cash_per_share)
+                            for x in pd.read_csv(root/"actions.csv").itertuples() if x.event_type!="split"]
+        host.orders.clear()
+        host.logs.clear()
+        host.prepare(START)
+        original = host.order
+        def fill(code,qty):
+            result = original(code,qty)
+            result.price *= 1+host.g.cfg.Slippage*(1 if qty>0 else -1)
+            return result
+        api["order"] = fill
+        for row in actual["daily"]:
+            host.call(row["day"],"open")
+            host.call(row["day"],"15:30")
+            other = host.g.last_row
+            for received,expected in zip(other["orders"],row["orders"],strict=True):
+                assert received==pytest.approx(expected,abs=1e-7,rel=0),(name,row["day"])
+            assert other["plan"]["reason"]==row["plan"]["reason"]
+            for field in ("volatility","portfolio_vol","scheduled"):
+                if row[field] is None:
+                    assert other[field] is None,(name,row["day"],field)
+                else:
+                    assert other[field]==pytest.approx(row[field],abs=1e-9,rel=0),(name,row["day"],field)
+            if row["day"]==START:
+                observed[name] = (other["volatility"],other["portfolio_vol"])
+            for n in (host.g.cfg.FastWindow,host.g.cfg.SlowWindow):
+                key = "ma"+str(n)
+                if row[key] is None:
+                    assert other[key] is None
+                else:
+                    assert other[key]==pytest.approx(row[key],abs=1e-7,rel=0)
+            for key in ("equity","debt","protection_value","interest","paid","cash","capacity"):
+                assert other["account"][key]==pytest.approx(row["account"][key],abs=1e-7,rel=0),(name,key)
+        if name in ("LeadDays","Months","default"):
+            due = next(r for r in actual["daily"] if r["plan"]["reason"]=="maturity")
+            assert due["day"]=={"LeadDays":"2024-07-01","Months":"2024-03-29","default":"2024-06-28"}[name]
+            assert actual["daily"][actual["daily"].index(due)-1]["preview"]["reason"]=="maturity"
+        assert actual["summary"]["financing_peak"] == max(x["account"]["debt"] for x in actual["daily"])
+
+
+    assert observed["AnnualDays"][0]!=pytest.approx(observed["default"][0],abs=1e-10)
+    assert observed["VolWindow"][0]!=pytest.approx(observed["default"][0],abs=1e-10)
+    assert observed["RiskWindow"][1]!=pytest.approx(observed["default"][1],abs=1e-10)
+
+
+def observe_effect(cfg):
+    """Exercise every numeric setting on binding prices, dates and debt."""
+    import numpy as np
+    import m09
+    prices = [10.]*cfg.n
+    bars = [[p,p,False,11.,9.] for p in prices]
+    b = m09.Accounts(cfg=cfg,calendar=["2024-01-01","2024-01-02","2024-06-27","2024-06-28","2024-07-01"])
+    b.begin("2024-01-01",[])
+    weights = [1/cfg.n]*cfg.n
+    first = m09.plan(b,bars,weights)
+    initial = (b.cash[:],b.capacity(prices),first["orders"])
+    b.fill(m09.ticket(1,1,1000,10.,"finance",cfg))
+    maturity = b.maturity()
+    b.begin("2024-01-02",[])
+    b.open(prices)
+    interest = (b.interest[:],b.due[:])
+    b.begin("2024-06-27",[])
+    early = b.maturing()
+    by_security = []
+    for j in range(cfg.n):
+        single = m09.Accounts(cfg=cfg)
+        single.cash = [0.,0.]
+        single.pos[1][j] = 10000
+        by_security.append((single.capacity(prices),single.available_for(j)))
+    rows = np.random.default_rng(9).uniform(10,12,(cfg.warm,cfg.n))
+    index = m09.Index(cfg)
+    for i in range(110):
+        item = index.step(str(i),prices,prices,rows[i%cfg.warm],weights)
+    lines = []
+    for ratio in (1.25,1.42,1.8,3.5):
+        z = m09.Accounts(cfg=cfg,calendar=b.calendar)
+        z.begin("2024-01-01",[])
+        z.cash = [700000.,ratio*10000.]
+        z.loans = [[1,10000,0,"2024-07-01",0.,"2024-01-01"]]
+        z.open(prices)
+        mark = z.finish(prices,dict(day="2024-01-01"))
+        lines.append((mark["alert"],mark["releasable"],mark["transferable"]))
+    return (initial,interest,maturity,early,by_security,m09.allocation(rows,cfg),
+            m09.adjust([.54,.46],[.5,.5],cfg),m09.Protection(cfg).check(.93,True,{}),
+            sorted(v for k,v in item.items() if k.startswith("ma")),
+            m09.charge(5,1000000,True,cfg),m09.charge(5,100,True,cfg),lines)
+
+
+def test_rejected_axes(allocation,repo_root,monkeypatch):
+    monkeypatch.syspath_prepend(str(repo_root/"joinquant/strategies/strategy-002/research"))
+    from scripts.research.parameters import preview
+    from m09_config import ASSETS, Settings
+    base = dict(project_id="m09")
+    codes = list(ASSETS)
+    for axis in ["parameters.FastWindow=[101]","parameters.LeadDays=[0.5]",
+                 "parameters.LeadDays=[true]","parameters.Haircut_159985_XSHE=[2]",
+                 "parameters.ProtectionBase=[1500000]","parameters.PriorityDays=[31]",
+                 "parameters.NOTIFY=[1]","universe=[[]]",'universe=[["000000.XSHG"]]',
+                 "universe="+json.dumps([codes+codes[:1]])]:
+        with pytest.raises(ValueError):
+            list(preview(base,[axis]))
+    duplicate = list(preview(base,["universe="+json.dumps([codes,codes[::-1]])]))
+    assert duplicate[1]["duplicate_of"]=="case-1"
+    choose = "universe="+json.dumps(dict(choose=dict(count=5,**{"from":codes})))
+    assert len(list(preview(base,[choose])))==6
+    assert Settings().codes==tuple(sorted(codes))
+    with pytest.raises(ValueError):
+        Settings({"assets":{"000000.XSHG":{"name":"缺属性"}}})
+    with pytest.raises(ValueError):
+        Settings({"parameters":{"LeadDays":1.0}})
+
+
+@pytest.mark.parametrize("price,threshold,action",[(456,.08,"exit"),(460,.08,"exit"),(456,.09,"hold")])
+def test_split_flow(allocation,repo_root,monkeypatch,price,threshold,action):
+    import pandas as pd
+    from test_m09_platform import Host
+    root,_ = allocation
+    code = "513100.XSHG"
+    path = root/"prices.csv"
+    frame = pd.read_csv(path)
+    target = frame.security==code
+    before = target & (frame.date<"2024-01-08")
+    after = target & ~before
+    for mask,px in ((before,2500.),(after,float(price))):
+        frame.loc[mask,["open","close","pre_close","low","high","high_limit"]] = [px,px,px,px,px,3000.]
+    frame.loc[target & (frame.date=="2024-01-08"),["pre_close","open","high"]] = [500.,480.,500.]
+    frame.to_csv(path,index=False)
+    base = baseline(root,Own=1000000,Bank=0,FacilityLimit=240000,Slippage=0,Minimum=0,Commission=0)
+    raw = json.loads(base.read_bytes())
+    raw["universe"]=[code]
+    base.write_text(json.dumps(raw))
+    case = root/"picked.json"
+    cli(root,LOCAL,"expand","--baseline",base,"--axis",f"parameters.Drawdown=[{threshold}]",
+        "--select","case-1","--out",case)
+    out = root/"split.json"
+    cli(root,LOCAL,"guard-run","--snapshot",snapshot(root),"--start","2024-01-04","--until","2024-01-09",
+        "--m09","--scenario",case,"--out",out)
+    rows = json.loads(out.read_bytes())["daily"]
+    host = Host(repo_root,monkeypatch)
+    host.callbacks["open"].__globals__["SCENARIO"] = json.loads(case.read_bytes())
+    host.app["initialize"](host.context)
+    host.frame = frame.rename(columns={"date":"time","security":"code"})
+    host.g.calendar = sorted(set(frame.date))
+    host.frame.time = pd.to_datetime(host.frame.time)
+    host.app["SPLITS"]["2024-01-08"]={code:5}
+    host.prepare("2024-01-04")
+    for row in rows:
+        host.call(row["day"],"open")
+        host.call(row["day"],"15:30")
+        assert host.g.last_row["orders"]==row["orders"]
+        for account in (host.g.last_row["account"],row["account"]):
+            if row["day"]=="2024-01-08":
+                assert account["debt"]==240000
+                assert account["protection_value"]==pytest.approx(.96*price/480)
+                assert account["action"]==action
+    assert bool(rows[-1]["orders"])==(action=="exit")

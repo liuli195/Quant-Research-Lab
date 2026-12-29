@@ -79,8 +79,46 @@ def _values(raw):
         raise ValueError("expected list or start:end:step") from exc
 
 
+def _pools(base, request):
+    """Expand only explicit M09 pools, before allocating any product."""
+    current = base["universe"]
+    if isinstance(request, list):
+        pools = request
+    elif isinstance(request, dict) and len(request) == 1:
+        op, arg = next(iter(request.items()))
+        if op == "choose" and isinstance(arg, dict):
+            codes, n = arg.get("from"), arg.get("count")
+            if (not isinstance(codes,list) or type(n) is not int or not 1 <= n <= len(codes)
+                    or any(not isinstance(s,str) for s in codes) or len(set(codes)) != len(codes)
+                    or math.comb(len(codes), n) > LIMIT):
+                raise ValueError("invalid or oversized pool selection")
+            pools = list(map(list, itertools.combinations(codes,n)))
+        elif isinstance(arg, list) and len(arg) <= LIMIT:
+            pools = []
+            for entry in arg:
+                pool = current.copy()
+                if op == "remove":
+                    pool.remove(entry)
+                elif op == "add":
+                    pool.append(entry)
+                elif op == "replace" and isinstance(entry,list) and len(entry)==2:
+                    pool[pool.index(entry[0])] = entry[1]
+                else:
+                    raise ValueError("invalid pool operation")
+                pools.append(pool)
+        else:
+            raise ValueError("invalid pool settings")
+    else:
+        raise ValueError("invalid pool axis")
+    if not 1 <= len(pools) <= LIMIT:
+        raise ValueError("invalid pool count")
+    return [{"universe":pool} for pool in pools]
+
+
 def _axis(base, expression):
     field, raw = expression.split("=", 1)
+    if field == "universe" and base.get("project_id") == "m09":
+        return field, _pools(base, json.loads(raw))
     path = field.split(".")
     if path[0] not in {
         "parameters",
@@ -118,6 +156,12 @@ def _axis(base, expression):
 
 
 def preview(base, axes, product=False):
+    normalize = None
+    if isinstance(base, dict) and base.get("project_id") == "m09":
+        from runpy import run_path
+        from .guard_cli import code_files
+        normalize = run_path(str(code_files()[0]/"research/m09_config.py"))["normalize"]
+        base = normalize(base)
     if (
         not axes
         or not isinstance(base, dict)
@@ -147,6 +191,9 @@ def preview(base, axes, product=False):
     seen = {}
     for row in expand_rows(base, scenarios):
         params = row["params"]
+        if normalize:
+            params = row["params"] = normalize(params)
+            row["params_sha256"] = _sha256(params)
         args = params.get("parameters", {})
         if args.get("MinWeight", 0) > args.get("MaxWeight", 1):
             raise ValueError("weight limits reversed")

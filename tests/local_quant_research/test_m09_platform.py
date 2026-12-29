@@ -19,7 +19,7 @@ class Host:
         self.g = NS()
         self.context = NS(run_params=NS(type="sim_trade"))
         self.dates = pd.bdate_range(end="2025-12-31", periods=138).append(
-            pd.bdate_range("2026-01-05", periods=4))
+            pd.bdate_range("2026-01-05", periods=160))
         self.api = dict(g=self.g, set_option=lambda *a: None, run_daily=self.schedule,
                         get_all_trade_days=lambda: self.dates.date, get_price=self.prices,
                         get_current_data=self.current, order=self.order, get_orders=lambda: self.orders,
@@ -33,6 +33,12 @@ class Host:
                                         paused=0, high_limit=11., low_limit=9.)
                                    for d in self.dates for s in self.codes])
         self.app["initialize"](self.context)
+
+    def prepare(self, start):
+        day = max(d for d in self.g.calendar if d < start)
+        self.call(day,"open")
+        self.call(day,"15:30")
+        assert not self.orders
 
     def schedule(self, callback, time, **kwargs):
         self.callbacks[time] = callback
@@ -60,6 +66,7 @@ class Host:
 
 def test_delayed_week(repo_root, monkeypatch):
     host = Host(repo_root, monkeypatch)
+    host.prepare("2025-12-30")
     for day in ("2025-12-30", "2025-12-31", "2026-01-05"):
         host.call(day, "open")
         count = len(host.orders)
@@ -75,6 +82,7 @@ def test_delayed_week(repo_root, monkeypatch):
 
 def test_same_week_stop_and_missing_bar(repo_root, monkeypatch):
     host = Host(repo_root, monkeypatch)
+    host.prepare("2025-12-30")
     host.frame.loc[host.frame.time == "2025-12-30", "close"] = 9
     host.frame.loc[host.frame.time == "2025-12-31", ["pre_close","open","close"]] = 9
     host.call("2025-12-30","open")
@@ -99,6 +107,7 @@ def test_same_week_stop_and_missing_bar(repo_root, monkeypatch):
 
 def test_retry_corrected_reference(repo_root, monkeypatch):
     h = Host(repo_root, monkeypatch)
+    h.prepare("2025-12-30")
     h.call("2025-12-30", "open")
     n = len(h.g.index.closes)
     today = h.frame.time == "2025-12-30"
@@ -112,6 +121,7 @@ def test_retry_corrected_reference(repo_root, monkeypatch):
 
 def test_rejected_sale(repo_root, monkeypatch):
     h = Host(repo_root, monkeypatch)
+    h.prepare("2025-12-31")
     h.call("2025-12-31","open")
     h.call("2025-12-31","15:30")
     h.frame.loc[(h.frame.time == "2026-01-05") & (h.frame.code == h.codes[0]),"open"] = 40
@@ -129,6 +139,7 @@ def test_rejected_sale(repo_root, monkeypatch):
 @pytest.mark.parametrize("live", [True, False])
 def test_notice(repo_root, monkeypatch, live):
     h = Host(repo_root, monkeypatch)
+    h.prepare("2025-12-30")
     sent = []
     api = h.callbacks["open"].__globals__
     api["NOTIFY"] = True
@@ -164,6 +175,7 @@ def test_notice(repo_root, monkeypatch, live):
 @pytest.mark.parametrize("extra, expected", [(0,False), (.001,True)])
 def test_ten_point_boundary(repo_root, monkeypatch, extra, expected):
     host = Host(repo_root, monkeypatch)
+    host.prepare("2025-12-31")
     host.call("2025-12-31","open")
     host.call("2025-12-31","15:30")
     # One asset goes from 1/6 to 13/60 of the index, the other five lose 5pp together.
@@ -177,6 +189,7 @@ def test_ten_point_boundary(repo_root, monkeypatch, extra, expected):
 def test_restart_and_partial_receipt(repo_root, monkeypatch):
     import pickle
     host = Host(repo_root, monkeypatch)
+    host.prepare("2025-12-30")
     host.call("2025-12-30","open")
     api = host.callbacks["open"].__globals__
     host.g = api["g"] = pickle.loads(pickle.dumps(host.g))
@@ -190,3 +203,34 @@ def test_restart_and_partial_receipt(repo_root, monkeypatch):
     host.g = api["g"] = pickle.loads(pickle.dumps(host.g))
     host.call("2025-12-30","15:30")
     assert len(host.orders) == count
+
+
+def test_preflight(repo_root, monkeypatch):
+    h = Host(repo_root,monkeypatch)
+    sent = []
+    api = h.callbacks["open"].__globals__
+    api.update(NOTIFY=True, FeishuRelayTools=NS(report_signal_plan=lambda m: sent.append(m) or True))
+    h.call("2025-12-29","open")
+    assert not h.orders
+    h.call("2025-12-29","15:30")
+    assert h.g.book.last is None and len(sent)==1
+    assert sent[0]["trade_date"]=="2025-12-30" and "%" in sent[0]["text"]
+    h.call("2025-12-30","open")
+    assert h.orders
+    h.call("2025-12-30","15:30")
+    assert sent[-1]["plan_id"]==sent[0]["batch_id"]
+    assert "融资余额" in sent[-1]["text"] and "直接还本" in sent[-1]["text"]
+    assert h.g.book.interest[1]==0
+
+
+def test_platform_capacity_and_expiry(repo_root,monkeypatch):
+    host = Host(repo_root,monkeypatch)
+    api = host.callbacks["open"].__globals__
+    api.update(NOTIFY=True,FeishuRelayTools=NS(report_signal_plan=lambda m:False))
+    host.prepare("2025-12-30")
+    host.context.portfolio = NS(available_cash=1.)
+    host.call("2025-12-30","open")
+    assert not host.orders
+    host.call("2025-12-30","15:30")
+    assert any("平台资金不足" in x for x in host.logs)
+    assert any("过期计划" in x for x in host.logs)

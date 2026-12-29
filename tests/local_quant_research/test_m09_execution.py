@@ -73,15 +73,17 @@ def test_pause_in_history(allocation):
 def test_accounts(market):
     root, source = market
     rows = run(root, source, "--m09", "--ordinary", "100000", end="2026-05-29")["daily"]
+    assert cli(root, LOCAL, "guard-verify", "--source", root/"--m09.json")["verified"]
     first = rows[0]["account"]
     assert sum(first["positions"][0]) > 0
-    assert 0 < first["debt"] < 700000
-    assert rows[-1]["account"]["paid"][0] > 24000
+    assert 0 < first["debt"] < 1350000
+    assert rows[-1]["account"]["paid"][0] == 0
+    assert rows[-1]["account"]["interest"][0] > 24000
     assert rows[-1]["account"]["paid"][1] > 0
     assert any(row["account"]["action"] == "exit" for row in rows)
     for row in rows:
         book = row["account"]
-        assert min(book["cash"]) >= -.005 and 0 <= book["debt"] <= 700000
+        assert min(book["cash"]) >= -.005 and 0 <= book["debt"] <= 1350000
         assert book["equity"] == pytest.approx(book["assets"]-300000-book["debt"]-sum(book["interest"])+sum(book["paid"]))
         assert all(x["symbol"] != "159985.XSHE" for x in row["orders"] if x["method"] == "finance")
 
@@ -97,13 +99,22 @@ def test_limits(market):
 
 
 @pytest.mark.parametrize("allocation", ["curve_stock"], indirect=True)
-def test_same_market(market, repo_root, monkeypatch):
+@pytest.mark.parametrize("ceiling",[700000,1350000])
+def test_same_market(market, repo_root, monkeypatch,ceiling):
     """Same synthetic corporate actions and mock fills, actual command and callbacks."""
     import json
     import pandas as pd
     from test_m09_platform import Host
     root, source = market
     host = Host(repo_root, monkeypatch)
+    base = root/"inputs/base.json"
+    base.parent.mkdir(exist_ok=True)
+    base.write_text(json.dumps(dict(project_id="m09")))
+    selected = root/"selected.json"
+    cli(root,LOCAL,"expand","--baseline",base,"--axis","parameters.FacilityLimit=[700000,1350000]",
+        "--select","case-1" if ceiling==700000 else "case-2","--out",selected)
+    host.callbacks["open"].__globals__["SCENARIO"] = json.loads(selected.read_bytes())
+    host.app["initialize"](host.context)
     data = pd.read_csv(root/"prices.csv", parse_dates=["date"]).rename(
         columns={"date":"time", "security":"code"})
     host.frame = data[data.code.isin(host.codes)]
@@ -111,7 +122,7 @@ def test_same_market(market, repo_root, monkeypatch):
     for event in pd.read_csv(root/"actions.csv").itertuples():
         if event.security not in host.codes:
             continue
-        j = host.codes.index(event.security)
+        j = event.security
         if event.event_type == "split":
             # Split is applied on the first resumed quote in this fixture.
             effective = host.frame[(host.frame.code == event.security) &
@@ -129,7 +140,9 @@ def test_same_market(market, repo_root, monkeypatch):
         return result
 
     host.callbacks["open"].__globals__["order"] = simulated
-    rows = run(root, source, "--m09", end="2026-05-29")["daily"]
+    rows = run(root, source, "--m09","--scenario",selected,end="2026-05-29")["daily"]
+    assert cli(root,LOCAL,"guard-verify","--source",root/"--m09.json")["verified"]
+    assert (max(row["account"]["debt"] for row in rows)>700000)==(ceiling>700000)
     def compare(x, y, key):
         if isinstance(y, dict):
             assert set(x) == set(y), key
@@ -149,7 +162,11 @@ def test_same_market(market, repo_root, monkeypatch):
     api["NOTIFY"] = True
     from types import SimpleNamespace
     api["FeishuRelayTools"] = SimpleNamespace(report_signal_plan=lambda msg: delivered.append(msg) or True)
-    previous_id = previous_day = None
+    host.prepare(START)
+    previous_day = host.g.closed
+    previous_id = host.g.forecast["plan_id"]
+    first = rows[0]["initial"]
+    compare(host.g.forecast["notice"], first["notice"], "initial")
     for row in rows:
         host.logs.clear()
         delivered.clear()
