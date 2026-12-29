@@ -466,366 +466,145 @@ def cash_need(book, prices, needed):
     return total
 
 
-def margin_bounds(book, prices, needed, group, margin, offset, owed):
-    """Necessary conditions only. Never estimate cross-account transfers."""
-    cfg = book.cfg
-    if book.cash[ORDINARY] or cfg.Margin != 1 or any(o != CREDIT for _,o,_,_ in group):
-        return {}
-    # N = original buys, X = extra sales repurchased, K = 2*slippage*X + fees.
-    # Final margin <= A - (1+s-h)*N - offset - K - sum(a_j * new_loan_j).
-    # New loans total at least (1+s)*N - cash + owed + K. Bound their
-    # cheaper-than-b financing by the largest possible buy of each symbol.
-    s = cfg.Slippage
-    need = [p*q for p,q in zip(prices,needed)]
-    free = margin-offset-sum((1+s-h)*v for h,v in zip(cfg.haircuts,need))
-    base = (1+s)*sum(need)-book.cash[CREDIT]+owed
-    rates = [1-(1-h)/(1+s) for h in cfg.haircuts]
-    eligible = [j for j,x in enumerate(cfg.items) if x["finance"]]
-    max_sale = {j:prices[j]*q for j,_,q,_ in group}
-    min_sale = {j:prices[j]*cfg.lots[j] for j in max_sale}
-    bounds = {}
-    for b in set(rates[j] for j in eligible):
-        room = free-b*base-(1+b)*cfg.Commission*(1+s)*sum(need)
-        room += sum(max(0., b-rates[j])*(1+s)*need[j] for j in eligible)
-        coeff = {j:max(0.,b-rates[j])*(1+s)-(1+b)*(2*s+cfg.Commission*(1+s))
-                 for j in max_sale}
-        best = {j:c*(max_sale[j] if c>0 else min_sale[j]) for j,c in coeff.items()}
-        slack = room+sum(best.values())+.02
-        if slack < 0:
-            return None
-        for j,c in coeff.items():
-            lo,hi = bounds.get(j,(1, max_sale[j]/min_sale[j]))
-            if c>1e-10:
-                lo = max(lo, (best[j]-slack)/(c*min_sale[j]))
-            elif c < -1e-10:
-                hi = min(hi, (best[j]-slack)/(c*min_sale[j]))
-            bounds[j] = lo,hi
-    return bounds
-
-
-def credit_lots_possible(cfg, prices, needed, sequence, group, orders, minimum, funding, credit):
-    """Relax the repayment search to a necessary whole-lot credit interval.
-
-    With a single paying account, fix the cash lots of one unchanged buy.
-    All other new loans are multiples of their common lot value. Only use
-    this shortcut on an exact price grid and a narrow funding interval.
-    """
-    from math import gcd, floor
-    s, c = cfg.Slippage, cfg.Commission
-    rate = 2*(s+c)
-    sold = {j for j,_,_,_ in group}
-    buys = [j for j in sequence if cfg.items[j]["finance"] and (needed[j] or j in sold)]
-    if not s or len(buys) < 2 or buys[0] in sold or funding <= 0 or minimum <= 0:
-        return True
-    first = buys[0]
-    unit = [p*l for p,l in zip(prices,cfg.lots)]
-    step = 0
-    for j in buys[1:]:
-        ticks = round(unit[j]*100)
-        if ticks <= 0 or ticks/100 != unit[j]:
-            return True
-        step = gcd(step, ticks)
-    step = step/100*(1+s)
-    rebate = {j:0. for j in sold}
-    for x in orders:
-        if x["owner"]==CREDIT and x["j"] in sold:
-            rebate[x["j"]] = max(0.,cfg.Minimum-c*x["amount"])
-    # Sells may reuse part of an existing minimum fee. Both sides of
-    # every extra round trip must pay at least the proportional fees.
-    lower = funding + rate*minimum + c*(1+s)*dot(prices,needed) - sum(rebate.values())
-    ceiling = credit - cfg.Minimum + .01
-    if lower > ceiling:
-        return False
-    if step <= ceiling-lower or (ceiling-lower) > rate*unit[first]*64:
-        return True
-    count = needed[first]//cfg.lots[first]
-    for cash in range(min(count, int((ceiling-lower)/(rate*unit[first])))+1):
-        anchor = (count-cash)*unit[first]*(1+s)
-        amount = anchor + floor((ceiling-anchor)/step)*step
-        # A split cash buy has its own minimum commission.
-        base = lower + cash*unit[first]*rate
-        if cash:
-            base += max(0.,cfg.Minimum-cash*unit[first]*(1+s)*c)
-        if amount+.01 < base:
-            continue
-        # Any later buy must be paid in cash or fit the last loan's
-        # slippage reserve. Bound its size and the unused minimum fees.
-        spare = max(0.,amount+.01-base)/rate
-        last = (ceiling-amount)/s
-        for j in reversed(buys[1:]):
-            financed = floor(last/unit[j])*unit[j]
-            if j in sold:
-                size = spare+financed
-                if size < unit[j]:
-                    break
-                base += max(0.,rebate[j]-size*(1-s)*c)
-                base += max(0.,cfg.Minimum-(size+needed[j]*prices[j])*(1+s)*c)
-                if base > amount+.01:
-                    break
-            if financed:
-                return True
-        else:
-            return True
-    return False
-
-
 def plan_sales_for_cash(account, book, bars, needed, orders):
-    """Try sales from actual holdings, including an extension of mandatory sells."""
+    """Search integer boxes of additional sales. Only a settled plan can win."""
     from itertools import combinations
-    prices = [r[0] for r in bars]
+    from math import ceil
     cfg = book.cfg
-    required_cash = cash_need(book, prices, needed)
-    if not required_cash:
+    prices = [row[0] for row in bars]
+    required = cash_need(book, prices, needed)
+    if not required:
         return None
-    if not book.capacity(prices):
+    cash_only = [0 if cfg.items[j]["finance"] else q for j,q in enumerate(needed)]
+    if purchases(deepcopy(book), prices, cash_only, []):
         return None
-    cash_only = [q if not cfg.items[j]["finance"] else 0 for j,q in enumerate(needed)]
-    probe = deepcopy(book)
-    if purchases(probe,prices,cash_only,[]):
-        return None
-    # A single lot cannot be paid for from two separate accounts.
-    outstanding = cash_need(book,prices,cash_only)
-    gap = max(0.,outstanding-sum(probe.cash))
-    # Even a frictionless conversion cannot exceed the remaining facility.
-    funding = dot(needed,prices)*(1+cfg.Slippage)-sum(book.cash)
-    credit = min(book.ceiling,cfg.FacilityLimit)-book.debt()-sum(book.locked)-book.reserved
-    if funding > credit:
-        return None
-    candidates = []
-    partial_sales = set()
-    # Additional sales merge into the original order by security. A new
-    # earlier sale can absorb a bill previously paid by a later one.
-    unpaid = max(0., account.due[1]-account.paid[1])
-    for j,(price,_,paused,high,low) in enumerate(bars):
-        if paused or not low < price < high or not cfg.items[j]["finance"]:
-            continue
-        lot = cfg.lots[j]
-        for owner in (ORDINARY, CREDIT):
-            replacement = int(book.available_for(j)/(price*(1+cfg.Slippage)*lot))*lot
-            qty = min(book.pos[owner][j]//lot*lot, replacement)
-            if not qty:
-                continue
-            owed = sum(x[1]+x[4] for x in book.loans if x[0]==j) if owner else 0.
-            net = qty*price*(1-cfg.Slippage)
-            earlier = sum(x["amount"]-x["fee"] for x in orders
-                          if x["owner"] == CREDIT and x["j"] <= j) if unpaid else 0.
-            if owed and unpaid > earlier:
-                # One sale may just clear the bill and part of this loan,
-                # freeing the *next* security's proceeds. Include lot sizes
-                # through the first that covers the bill; any larger sale
-                # yielding cash is handled by the ordinary candidate below.
-                low_lot, high_lot = 1, qty//lot
-                while low_lot < high_lot:
-                    mid = (low_lot+high_lot)//2
-                    amount = mid*lot*price*(1-cfg.Slippage)
-                    if amount-charge(j,amount,True,cfg) >= unpaid-earlier:
-                        high_lot = mid
-                    else:
-                        low_lot = mid+1
-                partial = (j,owner,low_lot*lot,0.)
-                partial_sales.add(partial)
-                candidates.append(partial)
-            if net-charge(j,net,True,cfg) > owed:
-                candidates.append((j,owner,qty,owed))
-    # Cash newly invested as collateral loses at least this much buying power.
-    loss = sum(prices[j]*q*(1-cfg.haircuts[j]) for j,q in enumerate(needed) if not cfg.items[j]["finance"])
-    margin_room = book.capacity(prices, margin_only=True)
-    cash_discount = max(1-cfg.haircuts[j] for j,q in enumerate(needed) if q and not cfg.items[j]["finance"])
-    # Enumerate whole-lot splits, bounding each branch by what the other
-    # sales can still raise. Across accounts allow one extra indivisible lot per cash-only symbol.
-    def splits(group,left,buffer,allowed):
-        j,owner,maximum,owed = group[0]
-        price = prices[j]*(1-cfg.Slippage)
-        lot = cfg.lots[j]
-        remaining = sum(prices[k]*q-debt for k,_,q,debt in group[1:])
-        start = max(1,int(np.ceil((left+owed-remaining)/(price*lot))))*lot
-        first = start
-        lo,hi = bounds.get(j,(1, maximum//lot))
-        start = max(start, int(np.ceil(lo-1e-8))*lot)
-        maximum = min(maximum,int(hi+1e-8)*lot)
-        if len(group)==1:
-            # Invert the sell commission, including the minimum charge.
-            e = cfg.TransferFee+cfg.Stamp if cfg.items[j]["kind"]=="stock" else 0.
-            if e+cfg.Commission < 1:
-                amount = max((left+owed+cfg.Minimum)/(1-e), (left+owed)/(1-e-cfg.Commission))
-                start = max(start,int(np.ceil(amount/(price*lot)-1e-8))*lot)
-        if start > first:
-            prior = (start-lot)*price
-            if prior-charge(j,prior,True,cfg)-owed >= left+buffer:
-                return
-        for qty in range(start,maximum+1,lot):
-            net = qty*price-charge(j,qty*price,True,cfg)-owed
-            if net <= 0:
-                continue
-            rest = allowed-qty*price*(discount-(cash_discount if owner==ORDINARY else 1-cfg.haircuts[j]))
-            if rest < -1e-7:
-                break
-            if len(group)==1:
-                if net >= left:
-                    yield [(j,owner,qty)]
-            else:
-                for tail in splits(group[1:],left-net,buffer,rest):
-                    yield [(j,owner,qty)]+tail
-            if net >= left+buffer:
-                break
 
-    reserve = sum(charge(k,p*q,False,cfg) for k,(p,q) in enumerate(zip(prices,needed)) if q)
-    reserve += max(cfg.Minimum, gap*(cfg.Commission+cfg.TransferFee))+cfg.Minimum*cfg.n
-    sequence = purchase_order(book)
+    mandatory = {(x["j"],x["owner"]): -x["qty"] for x in orders}
+    possible = [(j,o) for j,(p,_,paused,high,low) in enumerate(bars)
+                if not paused and low < p < high and cfg.items[j]["finance"]
+                for o in (ORDINARY,CREDIT) if book.pos[o][j] >= cfg.lots[j]]
+    units = [p*q for p,q in zip(prices,cfg.lots)]
+    nominal = dot(needed, prices)
+    cash = sum(book.cash)
+    gap = required-cash
+    facility = min(book.ceiling,cfg.FacilityLimit)-book.debt()-sum(book.locked)-book.reserved
+    slip = cfg.Slippage
+    bill = max(0., account.due[1]-account.paid[1])
+    debts = [sum(x[1]+x[4] for x in book.loans if x[0]==j) for j in range(cfg.n)]
+    original = {(x["j"],x["owner"]):x["amount"] for x in orders}
+    buys = {j for j,q in enumerate(needed) if q}
     best = None
-    nominal = dot(needed,prices)
-    financed = nominal-dot(cash_only,prices)
-    for n in range(1,len(candidates)+1):
-        for group in combinations(candidates,n):
-            if partial_sales and len({(j,o) for j,o,_,_ in group}) != n:
+
+    def proceeds(key, value):
+        j,o = key
+        prior = original.get(key,0.)
+        amount = value*(1-slip)
+        fee = charge(j,amount+prior,True,cfg)
+        return amount-fee+(charge(j,prior,True,cfg) if prior else 0.)
+
+    def settle(group, counts):
+        legs = mandatory.copy()
+        quantities = needed[:]
+        for key,count in zip(group,counts):
+            j,o = key
+            qty = count*cfg.lots[j]
+            quantities[j] += qty
+            legs[key] = legs.get(key,0)+qty
+        trial = deepcopy(account)
+        result = []
+        for (j,o),qty in sorted(legs.items()):
+            leg = ticket(o,j,-qty,prices[j]*(1-slip),"sell",cfg)
+            if leg["fee"] > leg["amount"] + trial.cash[o]:
+                return None
+            trial.fill(leg)
+            result.append(leg)
+        if purchases(trial,prices,quantities,result):
+            return result
+
+    # For a credit-only portfolio discount d on a newly financed purchase
+    # saves d/(1+slippage) per borrowed yuan compared with buying for cash.
+    # At each discount threshold r, bound that saving by r*borrowing plus
+    # the excess on every potentially higher-discount purchase.
+    discounts = [1-h for h in cfg.haircuts]
+    rates = [d/(1+slip) if cfg.items[j]["finance"] else 0.
+             for j,d in enumerate(discounts)]
+    thresholds = set([0.] + [r for r in rates if r <= cfg.Margin])
+    room = book.capacity(prices,margin_only=True)*cfg.Margin
+    loss = sum(p*q*d for p,q,d in zip(prices,needed,discounts))
+    def bounds(group):
+        # Each row bounds margin required after financing the final purchase.
+        # Paying debt locks principal for the day. Never credit its reuse.
+        if (book.cash[ORDINARY] or any(o==ORDINARY for j,o in group)
+                or bill or room <= 0 or cfg.Margin < 1 or nominal <= cash):
+            return []
+        return [(cfg.Margin-r, room-loss+sum(p*q*(1+slip)*max(0.,rate-r)
+                                            for p,q,rate in zip(prices,needed,rates)),
+                 [(1+slip)*max(0.,rates[j]-r) for j,o in group]) for r in thresholds]
+
+    offsets = [sum(discounts[j]*min(x[1],prices[j]*x[2])
+                   for x in book.loans if x[0]==j) for j in range(cfg.n)]
+
+    def search(group, count):
+        nonlocal best
+        values = [units[j] for j,o in group]
+        owed = [debts[j] if o else 0. for j,o in group]
+        rows = bounds(group)
+        stack = [([1]*len(group), [book.pos[o][j]//cfg.lots[j] for j,o in group])]
+        while stack:
+            lo,hi = stack.pop()
+            # A redirected payment of the outstanding bill can release at
+            # most that bill elsewhere. Allow it in both optimistic bounds.
+            release = [max(0.,proceeds(k,v*h)-d) for k,v,h,d in zip(group,values,hi,owed)]
+            spare = sum(release)+bill-gap
+            if spare < -.001:
                 continue
-            if partial_sales:
-                # Through the last partial repayment no credit sale releases
-                # cash. Later mandatory sales can recover at most the bill
-                # redirected to that prefix. Productive lots have a separate
-                # full-debt candidate, so never count their proceeds twice.
-                last_partial = max((x[0] for x in group if x in partial_sales), default=-1)
-                if last_partial >= 0:
-                    later = sum(prices[j]*qty for j,o,qty,_ in group
-                                if o == ORDINARY or j > last_partial)
-                    if later + unpaid + .01 < gap:
-                        continue
-            if (not book.cash[CREDIT] and cfg.Minimum and all(o==ORDINARY for _,o,_,_ in group)):
+            for i,(v,d) in enumerate(zip(values,owed)):
+                if release[i] > spare+.001:
+                    lo[i] = max(lo[i],ceil((release[i]-spare+d-.001)/(v*(1-slip))))
+            if any(a>b for a,b in zip(lo,hi)):
                 continue
-            if funding+sum(x[3] for x in group) > credit:
+            amounts = [v*l for v,l in zip(values,lo)]
+            total = sum(amounts)
+            paid = max(0.,sum(min(d,max(0.,proceeds(k,x))) for k,x,d in zip(group,amounts,owed))-bill)
+            costs = 2*slip*total + cfg.Commission*(1+slip)*(nominal+total)
+            funding = nominal*(1+slip)-cash+paid+costs
+            if funding > facility+.001:
                 continue
-            if sum(prices[j]*qty-owed for j,_,qty,owed in group) < gap:
+            lower = max(total,(gap+paid-bill)/(1-slip))
+            if best and count == best[0][0] and lower > best[2]+.01:
                 continue
-            sale_count = len({(j,o) for j,o,_,_ in group} | {(x["j"],x["owner"]) for x in orders})
-            buy_count = len({j for j,_,_,_ in group} | {j for j,q in enumerate(needed) if q})
-            if best and sale_count+buy_count > best[0][0]:
+            # Necessary final margin, even ignoring incremental sell fees
+            # and the loss of discount relief on old repaid loans.
+            offset = sum(offsets[k[0]] for k,x,d in zip(group,amounts,owed)
+                         if d and proceeds(k,x) >= d+.001)
+            if any(factor*funding+costs+slip*nominal+offset > limit+sum(
+                    c*v*h for c,v,h in zip(coeff,values,hi))+.001
+                   for factor,limit,coeff in rows):
                 continue
-            owners = {x[1] for x in group}
-            minimum = outstanding-probe.cash[group[0][1]] if len(owners)==1 else gap
-            # A bill can displace repayment of a particular loan. With
-            # existing loans, let fill() settle in actual order rather than
-            # requiring both the entire bill and every loan up front.
-            bill = max(0.,book.due[1]-book.paid[1]) if CREDIT in owners else 0.
-            sweep = bill if not book.loans else 0.
-            if owners == {CREDIT}:
-                minimum += sweep
-                if not book.cash[ORDINARY] and not book.loans and not credit_lots_possible(
-                        cfg, prices, needed, sequence, group, orders,
-                        required_cash-book.cash[CREDIT], funding, credit):
-                    continue
-            # For partial sales the lower bound optimistically counts the
-            # proceeds. Keep the search open until other sales cover them.
-            partial_value = sum(prices[x[0]]*x[2] for x in group if x in partial_sales)
-            buffer = reserve + bill - sweep + partial_value
-            if len(owners)>1:
-                buffer += sweep + sum(prices[j]*cfg.lots[j]*(1+cfg.Slippage)+cfg.Minimum
-                              for j,q in enumerate(cash_only) if q)
-            # Bound new collateral by the maximum conversion proceeds. Ordinary
-            # sales cannot supply credit cash. Locked principal stays unavailable.
-            owed = sum(x[3] for x in group)
-            discount = max(cash_discount if o==ORDINARY else 1-cfg.haircuts[j] for j,o,_,_ in group)
-            if CREDIT in owners:
-                # Replacing a lower-rated cash holding with a higher-rated
-                # one can unlock the final financed lot after covering cash.
-                source = min(cfg.haircuts[j] for j,o,_,_ in group if o==CREDIT)
-                extra = sum(prices[j]*q for j,q in enumerate(needed)
-                            if cfg.items[j]["finance"] and cfg.haircuts[j]>source)
-                if extra:
-                    buffer += min(extra, sum(prices[j]*q for j,o,q,_ in group
-                                             if o==CREDIT and cfg.haircuts[j]==source))
-            gross = minimum+buffer+owed+max(prices[j]*cfg.lots[j] for j,_,_,_ in group)
-            # Each distinct sell costs at least one lot. Only the remainder
-            # can attain the group's best collateral improvement.
-            penalty = sum(prices[j]*cfg.lots[j]*(discount-(cash_discount if o==ORDINARY else 1-cfg.haircuts[j]))
-                          for j,o,_,_ in group)
-            gross = (gross+n*cfg.Minimum)/(1-cfg.Slippage-cfg.Commission-cfg.TransferFee-cfg.Stamp)
-            # Pledged financed shares already excluded from collateral must
-            # not generate a second haircut release when their loan is repaid.
-            offset = sum((1-cfg.haircuts[j])*min(x[1],prices[j]*x[2])
-                         for j,o,_,debt in group if o==CREDIT and debt
-                         for x in book.loans if x[0]==j)
-            bounds = margin_bounds(book, prices, needed, group, margin_room, offset, owed)
-            if bounds is None:
+            if lo != hi:
+                i = max(range(len(group)), key=lambda k: (hi[k]-lo[k])*values[k])
+                mid = (lo[i]+hi[i])//2
+                upper,lower = lo[:],hi[:]
+                upper[i],lower[i] = mid+1,mid
+                stack.extend([(upper,hi),(lo,lower)])
                 continue
-            gain = discount*gross-loss+cash_discount*book.cash[0]-penalty-offset
-            # Minimum round-trip costs. Financing also consumes margin for
-            # mark-to-open loss and the cash paid in fees.
-            notional = minimum+owed
-            costs = 2*notional*cfg.Slippage + (notional+dot(needed,prices))*cfg.Commission
-            credit_sale = max(0.,notional-sum(prices[j]*q for j,o,q,_ in group if o==ORDINARY))
-            gain -= credit_sale*cfg.Slippage + max(0.,funding+owed)*(cfg.Slippage/(1+cfg.Slippage)+cfg.Commission)
-            if funding+owed+costs > margin_room+gain/cfg.Margin:
-                continue
-            # Put the largest discount last so an unachievable margin can be
-            # rejected before enumerating the smaller sales.
-            group = sorted(group,key=lambda x:cash_discount if x[1]==ORDINARY else 1-cfg.haircuts[x[0]])
-            allowed = gain+penalty+(margin_room-funding-owed-costs)*cfg.Margin
-            for selection in splits(group,minimum,buffer,allowed):
-                released = sum(prices[j]*q*(cash_discount if o==ORDINARY else 1-cfg.haircuts[j])
-                               for j,o,q in selection)
-                turnover = sum(prices[j]*q for j,_,q in selection)
-                # Incremental round trip must fit even if every commission
-                # is charged at its percentage rate and sales merge for free.
-                if (funding+owed+2*cfg.Slippage*turnover+
-                        cfg.Commission*(1+cfg.Slippage)*(turnover+nominal) > credit+.01):
-                    continue
-                sell_credit = sum(prices[j]*q for j,o,q in selection if o==CREDIT)
-                available_gain = released-offset-loss+cash_discount*book.cash[0]
-                available_gain -= sell_credit*cfg.Slippage
-                available_gain -= max(0.,funding+owed)*(cfg.Slippage/(1+cfg.Slippage)+cfg.Commission)
-                if funding+owed+costs > margin_room+available_gain/cfg.Margin:
-                    continue
-                if best and sale_count+buy_count == best[0][0] and turnover > best[2]+.005:
-                    continue
-                # Ordinary cash cannot pay credit fees or fractional lots.
-                if ORDINARY in owners:
-                    free = book.cash[ORDINARY]
-                    quantities = needed[:]
-                    for j,o,q in selection:
-                        quantities[j] += q
-                        if o==ORDINARY:
-                            value = prices[j]*q*(1-cfg.Slippage)
-                            free += value-charge(j,value,True,cfg)
-                    for j in sequence:
-                        if quantities[j]:
-                            price = prices[j]*(1+cfg.Slippage)
-                            lot = cfg.lots[j]
-                            qty = min(quantities[j],int(free/(price*lot))*lot)
-                            while qty and qty*price+charge(j,qty*price,False,cfg)>free:
-                                qty -= lot
-                            if qty:
-                                free -= qty*price+charge(j,qty*price,False,cfg)
-                    if funding+owed+costs+free > margin_room+available_gain/cfg.Margin:
-                        continue
-                if owners == {CREDIT} and not book.cash[ORDINARY]:
-                    # Final credit cash must cover actual sell fees, the cash
-                    # purchases and at least proportional commissions on buys.
-                    cash = book.cash[CREDIT]-outstanding-owed-sweep
-                    for j,owner,q in selection:
-                        prev = next((x for x in orders if x["j"]==j and x["owner"]==owner), None)
-                        value = prices[j]*(1-cfg.Slippage)*q
-                        prior = prev["amount"] if prev else 0.
-                        cash += value-charge(j,prior+value,True,cfg)+(prev["fee"] if prev else 0.)
-                    if cash+.01 < cfg.Commission*(1+cfg.Slippage)*(turnover+financed):
-                        continue
-                trial = deepcopy(account)
-                legs = {(x["j"],x["owner"]): -x["qty"] for x in orders}
-                buys = needed[:]
-                for j,owner,qty in selection:
-                    legs[j,owner] = legs.get((j,owner),0)+qty
-                    buys[j] += qty
-                result = []
-                for (j,owner),qty in sorted(legs.items()):
-                    leg = ticket(owner,j,-qty,prices[j]*(1-cfg.Slippage),"sell",cfg)
-                    trial.fill(leg)
-                    result.append(leg)
-                if not purchases(trial,prices,buys,result):
-                    continue
+            result = settle(group,lo)
+            if result:
                 score = (len(result),round(sum(x["amount"] for x in result),2),
                          round(sum(x["fee"] for x in result),2),
                          tuple((x["symbol"],x["owner"],abs(x["qty"])) for x in result))
                 if best is None or score < best[0]:
-                    best = score,result,turnover
+                    best = score,result,total
+
+    groups = []
+    for n in range(1,len(possible)+1):
+        for group in combinations(possible,n):
+            count = len(set(mandatory).union(group))+len(buys.union(j for j,o in group))
+            groups.append((count,sum(debts[j] for j,o in group if o),group))
+    for count,_,group in sorted(groups):
+        if best and count > best[0][0]:
+            break
+        search(group,count)
     return best[1] if best else None
 
 

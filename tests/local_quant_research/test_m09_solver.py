@@ -1,0 +1,105 @@
+"""Independent integer checks and offline M09 opening examples."""
+import pandas as pd
+import pytest
+
+from test_m09_platform import Host
+
+pytestmark = pytest.mark.real
+
+
+def opening(repo_root, monkeypatch, prices, weights, cash, cap, **settings):
+    host = Host(repo_root, monkeypatch)
+    m = host.app["m09"]
+    cfg = m.Settings({"parameters": dict(Commission=0, Slippage=0, Minimum=0,
+                                         Bank=0, **settings)})
+    day = "2025-12-31"
+    host.g.previous_day, host.g.next_day = "prior", day
+    host.g.weekly, host.g.cfg = weights, cfg
+    host.g.book = m.Accounts(cfg=cfg, limits={"broker": cap},
+                             calendar=tuple(pd.bdate_range(day, periods=280).strftime("%Y-%m-%d")))
+    host.g.book.cash = [0., cash]
+    host.frame = pd.DataFrame([dict(time=pd.Timestamp(day), code=s, open=p,
+                                    paused=0, high_limit=p*1.1, low_limit=p*.9)
+                               for s, p in zip(host.codes, prices)])
+    return host, day
+
+
+def test_cash_first(repo_root, monkeypatch):
+    # A 50 cash-only lot, a 140 eligible lot and three existing 100 lots.
+    host, day = opening(repo_root, monkeypatch, [.5,1.4,1.,1.,1.,1.],
+                        [51/510,141/510,318/510,0,0,0], 0, 210)
+    host.g.book.pos[1][2] = 300
+    host.call(day, "open")
+    assert [(o["j"],o["qty"]) for o in host.g.plan["orders"]] == [
+        (2,-200),(0,100),(1,100),(2,200)]
+
+
+def independent_lots(cap):
+    """Independent integer model: sales, 140 cash buys, 100 cash buys."""
+    from scipy.optimize import Bounds, LinearConstraint, milp
+    # First spend 50. Pay 140 in cash iff affordable, then use remaining
+    # cash for whole 100 lots. Residual financing cannot exceed cap.
+    result = milp([1,0,0], integrality=1, bounds=Bounds([1,0,0],[3,1,3]),
+                  constraints=LinearConstraint([[100,-140,0],[100,-140,-100],
+                                                [100,-140,-100]],
+                                               [-89,50,0],[189,149,cap-140]))
+    if result.status == 2:
+        return None
+    assert result.success, result.message
+    return round(result.x[0])
+
+
+@pytest.mark.parametrize("cap", [190,199,200,210,240,270])
+def test_independent_integer_model(repo_root, monkeypatch, cap):
+    host, day = opening(repo_root, monkeypatch, [.5,1.4,1.,1.,1.,1.],
+                        [51/510,141/510,318/510,0,0,0], 0, cap)
+    b = host.g.book
+    b.pos[1][2] = 300
+    b.weights = host.g.weekly
+    b.begin(day, [])
+    prices = [.5,1.4,1.,1.,1.,1.]
+    b.open(prices)
+    orders, _, ok = host.app["m09"].attempt(b,[[p,p,0,2,0] for p in prices],510)
+    expected = independent_lots(cap)
+    assert ok == (expected is not None)
+    if ok:
+        assert orders[0]["qty"] == -100*expected
+        for order in orders:
+            b.fill(order)
+        assert b.quantity() == [100,100,300,0,0,0]
+        assert b.debt() == (240 if expected == 1 else 200)
+        assert b.cash[1] == pytest.approx(b.debt()-190)
+
+
+def test_payment_and_lot_oracle(repo_root, monkeypatch):
+    # Exhaust the tiny ledger independently. One lot costs 100, the pending
+    # bill comes first, then same-symbol principal plus unsettled interest.
+    host, day = opening(repo_root, monkeypatch, [.8,1.,1.,1.,1.,1.],
+                        [81/681,600/681,0,0,0,0], 0, 500)
+    m = host.app["m09"]
+    prices = [.8,1.,1.,1.,1.,1.]
+    for bill in (0, 30, 101):
+        for cap in (250, 350, 500):
+            b = m.Accounts(cfg=host.g.cfg, limits={"broker":cap}, calendar=host.g.book.calendar)
+            b.begin(day, [])
+            b.weights, b.cash = host.g.weekly, [0.,0.]
+            b.pos[1][1] = 600
+            b.loans = [[1,100.,100,"2026-06-30",10.,day]]
+            b.due[1], b.interest[1] = bill, bill+10.
+            b.open(prices)
+            options = []
+            for sold in range(1,7):
+                free = 100*sold-bill-110-80
+                if free >= 0:
+                    cash_lots = free//100
+                    borrowed = 100*(sold-cash_lots)
+                    if borrowed <= cap-100 and borrowed <= (600-100*sold+80+100*cash_lots)*.9+free%100-100:
+                        options.append((3+int(cash_lots>0),sold,borrowed,free%100))
+            orders, _, ok = m.attempt(b,[[p,p,0,2,0] for p in prices],681)
+            assert ok == bool(options)
+            if ok:
+                count, sold, borrowed, cash = min(options)
+                assert (len(orders),orders[0]["qty"]) == (count,-100*sold)
+                for leg in orders:
+                    b.fill(leg)
+                assert (b.debt(),b.cash[1],b.paid[1],b.locked[1]) == (borrowed,cash,bill+10,100)
