@@ -27,6 +27,10 @@ DIVIDENDS = [
 SPLITS = {}  # ex date -> {security code: share multiplier}
 
 
+def observed_sessions():
+    return [str(d)[:10] for d in get_all_trade_days() if str(d)[:10] >= START]
+
+
 def initialize(context):
     set_option("use_real_price", True)
     set_option("avoid_future_data", True)
@@ -46,7 +50,7 @@ def initialize(context):
     g.valid = []
     g.previous = g.previous_day = g.next_day = g.weekly = None
     g.opened = g.closed = None
-    g.calendar = [str(d)[:10] for d in get_all_trade_days() if str(d)[:10] >= START]
+    g.calendar = observed_sessions()
     g.activation = None
     g.published = set()
     run_daily(deliver, time="15:40", reference_security="000300.XSHG")
@@ -112,7 +116,7 @@ def refresh_calendar(book, day, opening=False):
         m09.validate_releases(SESSION_RELEASES)
         g.release_count = len(SESSION_RELEASES)
     if day > g.calendar[-1]:
-        g.calendar = [str(d)[:10] for d in get_all_trade_days() if str(d)[:10] >= START]
+        g.calendar = observed_sessions()
     evidence = book.use_calendar(g.calendar, SESSION_RELEASES, day, opening)
     if not opening:
         i = bisect_right(book.calendar,day)
@@ -163,7 +167,7 @@ def on_open(context):
         log.warning("未有建仓前预案，延后至下一交易日，今日收盘准备")
         return
     if g.closed and day != g.next_day:
-        observed = [str(d)[:10] for d in get_all_trade_days() if str(d)[:10] >= START]
+        observed = observed_sessions()
         if observed[bisect_right(observed,g.closed):bisect_right(observed,day)] != [day]:
             raise ValueError("missing close or expired plan")
         g.calendar = observed
@@ -380,8 +384,9 @@ def on_strategy_end(context):
     if g.audit_failed or not g.audit_count or g.closed != str(context.current_dt.date()):
         raise ValueError("missing final close")
     flush(context)
-    start = bisect_right(g.calendar,g.prepared)
-    if g.sessions != g.calendar[start:bisect_right(g.calendar,g.closed)]:
+    observed = observed_sessions()
+    start = bisect_right(observed,g.prepared)
+    if g.sessions != observed[start:bisect_right(observed,g.closed)]:
         raise ValueError("missing trading day")
     import hashlib
     raw = read_file(g.audit_path)

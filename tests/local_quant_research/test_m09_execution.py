@@ -197,11 +197,10 @@ def test_limits(market):
     def old(data):
         data["request"].pop("releases")
         for row in data["daily"]:
-            for k in ("calendar","open_calendar","initial_calendar"):
+            for k in ("calendar","open_calendar"):
                 row.pop(k,None)
     alter(out,old)
-    legacy = cli(root, LOCAL, "guard-read", "--source", out)
-    assert legacy["legacy"] and not legacy["verified"]
+    assert "mixed" in cli(root, LOCAL, "guard-read", "--source", out, ok=False)
     assert "unexpected" in cli(root, LOCAL, "guard-verify", "--source", out, ok=False)
 
 
@@ -231,6 +230,7 @@ def test_same_market(market, repo_root, monkeypatch,ceiling):
         columns={"date":"time", "security":"code"})
     host.frame = data[data.code.isin(host.codes)]
     host.g.calendar = sorted(set(host.frame.time.dt.strftime("%Y-%m-%d")))
+    host.dates = pd.DatetimeIndex(host.g.calendar)
     for event in pd.read_csv(root/"actions.csv").itertuples():
         if event.security not in host.codes:
             continue
