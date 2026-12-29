@@ -379,9 +379,9 @@ class Accounts:
         before = self.assets(self.open_prices)
         self.pos[owner][j] += qty
         if qty < 0:
-            net = cash_change(amount,-fee)
+            net = decimal(amount)-decimal(fee)
             if owner == CREDIT and net > 0:
-                net = self.repay(j,self.after_bill(net),ordinary=order["method"]=="sell")
+                net = self.repay(j,self.pay_bill_and_return_balance(net),ordinary=order["method"]=="sell")
             self.cash[owner] = cash_change(self.cash[owner],net)
             remaining = self.pos[CREDIT][j]
             for loan in self.loans:
@@ -431,13 +431,13 @@ class Accounts:
     def arrears(self):
         return max(Decimal(0),decimal(self.due[1])-decimal(self.paid[1]))
 
-    def after_bill(self, proceeds):
+    def pay_bill_and_return_balance(self, proceeds):
         amount = min(max(Decimal(0),decimal(proceeds)),self.arrears())
         self.paid[1] = float(decimal(self.paid[1])+amount)
-        return float(decimal(proceeds)-amount)
+        return decimal(proceeds)-amount
 
     def pay(self):
-        self.cash[CREDIT] = self.after_bill(self.cash[CREDIT])
+        self.cash[CREDIT] = float(self.pay_bill_and_return_balance(self.cash[CREDIT]))
 
     def open(self, prices):
         self.open_prices = prices
@@ -449,13 +449,15 @@ class Accounts:
             for loan in self.loans:
                 loan[4] = 0.
             self.collect = False
-        self.pay()
-        # Bank interest is paid externally. Only credit cash can repay loans.
-        available = min(self.maturing(), max(0., self.cash[CREDIT]))
-        self.direct = available
+        # Bank interest is paid externally. Keep credit cash in decimal
+        # through both deductions, including any partial loan repayment.
+        cash = self.pay_bill_and_return_balance(self.cash[CREDIT])
+        available = min(self.maturity_amount(),max(Decimal(0),cash))
+        self.direct = float(available)
         principal = self.debt()
         if available:
-            self.cash[CREDIT] = cash_change(self.cash[CREDIT],self.repay(None,available),-available)
+            cash += decimal(self.repay(None,available))-available
+        self.cash[CREDIT] = float(cash)
         self.direct_principal = principal-self.debt()
         self.base = self.assets(prices)
 
