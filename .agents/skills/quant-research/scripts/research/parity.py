@@ -256,7 +256,7 @@ def compare_deployment(args):
     import time
     from scripts.joinquant_sync import backup, shared_log, query
     from .guard_cli import verified
-    from .deployment import identity, assemble, verify_archived, folder_id
+    from .deployment import identity, archived_form, verify_archived, folder_id
     start = time.perf_counter()
     offline = args.plan is not None
     proof = read(args.plan or args.execution)
@@ -286,7 +286,7 @@ def compare_deployment(args):
     if not offline:
         verify_archived(proof,scenario,doc,folder)
     else:
-        if (assemble(proof["source"],scenario,token)!=proof["form"]
+        if (archived_form(proof["source"],scenario,token)!=proof["form"]
                 or digest(proof["source"])!=proof["baseline"]["logic_sha256"]
                 or (folder/doc["code"]["path"]).read_text("utf8").strip()!=proof["form"]["code"].strip()):
             raise ValueError("wrong rehearsal artifact")

@@ -224,6 +224,7 @@ def test_notice(repo_root, monkeypatch, live):
         assert not sent
         return
     ids = [m["batch_id"] for m in sent]
+    assert all(key.startswith(h.g.audit_path+"/") for key in ids)
     assert len(ids) == 3 and len(set(ids)) == 2
     assert any("勿重复" in m["text"] for m in sent)
     plan = next(m for m in sent if m["phase"] == "plan")

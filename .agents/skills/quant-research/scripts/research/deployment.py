@@ -43,6 +43,17 @@ def inspect_module(tree, protected):
 
 
 def assemble(source, scenario, token):
+    return _render(source, scenario, token, legacy=False)
+
+
+def archived_form(source, scenario, token):
+    # Read-only reconstruction of 5a67901. Never used by prepare or submission.
+    adapter = json.loads(source)["modules"].get("m09_joinquant", "")
+    legacy = digest(adapter) == "49e61bb1c68897e1b26b5255cd2ad9331f4ef25e437fb3ec6aa80f3bcc805df4"
+    return _render(source, scenario, token, legacy=legacy)
+
+
+def _render(source, scenario, token, *, legacy):
     if not re.fullmatch("jq93[a-f0-9]{32}", token):
         raise ValueError("invalid shared token")
     spec = json.loads(source)
@@ -63,7 +74,7 @@ def assemble(source, scenario, token):
         raise ValueError("scenario drift")
     config = {"PLATFORM_CAPITAL":int(spec["settings"]["capital"]),"SCENARIO":scenario, "JQ_AUTO_AUDIT_PATH":token+".jsonl",
               "NOTIFY":False, "BACKTEST_NOTIFY":"off"}
-    parts, defined, assigned = ["from builtins import any, all, sum, divmod"], set(), set()
+    parts, defined, assigned = ([] if legacy else ["from builtins import any, all, sum, divmod"]), set(), set()
     modules = spec["modules"]
     for name in spec["order"]:
         tree = ast.parse(modules[name])
@@ -106,7 +117,9 @@ def assemble(source, scenario, token):
         raise ValueError("missing deployment settings")
     code = "\n".join(parts)+"\n"
     from scripts.joinquant_sync.readiness import check_disabled
-    check_disabled(ast.parse(code, feature_version=(3,6)))
+    tree = ast.parse(code, feature_version=(3,6))
+    if not legacy:
+        check_disabled(tree)
     writer = detect_attribution_writer(code)
     if writer["path"] != token+".jsonl" or writer["shared"]["JQ_LIBRARY_SHA"] != spec["library"]:
         raise ValueError("shared library mismatch")
@@ -163,7 +176,7 @@ def prepare(path, selected):
 def archive_target(proof, target, code):
     token,params = proof["token"],proof["scenario"]
     base = proof["baseline"]
-    expected = assemble(proof["source"],params,token)
+    expected = archived_form(proof["source"],params,token)
     if (proof["offline"] is not False or target["name"]!=proof["target"]
             or not re.fullmatch(r"strategy-[0-9]{3,}",params["project_id"])
             or base["project_id"]!=params["project_id"] or proof["ordinal"]!=target["page_ordinal"]
@@ -182,7 +195,7 @@ def verify_archived(proof, params, doc, raw):
     from .delivery import read, safe
     from scripts.joinquant_sync.shared_log import replay
     token = proof["token"]
-    form = assemble(proof["source"], params, token)
+    form = archived_form(proof["source"], params, token)
     text = safe(raw, doc["code"]["path"]).read_text("utf8").strip()
     info = read(safe(raw, doc["code"]["params"]["path"]))["research_params"]
     archive_target(proof,dict(name=info["name"],page_ordinal=doc["source"]["page_ordinal"],

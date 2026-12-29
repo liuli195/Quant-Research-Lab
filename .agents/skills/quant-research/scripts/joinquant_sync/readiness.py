@@ -22,18 +22,31 @@ class IgnoreAnnotations(ast.NodeTransformer):
 
 def check_disabled(tree):
     expected = {"NOTIFY": False, "BACKTEST_NOTIFY": "off", "FeishuRelayTools": None}
+    forbidden = {"__import__", "exec", "eval", "send_message"}
     for node in ast.walk(tree):
+        if isinstance(node, ast.alias) and (node.name in forbidden or node.name == "*"
+                                           or (node.asname or node.name) in expected):
+            raise ValueError("unknown notification dependency")
+        if isinstance(node, ast.Attribute) and node.attr in forbidden:
+            raise ValueError("unknown notification dependency")
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value in forbidden:
+            raise ValueError("unknown notification dependency")
+        if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in expected:
+            raise ValueError("unsafe notification setting")
         if isinstance(node, ast.ImportFrom):
+            if node.module == "jqdata" and any(x.name not in {"get_all_trade_days", "finance", "query"}
+                                                for x in node.names):
+                raise ValueError("unverified dependency")
             if node.module == "builtins" and ast.unparse(node) == "from builtins import any, all, sum, divmod":
                 continue
             if node.level or node.module not in {
                     "bisect","copy","datetime","decimal","fractions","jqdata","math","heapq"}:
                 raise ValueError("unverified dependency")
         if isinstance(node, ast.Import) and any(x.name not in {
-                "calendar","numpy","pandas","datetime","json","math","hashlib","re","jqdata",
+                "calendar","numpy","pandas","datetime","json","math","hashlib","re",
                 "JQAuditLog"} for x in node.names):
             raise ValueError("unverified dependency")
-        if isinstance(node, ast.Name) and node.id in {"__import__", "exec", "eval", "send_message"}:
+        if isinstance(node, ast.Name) and node.id in forbidden:
             raise ValueError("unknown notification dependency")
     for key, value in expected.items():
         stores = [n for n in ast.walk(tree) if isinstance(n, ast.Name)

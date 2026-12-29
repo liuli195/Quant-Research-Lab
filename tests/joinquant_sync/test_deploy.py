@@ -574,8 +574,33 @@ def test_no_relay_import(tmp_path, monkeypatch):
     app["deliver"](h.context)
     app["on_strategy_end"](h.context)
     assert len(h.orders) > 1 and "offline" in h.log and not marker.exists()
-    for name in ("FeishuRelayTools", "UnknownRelay"):
+    for line in ("import FeishuRelayTools as relay", "import UnknownRelay",
+                 "from jqdata import send_message as relay", "jqdata.send_message('test')",
+                 "from jqdata import *", "import math as NOTIFY"):
         unsafe = tmp_path/"unsafe.py"
-        unsafe.write_bytes(file.read_bytes() + f"import {name} as relay\n".encode())
+        unsafe.write_bytes(file.read_bytes() + f"{line}\n".encode())
         checks = cli(tmp_path, "backtest", "check", "--source", unsafe, status=2)["checks"]
         assert checks["notice"]["status"] == "failed"
+
+
+def test_sender_timeout(tmp_path, monkeypatch):
+    import runpy
+    from types import SimpleNamespace
+    home = setup_project(tmp_path)
+    file = prepare(tmp_path, home, "timeout", 1).with_name("strategy.py")
+    h = Platform(home, file, monkeypatch)
+    sent = []
+
+    def send(message):
+        sent.append(message)
+        raise TimeoutError()
+
+    relay = SimpleNamespace(report_signal_plan=send)
+    h.callbacks["open"].__globals__.update(BACKTEST_NOTIFY="all", FeishuRelayTools=relay)
+    h.call("2023-12-29", "15:30")
+    app = runpy.run_path(str(file), init_globals=h.api)
+    app["deliver"].__globals__.update(BACKTEST_NOTIFY="all", FeishuRelayTools=relay)
+    app["deliver"](h.context)
+    assert len(sent) == 1 and "unknown" in h.log
+    h.call("2024-01-02", "open")
+    assert h.orders

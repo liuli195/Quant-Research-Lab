@@ -893,8 +893,8 @@ def on_strategy_end(context):
 def queue(phase, signal, trade, payload):
     key = "M09/v2/%s/%s/%s/%s" % (signal,trade,payload["action"],phase)
     prefix = "【004 多资产长期配置】"
+    key = g.audit_path+"/"+key
     if not g.live:
-        key = JQ_AUTO_AUDIT_PATH+"/"+key
         prefix = "历史回测，勿执行 "+prefix+JQ_AUTO_AUDIT_PATH+"\n"
     payload = dict(payload, strategy_name="004 多资产长期配置", text=prefix+payload["text"])
     if key not in g.sent:
