@@ -145,14 +145,15 @@ def test_merged_sales(repo_root,monkeypatch,at_upper_limit,expected):
     assert b.debt() == 100
 
 
-def test_budget_is_not_monotone(repo_root, monkeypatch):
+@pytest.mark.parametrize("budget",[1250,1500,2500])
+def test_budget_is_not_monotone(repo_root, monkeypatch, budget):
     host, day = opening(repo_root,monkeypatch,[1.,2.,5.,4.,1.,1.],
-                        [0,.15,.50,.35,0,0],600,1900, Margin=.25,
+                        [0,.15,.50,.35,0,0],600,budget-600, Own=600, Margin=.25,
                         Haircut_511090_XSHG=1., Haircut_512890_XSHG=1.,
                         Haircut_513100_XSHG=1., Limit_513100_XSHG=100.)
     host.call(day,"open")
     plan = host.g.plan
-    # Enumerate all target vectors on the rational breakpoints. Only
+    # Every lot interval in this example contains a whole yuan. Only
     # security three must be fully cash funded (400 > its limit of 100).
     def affordable(amount):
         cash = 600
@@ -165,18 +166,45 @@ def test_budget_is_not_monotone(repo_root, monkeypatch):
         return targets
 
     assert affordable(1250) is None and affordable(1500) == [1,1,1]
-    highest = max(x for x in range(2501) if affordable(x) is not None)
-    assert highest == 2285
-    assert [(o["j"],o["qty"]) for o in plan["orders"]] == [(1,100),(3,100),(2,200)]
-    assert 2285 < plan["budget"] < 2286
-    assert plan["original_budget"] == 2500 and plan["unspent"] == "funding"
+    highest = max(x for x in range(budget+1) if affordable(x) is not None)
+    assert highest == {1250:1142,1500:1500,2500:2285}[budget]
+    assert plan["original_budget"] == budget
+    check_both(host,day,repo_root,monkeypatch)
+    assert highest <= plan["budget"] < highest+1
+    if highest < budget:
+        import math
+        above = math.nextafter(plan["budget"],math.inf)
+        assert int(above*.35/4/100) == affordable(highest)[2]+1
+        assert plan["unspent"] == "funding"
+    assert [sum(o["qty"] for o in plan["orders"] if o["j"]==j)
+            for j in (1,2,3)] == [100*n for n in affordable(highest)]
+
+
+def check_both(host,day,repo_root,monkeypatch):
+    import numpy as np
+    from types import SimpleNamespace
+    monkeypatch.syspath_prepend(str(repo_root/"joinquant/strategies/strategy-002/guard"))
+    import m09_local
+    prices = list(host.frame.open)
+    market = SimpleNamespace(calendar=("2025-12-30",)+host.g.book.calendar, start=1, claims=[],
+                             units=np.ones((1,6)),prior=prices,first_split=[1.]*6,
+                             bars=np.array([[[p,p,0,p*1.1,p*.9] for p in prices]]))
+    monkeypatch.setattr(m09_local,"selected_market",lambda *_:
+                        (market,[dict(day=day,scheduled=host.g.weekly)]))
+    local = m09_local.run(dict(m09="accounts",snapshot="isolated",start=day,until=day,
+                          scenario=host.g.cfg.data,ordinary=None,limits={"broker":host.g.book.ceiling}))
+    row = local["daily"][0]
+    assert row["plan"] == host.g.plan
+    assert row["orders"] == host.g.plan["orders"]
+    assert sum(x["amount"] for x in row["orders"]) == row["account"]["assets"]-sum(row["account"]["cash"])
 
 
 @pytest.mark.parametrize("cash,cap,expected", [(100,0,100),(50,50,0)])
 def test_cash_only_target(repo_root,monkeypatch,cash,cap,expected):
-    host,day = opening(repo_root,monkeypatch,[1.]*6,[1.,0,0,0,0,0],cash,cap,Margin=.25)
+    host,day = opening(repo_root,monkeypatch,[1.]*6,[1.,0,0,0,0,0],cash,cap,Own=cash,Margin=.25)
     host.call(day,"open")
     plan = host.g.plan
+    check_both(host,day,repo_root,monkeypatch)
     assert plan["original_budget"] == 100
     assert sum(leg["qty"] for leg in plan["orders"]) == expected
     if not expected:
