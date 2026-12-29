@@ -222,7 +222,7 @@ async ({ path, remove }) => {
   const ajax = (url, options = {}) => new Promise((resolve, reject) => {
     require(["base/js/utils"], utils => {
       utils.ajax(url, options).done(resolve).fail(response => {
-        reject(Object.assign(new Error(`${response.status} ${url}`), {status:response.status}));
+        reject(Object.assign(new Error(`${response.status} ${url}`), {status:response.status, detail:response.responseJSON && response.responseJSON.message}));
       });
     }, reject);
   });
@@ -230,7 +230,7 @@ async ({ path, remove }) => {
   try {
     data = await ajax(`${base}api/contents/${encoded}?content=1&type=file`);
   } catch (error) {
-    return {ok: false, status:error && error.status, error: error && error.message ? error.message : String(error)};
+    return {ok: false, status:error && error.status, message:error && error.detail, error: error && error.message ? error.message : String(error)};
   }
   if (data.format !== "text" || typeof data.content !== "string") {
     return {ok: false, error: `unexpected file format: ${data.format}`};
@@ -250,7 +250,7 @@ class ResearchFileMissing(ResearchCloudError):
 def _read_research_file(frame: Frame, path: str, *, remove: bool) -> str:
     result = frame.evaluate(_FILE_JS, {"path": path, "remove": remove})
     if not result.get("ok"):
-        if result.get("status")==404:
+        if result.get("status")==404 and result.get("message")=="No such file or directory: "+path:
             raise ResearchFileMissing("file missing")
         raise ResearchCloudError(
             str(result.get("error") or "research file read failed")

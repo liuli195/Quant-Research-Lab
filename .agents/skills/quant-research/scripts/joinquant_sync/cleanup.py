@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+from tempfile import NamedTemporaryFile
 from . import backup, archive
 from .browser import open_authenticated_context
 from .research_cloud import _read_research_file, _research_frame, workspace
@@ -23,10 +24,12 @@ def checksum(obj):
 
 def _record(path, data):
     path.parent.mkdir(parents=True,exist_ok=True)
-    with path.open("x",encoding="utf8") as stream:
+    with NamedTemporaryFile(mode="w",dir=path.parent,encoding="utf8",delete_on_close=False) as stream:
         json.dump(dict(data=data,digest=checksum(data)),stream,sort_keys=True)
         stream.flush()
         os.fsync(stream.fileno())
+        stream.close()
+        os.link(stream.name,path)  # atomic publish, never replace an existing claim
 
 
 def _read(path):
@@ -94,6 +97,8 @@ def recovery(folder,source,url,code):
 
 
 def handle(folder,store,confirm):
+    if confirm is not None and not re.fullmatch("[0-9a-f]{64}",confirm):
+        raise ValueError("invalid confirmation")
     intent,receipt=paths(folder)
     if receipt.exists():
         result=_receipt(receipt)
