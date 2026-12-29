@@ -194,14 +194,22 @@ def test_limits(market):
     out = root/"--m09.json"
     alter(out, lambda data: data.update(kind="M09-accounts/2"))
     assert "mixed" in cli(root, LOCAL, "guard-read", "--source", out, ok=False)
-    def old(data):
+    def mixed_initial(data):
         data["request"].pop("releases")
         for row in data["daily"]:
-            for k in ("calendar","open_calendar"):
+            for k in ("calendar","open_calendar","calendar_warning"):
                 row.pop(k,None)
-    alter(out,old)
+    alter(out,mixed_initial)
     assert "mixed" in cli(root, LOCAL, "guard-read", "--source", out, ok=False)
     assert "unexpected" in cli(root, LOCAL, "guard-verify", "--source", out, ok=False)
+    # Minimal read-only projection from the original 70w v3 archive.
+    from scripts.research.guard_cli import save
+    old=root/"original-v3.json"
+    save(old,dict(kind="M09-accounts/3",request={"m09":"accounts"},
+                  daily=[dict(day="2024-01-02",account={"calendar_incomplete":False,
+                                                        "maturity_gap":0.0})]))
+    legacy=cli(root, LOCAL, "guard-read", "--source", old)
+    assert legacy["legacy"] and not legacy["verified"]
 
 
 @pytest.mark.parametrize("allocation", ["curve_stock"], indirect=True)

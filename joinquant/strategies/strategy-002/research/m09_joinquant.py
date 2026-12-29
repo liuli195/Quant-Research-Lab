@@ -166,7 +166,8 @@ def on_open(context):
         g.opened = day
         log.warning("未有建仓前预案，延后至下一交易日，今日收盘准备")
         return
-    if g.closed and day != g.next_day:
+    if g.closed and (day != g.next_day or
+                     g.calendar[bisect_right(g.calendar,g.closed):bisect_right(g.calendar,day)] != [day]):
         observed = observed_sessions()
         if observed[bisect_right(observed,g.closed):bisect_right(observed,day)] != [day]:
             raise ValueError("missing close or expired plan")

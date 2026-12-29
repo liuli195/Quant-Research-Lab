@@ -934,6 +934,9 @@ def test_end_checks_observed_calendar_after_closure(repo_root,monkeypatch):
     h.call("2025-12-30","15:30")
     assert h.g.next_day=="2026-01-05"
     h.call("2026-01-05","open")
+    assert "2025-12-31" not in h.g.book.calendar
+    h.g.book.cfg.Months=5
+    assert h.g.book.maturity(dt.date(2025,7,31))=="2026-01-05"
     h.call("2026-01-05","15:30")
     h.context.portfolio=NS(total_value=800000,cash=0.)
     h.app["on_strategy_end"](h.context)
