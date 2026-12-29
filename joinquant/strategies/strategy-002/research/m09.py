@@ -385,6 +385,21 @@ def purchase_order(book):
                   book.available_for(j)>0, -book.cfg.haircuts[j], j))
 
 
+def affordable_lots(value, budget, cash, j, cfg, finance=False, slip=0.):
+    # max(minimum, rate * amount) gives two simultaneous inequalities.
+    extra = cfg.TransferFee if cfg.items[j]["kind"] == "stock" else 0.
+    bounds = [(budget-cfg.Minimum)/(value*(1+extra)+slip),
+              budget/(value*(1+extra+cfg.Commission)+slip)]
+    if finance:
+        if cash < cfg.Minimum:
+            return 0
+        if extra:
+            bounds.append((cash-cfg.Minimum)/(value*extra))
+        if extra+cfg.Commission:
+            bounds.append(cash/(value*(extra+cfg.Commission)))
+    return max(0, int(min(bounds)+1e-8))
+
+
 def purchases(book, prices, needed, orders):
     # Reserve cash for the non-margin instrument first, finance the stock last.
     for eligible,owner,method in ((False,0,"ordinary"), (False,1,"collateral"),
@@ -400,7 +415,10 @@ def purchases(book, prices, needed, orders):
                 reserve = sum(charge(k,p*q*(1+book.cfg.Slippage),False,book.cfg)
                               for k,(p,q) in enumerate(zip(prices,needed)) if q and book.cfg.items[k]["finance"])
                 limit = max(0., limit - reserve)
-            qty = min(needed[j], int(limit/(lot*price))*lot)
+            finance = method == "finance"
+            lots = affordable_lots(lot*price, limit, book.cash[owner], j, book.cfg,
+                                   finance, lot*(price-prices[j]) if finance else 0.)
+            qty = min(needed[j], lots*lot, int(limit/(lot*price))*lot)
             while qty:
                 order = ticket(owner, j, qty, price, method, book.cfg)
                 if method == "finance":
@@ -428,6 +446,43 @@ def cash_need(book, prices, needed):
             amount = qty*prices[j]*(1+book.cfg.Slippage)
             total += amount + charge(j, amount, False, book.cfg)
     return total
+
+
+def margin_bounds(book, prices, needed, group, margin, offset, owed):
+    """Necessary conditions only. Never estimate cross-account transfers."""
+    cfg = book.cfg
+    if book.cash[ORDINARY] or cfg.Margin != 1 or any(o != CREDIT for _,o,_,_ in group):
+        return {}
+    # N = original buys, X = extra sales repurchased, K = 2*slippage*X + fees.
+    # Final margin <= A - (1+s-h)*N - offset - K - sum(a_j * new_loan_j).
+    # New loans total at least (1+s)*N - cash + owed + K. Bound their
+    # cheaper-than-b financing by the largest possible buy of each symbol.
+    s = cfg.Slippage
+    need = [p*q for p,q in zip(prices,needed)]
+    free = margin-offset-sum((1+s-h)*v for h,v in zip(cfg.haircuts,need))
+    base = (1+s)*sum(need)-book.cash[CREDIT]+owed
+    rates = [1-(1-h)/(1+s) for h in cfg.haircuts]
+    eligible = [j for j,x in enumerate(cfg.items) if x["finance"]]
+    max_sale = {j:prices[j]*q for j,_,q,_ in group}
+    min_sale = {j:prices[j]*cfg.lots[j] for j in max_sale}
+    bounds = {}
+    for b in set(rates[j] for j in eligible):
+        room = free-b*base-(1+b)*cfg.Commission*(1+s)*sum(need)
+        room += sum(max(0., b-rates[j])*(1+s)*need[j] for j in eligible)
+        coeff = {j:max(0.,b-rates[j])*(1+s)-(1+b)*(2*s+cfg.Commission*(1+s))
+                 for j in max_sale}
+        best = {j:c*(max_sale[j] if c>0 else min_sale[j]) for j,c in coeff.items()}
+        slack = room+sum(best.values())+.02
+        if slack < 0:
+            return None
+        for j,c in coeff.items():
+            lo,hi = bounds.get(j,(1, max_sale[j]/min_sale[j]))
+            if c>1e-10:
+                lo = max(lo, (best[j]-slack)/(c*min_sale[j]))
+            elif c < -1e-10:
+                hi = min(hi, (best[j]-slack)/(c*min_sale[j]))
+            bounds[j] = lo,hi
+    return bounds
 
 
 def plan_sales_for_cash(account, book, bars, needed, orders):
@@ -478,6 +533,20 @@ def plan_sales_for_cash(account, book, bars, needed, orders):
         lot = cfg.lots[j]
         remaining = sum(prices[k]*q-debt for k,_,q,debt in group[1:])
         start = max(1,int(np.ceil((left+owed-remaining)/(price*lot))))*lot
+        first = start
+        lo,hi = bounds.get(j,(1, maximum//lot))
+        start = max(start, int(np.ceil(lo-1e-8))*lot)
+        maximum = min(maximum,int(hi+1e-8)*lot)
+        if len(group)==1:
+            # Invert the sell commission, including the minimum charge.
+            e = cfg.TransferFee+cfg.Stamp if cfg.items[j]["kind"]=="stock" else 0.
+            if e+cfg.Commission < 1:
+                amount = max((left+owed+cfg.Minimum)/(1-e), (left+owed)/(1-e-cfg.Commission))
+                start = max(start,int(np.ceil(amount/(price*lot)-1e-8))*lot)
+        if start > first:
+            prior = (start-lot)*price
+            if prior-charge(j,prior,True,cfg)-owed >= left+buffer:
+                return
         for qty in range(start,maximum+1,lot):
             net = qty*price-charge(j,qty*price,True,cfg)-owed
             if net <= 0:
@@ -498,6 +567,8 @@ def plan_sales_for_cash(account, book, bars, needed, orders):
     reserve += max(cfg.Minimum, gap*(cfg.Commission+cfg.TransferFee))+cfg.Minimum*cfg.n
     sequence = purchase_order(book)
     best = None
+    nominal = dot(needed,prices)
+    financed = nominal-dot(cash_only,prices)
     for n in range(1,len(candidates)+1):
         for group in combinations(candidates,n):
             if (not book.cash[CREDIT] and cfg.Minimum and all(o==ORDINARY for _,o,_,_ in group)):
@@ -539,6 +610,9 @@ def plan_sales_for_cash(account, book, bars, needed, orders):
             # not generate a second haircut release when their loan is repaid.
             offset = sum((1-cfg.haircuts[j])*min(x[1],prices[j]*x[2])
                          for j,o,_,_ in group if o==CREDIT for x in book.loans if x[0]==j)
+            bounds = margin_bounds(book, prices, needed, group, margin_room, offset, owed)
+            if bounds is None:
+                continue
             gain = discount*gross-loss+cash_discount*book.cash[0]-penalty-offset
             # Minimum round-trip costs. Financing also consumes margin for
             # mark-to-open loss and the cash paid in fees.
@@ -556,6 +630,11 @@ def plan_sales_for_cash(account, book, bars, needed, orders):
                 released = sum(prices[j]*q*(cash_discount if o==ORDINARY else 1-cfg.haircuts[j])
                                for j,o,q in selection)
                 turnover = sum(prices[j]*q for j,_,q in selection)
+                # Incremental round trip must fit even if every commission
+                # is charged at its percentage rate and sales merge for free.
+                if (funding+owed+2*cfg.Slippage*turnover+
+                        cfg.Commission*(1+cfg.Slippage)*(turnover+nominal) > credit+.01):
+                    continue
                 sell_credit = sum(prices[j]*q for j,o,q in selection if o==CREDIT)
                 available_gain = released-offset-loss+cash_discount*book.cash[0]
                 available_gain -= sell_credit*cfg.Slippage
@@ -583,6 +662,17 @@ def plan_sales_for_cash(account, book, bars, needed, orders):
                             if qty:
                                 free -= qty*price+charge(j,qty*price,False,cfg)
                     if funding+owed+costs+free > margin_room+available_gain/cfg.Margin:
+                        continue
+                if owners == {CREDIT} and not book.cash[ORDINARY]:
+                    # Final credit cash must cover actual sell fees, the cash
+                    # purchases and at least proportional commissions on buys.
+                    cash = book.cash[CREDIT]-outstanding-owed
+                    for j,owner,q in selection:
+                        prev = next((x for x in orders if x["j"]==j and x["owner"]==owner), None)
+                        value = prices[j]*(1-cfg.Slippage)*q
+                        prior = prev["amount"] if prev else 0.
+                        cash += value-charge(j,prior+value,True,cfg)+(prev["fee"] if prev else 0.)
+                    if cash+.01 < cfg.Commission*(1+cfg.Slippage)*(turnover+financed):
                         continue
                 trial = deepcopy(account)
                 legs = {(x["j"],x["owner"]): -x["qty"] for x in orders}

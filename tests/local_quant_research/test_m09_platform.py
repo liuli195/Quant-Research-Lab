@@ -234,3 +234,43 @@ def test_platform_capacity_and_expiry(repo_root,monkeypatch):
     host.call("2025-12-30","15:30")
     assert any("平台资金不足" in x for x in host.logs)
     assert any("过期计划" in x for x in host.logs)
+
+
+def test_maturity_orders(repo_root, monkeypatch):
+    """Six isolated opening snapshots from the two archived runs, no full backtest."""
+    import json
+    import time
+    from pathlib import Path
+    cases = json.loads((Path(__file__).parent / "fixtures/m09_slow_days.json").read_text())
+    for case in cases:
+        host = Host(repo_root, monkeypatch)
+        day = case["day"]
+        host.g.previous_day, host.g.next_day = "prior", day
+        host.g.weekly = case["target"]
+        book = host.g.book
+        book.calendar = tuple(pd.bdate_range(day, periods=280).strftime("%Y-%m-%d"))
+        book.cash = [0., 0.]
+        book.pos, book.loans = case["positions"], case["contracts"]
+        book.interest, book.paid, book.due = case["interest"], case["paid"], case["due"]
+        book.ceiling = case["cap"]
+        host.frame = pd.DataFrame([dict(time=pd.Timestamp(day), code=s, open=p,
+            paused=0, high_limit=p*1.1, low_limit=p*.9) for s,p in zip(host.codes,case["prices"])])
+        start = time.perf_counter()
+        host.call(day, "open")
+        elapsed = time.perf_counter()-start
+        print(day, case["cap"], elapsed)
+        assert [[x["j"], x["qty"], x["method"]] for x in host.g.plan["orders"]] == case["orders"]
+        assert host.g.plan["budget"] == pytest.approx(case["budget"], abs=.01)
+        assert elapsed < 2  # broad regression guard, not the production target
+
+
+def test_lot_rounding(repo_root, monkeypatch):
+    host = Host(repo_root, monkeypatch)
+    m09 = host.app["m09"]
+    cfg = m09.Settings({"parameters": dict(Commission=0, Minimum=0, Slippage=0)})
+    book = m09.Accounts(cfg=cfg)
+    book.cash = [0., 1100.]
+    book.open([1.1]*6)
+    orders = []
+    m09.purchases(book, [1.1]*6, [1000]+[0]*5, orders)
+    assert [x["qty"] for x in orders] == [900]
