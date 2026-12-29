@@ -1241,7 +1241,7 @@ def announced_splits(codes, day, signal_day, announcements):
     return ratios
 
 
-def preview(book, signal, closes, next_day, weekly, splits):
+def preview(book, signal, closes, next_day, weekly, splits, hold_buys=False):
     if not next_day:
         return None
     copy = deepcopy(book)
@@ -1249,12 +1249,16 @@ def preview(book, signal, closes, next_day, weekly, splits):
     prices = [float(price)/float(ratio) for price,ratio in zip(closes, splits)]
     bars = [[price, None, False, float("inf"), 0.] for price in prices]
     result = plan(copy, bars, weekly)
-    if book.last is not None and not (result["orders"] or result["blocked"] or result["reason"] in ("exit","maturity","calendar")
+    if hold_buys:
+        result["orders"] = [leg for leg in result["orders"] if independent_sale(copy,result["orders"],leg)]
+    if not hold_buys and book.last is not None and not (result["orders"] or result["blocked"] or result["reason"] in ("exit","maturity","calendar")
             or book.guard.action == "restore" or copy.paid != book.paid):
         return None
     result.update(direct=copy.direct, maturity_due=copy.direct+copy.maturing(), signal_date=signal["day"], trade_date=next_day,
                   interest_due=sum(copy.due)-sum(book.paid))
     result["notice"] = notice(copy, result, prices)
+    if hold_buys:
+        result["notice"]["text"] = "平台账未核实，暂停买入，目标仅供核对。"+result["notice"]["text"]
     return result
 
 

@@ -662,10 +662,10 @@ def platform_ledger(context,day,orders,fills,bars,account):
     if g.platform_cash is None:
         issues.append("未取得前日现金")
     expected_cash=(g.platform_cash or 0.)-sum(t["quantity"]*t["price"] for t in records)-sum(fees.values())+paid
-    if abs(cash-expected_cash)>.01:
+    if abs(cash-expected_cash)>=.005:
         issues.append("现金差异，核对到账日及税费 %s/%s"%(cash,expected_cash))
     strategy_value=sum(q*r[2] for q,r in zip(quantities,g.strategy_quotes))
-    if abs(assets-cash-value)>.01:
+    if abs(assets-cash-value)>=.005:
         issues.append("平台总值不符 %s/%s"%(assets,cash+value))
     fee_gap = g.fee_difference+sum(t["fee"] for t in fills)-sum(fees.values())
     bridge = dict(extra_capital=(PLATFORM_CAPITAL or 0)-g.cfg.Own-g.cfg.Bank,
@@ -673,7 +673,7 @@ def platform_ledger(context,day,orders,fills,bars,account):
                   strategy_cash=sum(account["cash"]))
     explained = (bridge["extra_capital"]-bridge["debt"]+bridge["paid_interest"]
                  +bridge["fee_difference"]+bridge["strategy_cash"])
-    if PLATFORM_CAPITAL is not None and abs(cash-explained)>.01:
+    if PLATFORM_CAPITAL is not None and abs(cash-explained)>=.005:
         issues.append("分户现金差异 %s/%s"%(cash,explained))
     return dict(day=day,verified=not issues,bridge=bridge,issues=issues,cash=cash,expected_cash=expected_cash,
                 total_value=assets,mark_difference=value-strategy_value,quantities=quantities,trades=records,fees=fees,
@@ -754,19 +754,7 @@ def on_close(context):
         g.weekly, g.vol, g.risk = m09.allocation(g.valid, g.cfg)
     g.last_row = dict(signal, platform=platform, platform_shortage=g.shortage, account=account, orders=fills, rejected=rejected, plan=g.plan)
     g.book, g.closed = book, day
-    forecast = m09.preview(book, signal, bars[:,2].tolist(), g.next_day, g.weekly, m09.announced_splits(g.cfg.codes,g.next_day,day,SPLIT_ANNOUNCEMENTS))
-    if PLATFORM_CAPITAL is not None and g.hold_buys and g.next_day:
-        planned = forecast["orders"] if forecast else []
-        sales = [leg for leg in planned if m09.independent_sale(book,planned,leg)]
-        text = ["平台账未核实，暂停买入，请核对余额、还款及以下独立卖出"]
-        for leg in sales:
-            text.append("%s %s %s %s股/份 %.2f元"%(
-                ("普通","信用")[leg["owner"]],m09.METHODS[leg["method"]],
-                leg["symbol"],abs(leg["qty"]),leg["amount"]))
-        if forecast and forecast.get("direct"):
-            text.append("信用账户直接还款 %.2f元"%forecast["direct"])
-        forecast = dict(reason="unverified",signal_date=day,trade_date=g.next_day,
-                        orders=sales,notice=dict(orders=sales,text="\n".join(text)))
+    forecast = m09.preview(book, signal, bars[:,2].tolist(), g.next_day, g.weekly, m09.announced_splits(g.cfg.codes,g.next_day,day,SPLIT_ANNOUNCEMENTS), hold_buys=PLATFORM_CAPITAL is not None and g.hold_buys)
     g.last_row.update(tax_basis="分红按公告税前额，平台实收差异另核",raw_quotes=raw_quotes,equity_block=g.equity_block,equity_events=list(g.observed_events.values()),splits=splits(day),preview=forecast, calendar=evidence, volatility=vol, portfolio_vol=risk,
                       scheduled=applied, quotes=bars.tolist(), requests=g.requests)
     outcomes = []
@@ -887,6 +875,8 @@ def on_strategy_end(context):
     if g.first_issue and g.cfg.data["project_id"]=="strategy-004":
         raise ValueError("平台未核实 "+g.first_issue["day"]+str(g.first_issue["issues"]))
     if PLATFORM_CAPITAL is not None:
+        if not g.sessions:
+            raise ValueError("预备日后缺少交易日")
         last = g.last_row["platform"]
         if (not np.isfinite([context.portfolio.cash,context.portfolio.total_value]).all()
                 or abs(context.portfolio.cash-last["cash"])>.005
@@ -960,9 +950,11 @@ def publish(context, row, statuses):
         message = dict(g.forecast["notice"], action=g.forecast["reason"])
         g.forecast["plan_id"] = queue("plan", day, g.next_day, message)
     account = row["account"]
-    if (prior or row["orders"] or row["rejected"] or row["plan"]["blocked"]
+    if ((PLATFORM_CAPITAL is not None and g.hold_buys) or prior or row["orders"] or row["rejected"] or row["plan"]["blocked"]
             or account["alert"] or account["arrears"]>.005):
         lines = ["M09 %s 模拟成交/风险，勿重复操作" % day]
+        if PLATFORM_CAPITAL is not None and g.hold_buys:
+            lines.append("平台账未核实，暂停买入，请核对 "+str(row["platform"]["issues"]))
         lines.append("信用直接还本 %.2f元 直接还款利息 %.2f元 融资余额 %.2f元" %
                      (account["direct_principal"],account["direct_interest"],account["debt"]))
         if g.shortage:

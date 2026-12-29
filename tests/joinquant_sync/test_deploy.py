@@ -446,12 +446,15 @@ def test_unverified_platform(tmp_path,monkeypatch,missing):
     if missing=="fee":
         h.orders[1].commission=None
     elif missing=="tax":
-        h.context.portfolio.cash-=1
-        h.context.portfolio.total_value-=1
+        h.context.portfolio.cash-=.01
+        h.context.portfolio.total_value-=.01
     else:
         h.context.portfolio.positions[h.orders[1].security].total_amount+=1
     h.call("2024-01-02","15:30")
     assert not h.g.last_row["platform"]["verified"]
+    assert "暂停买入" in h.log and "目标" in h.log
+    assert not any(o["qty"]>0 for o in h.g.forecast["orders"])
+    assert "目标" in h.g.forecast["notice"]["text"] and "%" in h.g.forecast["notice"]["text"]
     with pytest.raises(ValueError,match="未核实 2024-01-02"):
         h.app["on_strategy_end"](h.context)
     assert "run_end" not in h.log
@@ -496,7 +499,9 @@ def test_partial_and_retry(tmp_path,monkeypatch,fill):
     h.call("2023-12-29","15:40")
     h.call("2023-12-29","15:40")
     assert len(sent)==2 and sent[0]==sent[1] and "勿执行" in sent[0]["text"]
+    calls=[]
     def partial(code,qty):
+        calls.append(code)
         if not fill:
             return None
         result=h.order(code,fill)
@@ -505,12 +510,36 @@ def test_partial_and_retry(tmp_path,monkeypatch,fill):
         return result
     api["order"]=partial
     h.call("2024-01-02","open")
+    before=list(calls)
+    from copy import deepcopy
+    h.api["g"]=h.g=deepcopy(h.g)
     app=runpy.run_path(str(file),init_globals=h.api)
+    app["on_open"].__globals__["order"]=partial
     app["on_open"](h.context)
     h.context.current_dt=h.context.current_dt.replace(hour=15)
     app["on_close"](h.context)
     app["on_close"](h.context)
     assert h.g.last_row["platform"]["verified"]
+    assert before==calls and before
     assert sum(h.g.book.quantity())==fill
     assert h.g.last_row["rejected"]
     assert len(h.orders)==int(bool(fill))
+
+
+def test_split_exit_notice(tmp_path,monkeypatch):
+    home=setup_project(tmp_path)
+    h=Platform(home,prepare(tmp_path,home,"exit",1).with_name("strategy.py"),monkeypatch)
+    h.events["fund"]=[dict(id=4,code="513100",pub_date="2023-12-28",event_id=404002,
+                           process_id=405002,ex_date="2024-01-03",split_ratio=5.)]
+    h.call("2023-12-29","15:30")
+    with pytest.raises(ValueError,match="缺少交易日"):
+        h.app["on_strategy_end"](h.context)
+    h.call("2024-01-02","open")
+    for symbol in h.g.cfg.codes:
+        h.price[("2024-01-02",symbol)]=dict(close=9.)
+    h.context.portfolio.cash-=.01
+    h.context.portfolio.total_value-=sum(o.amount for o in h.orders.values())+.01
+    h.call("2024-01-02","15:30")
+    msg=h.g.forecast["notice"]
+    assert "暂停买入" in msg["text"] and "目标" in msg["text"]
+    assert sum(o["qty"] for o in msg["orders"] if o["j"]==3)==-5*h.g.book.quantity()[3]<0
