@@ -280,9 +280,12 @@ class Accounts:
         return any(not self.calendar or x[3] > self.calendar[-1] for x in self.loans)
 
     def maturing(self):
+        return float(self.maturity_amount())
+
+    def maturity_amount(self):
         from bisect import bisect_left
         if not self.loans:
-            return 0.
+            return Decimal(0)
         i = bisect_left(self.calendar, self.last.isoformat())
         if self.calendar_gap() and i+self.cfg.LeadDays >= len(self.calendar):
             if not hasattr(self,"evidence"):
@@ -291,7 +294,7 @@ class Accounts:
         if not self.calendar:
             raise ValueError("insufficient calendar for early repayment")
         cutoff = self.calendar[min(i + self.cfg.LeadDays, len(self.calendar)-1)]
-        return cash_change(0.,*(v for x in self.loans if x[3] <= cutoff for v in (x[1],x[4])))
+        return sum((decimal(x[1])+decimal(x[4]) for x in self.loans if x[3]<=cutoff),Decimal(0))
 
     def repayment_order(self, j, proceeds, ordinary=False, partial=False):
         near = (self.last + timedelta(days=30)).isoformat()
@@ -1114,8 +1117,8 @@ def attempt(account, bars, amount, liquidate=False, topup=False, diagnostics=Non
 
 def due_sales(book, bars, result):
     for j, held in enumerate(book.pos[CREDIT]):
-        need = cash_change(book.maturing(),book.due[1],-book.paid[1])
-        if need <= .005:
+        need = book.maturity_amount()+decimal(book.due[1])-decimal(book.paid[1])
+        if need <= decimal(.005):
             break
         if not held:
             continue
@@ -1131,7 +1134,7 @@ def due_sales(book, bars, result):
         while low_lots < high_lots:
             mid = (low_lots+high_lots)//2
             leg = ticket(CREDIT,j,-mid*lot,price,"repay",book.cfg)
-            if cash_change(leg["amount"],-leg["fee"]) >= need:
+            if decimal(leg["amount"])-decimal(leg["fee"]) >= need:
                 high_lots = mid
             else:
                 low_lots = mid+1

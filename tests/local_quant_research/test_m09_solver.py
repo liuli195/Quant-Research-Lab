@@ -436,3 +436,14 @@ def test_decimal_part_payment(repo_root,monkeypatch,cash,principal,fee,tail):
     assert current.loans[0][4]==pytest.approx(tail*(1-cash/(principal+tail)),abs=1e-12)
     assert [o["qty"] for o in h.g.plan["orders"]]==[-100]
     assert len(h.orders)==1
+
+def test_decimal_partial_above_boundary(repo_root,monkeypatch):
+    h,day=opening(repo_root,monkeypatch,[1.05]*6,[1.,0,0,0,0,0],28.06250000000018,0)
+    b=h.g.book
+    b.cfg.Slippage=.0005
+    b.cfg.Minimum=5.
+    b.pos[1][1]=150
+    b.interest[1]=.01000000000019
+    b.loans=[[1,128.,100,day,b.interest[1],"2025-06-30"]]
+    h.call(day,"open")
+    assert [o["qty"] for o in h.g.plan["orders"]]==[-150]
