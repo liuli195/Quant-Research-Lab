@@ -517,6 +517,10 @@ def prepare(context, day):
         message = dict(g.forecast["notice"], action=g.forecast["reason"])
         g.forecast["plan_id"] = queue("plan", day, g.next_day, message)
     g.platform_cash = getattr(getattr(context,"portfolio",None),"cash",g.platform_cash)
+    if PLATFORM_CAPITAL is not None and context.run_params.type == "full_backtest":
+        # The platform and strategy are both empty through this close.
+        g.platform_rights = {(e["code"], e["ex"]): 0. for e in events
+                             if e["ratio"] is None and e["record"] <= day < e["ex"]}
     g.prepared = g.closed = day
     audit_event("prepare", context, dict(config=g.cfg.data, platform_capital=PLATFORM_CAPITAL, equity_events=events, preview=g.forecast, calendar=evidence,
                                    warning="请核对分红拆分资料覆盖及平台可用资金"))
@@ -700,6 +704,8 @@ def dividend_changes(day, events, codes, quantities, registered, timing, tax, pa
         if event["record"] == day:
             pending[key] = quantities[codes.index(event["code"])] * event["cash"]
         if event["ex"] == day:
+            if key not in pending:
+                raise ValueError(event["code"]+" 缺少分红登记记录 "+day)
             amount = pending.pop(key)
             gross += amount
             if event["source"] == "stock":
@@ -710,7 +716,7 @@ def dividend_changes(day, events, codes, quantities, registered, timing, tax, pa
                          tax_total=tax, timing_gap=timing, dividend_gap=timing-tax)
 
 
-def platform_ledger(context,day,orders,fills,bars,account,dividends):
+def platform_ledger(context,day,orders,fills,bars,account,dividends,paid):
     portfolio = getattr(context,"portfolio",None)
     if "get_trades" not in globals() or portfolio is None:
         return dict(verified=False,day=day,cash=getattr(portfolio,"cash",None),
@@ -745,7 +751,6 @@ def platform_ledger(context,day,orders,fills,bars,account,dividends):
     if not np.isfinite([cash,assets]).all():
         raise ValueError("平台资金缺失")
     value=sum(q*r[2] for q,r in zip(quantities,bars))
-    paid=sum(v[-1] for v in account["dividends"])
     if g.platform_cash is None:
         issues.append("未取得前日现金")
     expected_cash=(g.platform_cash or 0.)-sum(t["quantity"]*t["price"] for t in records)-sum(fees.values())+dividends["platform_dividend"]
@@ -829,7 +834,7 @@ def on_close(context):
             rights, dividends = dividend_changes(
                 day, g.observed_events.values(), g.cfg.codes, book.quantity(), rights,
                 g.timing_gap, g.tax_total, paid)
-        platform = platform_ledger(context,day,statuses,fills,raw_quotes,account,dividends)
+        platform = platform_ledger(context,day,statuses,fills,raw_quotes,account,dividends,paid)
     except Exception as error:
         g.previous_day,g.previous,g.valid,g.cash_offsets,g.index,g.factor = snapshot
         audit_event("pending_equity",context,dict(day=day,reason=str(error) or type(error).__name__,

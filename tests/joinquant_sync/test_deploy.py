@@ -687,3 +687,18 @@ def test_stock_tax_bridge(tmp_path, monkeypatch):
     assert p["verified"] and p["dividend_before_tax"] == gross
     assert p["bridge"]["tax_total"] == pytest.approx(.2*gross)
     assert p["bridge"]["timing_gap"] == 0
+
+
+def test_prepare_record_date(tmp_path, monkeypatch):
+    home = setup_project(tmp_path)
+    file = prepare(tmp_path, home, "zero-right", 1).with_name("strategy.py")
+    h = Platform(home, file, monkeypatch)
+    h.events["fund"].append(dict(id=4, code="511090", pub_date="2023-12-27",
+        record_date="2023-12-29", ex_date="2024-01-02", pay_date="2024-01-03",
+        event_id=404001, process_id=405002, proportion=.5))
+    h.price[("2024-01-02","511090.XSHG")] = dict(pre_close=9.5)
+    h.call("2023-12-29","15:30")
+    h.call("2024-01-02","open")
+    h.call("2024-01-02","15:30")
+    p = h.g.last_row["platform"]
+    assert h.g.book.quantity()[1] > 0 and p["verified"] and p["bridge"]["platform_dividend"] == 0
