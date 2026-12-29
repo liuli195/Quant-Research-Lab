@@ -48,6 +48,8 @@ def diagnostic(request, timeout=120, worker="scripts.research.guard_cli", checkp
 
     scripts = Path(__file__).resolve().parents[1]
     base, files = code_files()
+    if "m09" in request:
+        files.extend([base/"research/m09_config.py", base/"research/m09.py", base/"research/m09_local.py"])
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
         code = work / "strategy"
@@ -107,6 +109,34 @@ def funding_amount(scheme):
 
 
 def run(args):
+    if args.calendar is not None and args.m09 != "accounts":
+        raise ValueError("calendar needs M09 accounts")
+    if args.scenario is not None and (args.m09 != "accounts" or args.ordinary is not None or args.limits is not None):
+        raise ValueError("M09 scenario cannot be combined with overrides")
+    if (args.ordinary is not None or args.limits is not None) and args.m09 != "accounts":
+        raise ValueError("ordinary needs m09")
+    if args.m09:
+        if (not args.until or args.ma or args.facility or args.seed is not None or args.first_cut
+                or args.rule or args.line or args.confirm or args.wait is not None
+                or args.defer is not None or args.cost != "normal"):
+            raise ValueError("m09 needs dates only")
+        request = dict(m09=args.m09, snapshot=args.snapshot, start=args.start, until=args.until)
+        if args.m09 == "accounts":
+            if args.scenario is not None:
+                from .delivery import read
+                config = read(args.scenario)
+                if (not isinstance(config, dict) or config.get("project_id") != "m09"
+                        or not isinstance(config.get("scenario_id"), str) or not config["scenario_id"]):
+                    raise ValueError("expected selected M09 scenario")
+                request["scenario"] = config
+            if args.calendar is not None:
+                from .delivery import read
+                request["releases"] = read(args.calendar)
+            request["ordinary"] = args.ordinary
+            request["limits"] = {} if args.limits is None else args.limits
+        result = diagnostic(request)
+        save(args.out, result)
+        return result["summary"]
     if args.ma:
         if len(args.ma)!=1:
             raise ValueError("duplicate ma")
@@ -257,7 +287,14 @@ def replay_single(data):
 
 def inspect(args):
     data = verified(args.source)
-    if data.get("kind") == "M09-index/1":
+    if data.get("kind") in ("M09-accounts/1", "M09-accounts/2", "M09-accounts/3") and args.action == "guard-read":
+        markers = {"initial_calendar","calendar","open_calendar","calendar_warning"}
+        if ("releases" in data.get("request",{}) or not data.get("daily")
+                or any(markers.intersection(row) or not row.get("account") or
+                       "gross_annualized" in row["account"] for row in data["daily"])):
+            raise ValueError("mixed M09 result versions")
+        return dict(data, legacy=True, verified=False)
+    if data.get("kind") in ("M09-index/1", "M09-signals/1", "M09-accounts/4"):
         if digest(replay_single(data)) != digest(data):
             raise ValueError("index replay mismatch")
         return data if args.action == "guard-read" else {"verified": True, "summary": data["summary"]}
@@ -292,6 +329,12 @@ def register_guard(commands):
     cmd.add_argument("--start", required=True)
     source = cmd.add_mutually_exclusive_group(required=True)
     source.add_argument("--broker", type=int)
+    source.add_argument("--m09", dest="m09", action="store_const", const="accounts")
+    cmd.add_argument("--scenario", type=Path)
+    cmd.add_argument("--calendar", type=Path)
+    cmd.add_argument("--ordinary", type=int)
+    cmd.add_argument("--limits", type=json.loads)
+    source.add_argument("--m09-signals", dest="m09", action="store_const", const="signals")
     source.add_argument("--pure-index", action="store_true")
     source.add_argument("--funding")
     cmd.add_argument("--cost", choices=("normal", "commission", "slippage", "delay"), default="normal")
@@ -314,4 +357,11 @@ if __name__ == "__main__":
     import sys
     from .local_quant_research.strategy_loader import load_strategy
     strategy = load_strategy(Path.cwd(), dict(root="strategy", module="guard_engine", symbol="MODULE"))
-    print(json.dumps(strategy.module.diagnostic(json.load(sys.stdin)), allow_nan=False))
+    request = json.load(sys.stdin)
+    if "m09" in request:
+        sys.path.insert(0, str(Path.cwd() / "strategy"))
+        import m09_local
+        result = m09_local.run(request)
+    else:
+        result = strategy.module.diagnostic(request)
+    print(json.dumps(result, allow_nan=False))

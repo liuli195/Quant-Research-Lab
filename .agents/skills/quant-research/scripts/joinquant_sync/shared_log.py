@@ -3,6 +3,8 @@
 import ast
 import hashlib
 import json
+import math
+from datetime import date
 import re
 from pathlib import Path, PurePosixPath
 
@@ -12,6 +14,9 @@ DIRECT_EDITS = {
     "40b81dff6c0c6c148c18b8f4a6d4c58146a3d8fc95dc1a76900c57bf2e81dfd0": "2026-12-24",
     "dd5af9fd301d3792e3a2eefb3f6d225e4082f2afa53bb0a5934a33ef67a91dd0": "2026-12-24",
 }
+
+
+NATIVE_VERSIONS = ("M09/3", "M09/4", "M09/5")
 
 
 def sha(data):
@@ -59,6 +64,15 @@ def bind(writer, history, current, start, owner):
         or "import JQAuditLog as jq_logger" not in current
     ):
         raise ValueError("unbound live audit upgrade")
+    if meta.get("JQ_NATIVE_AUDIT") in NATIVE_VERSIONS:
+        path = meta.get("JQ_LIVE_LOG","")
+        if (not re.fullmatch(r"jq93[a-zA-Z0-9]+\.jsonl",path) or "UNSET" in path
+                or path==writer["path"] or writer.get("shared")!=meta
+                or any(declaration(str(v.get("code","")))!=meta for v in history)):
+            raise ValueError("unbound native simulation")
+        native = dict(meta,JQ_FIXED_ROWS=0)
+        return dict(writer,path=path,changed=start[:10],owner=owner,shared=native,
+                    evidence=dict(writer["evidence"],token=PurePosixPath(path).stem))
     versions = [v for v in history if declaration(str(v.get("code", ""))) == meta]
     if versions:
         changed = min(str(v["add_time"]) for v in versions)[:10]
@@ -128,6 +142,15 @@ def check_rows(raw, writer, start):
                 ):
                     raise ValueError("missing first activation")
                 start = day
+    if meta.get("JQ_NATIVE_AUDIT") in NATIVE_VERSIONS:
+        if json.loads(lines[0]).get("schema") != meta["JQ_NATIVE_AUDIT"]:
+            raise ValueError("wrong native audit version")
+        if live and json.loads(lines[0]).get("owner")!=writer.get("owner"):
+            raise ValueError("simulation identity mismatch")
+        try:
+            restore_daily(raw, active=live)
+        except (TypeError, KeyError, IndexError, ZeroDivisionError) as exc:
+            raise ValueError("invalid strategy data") from exc
     return start
 
 
@@ -152,3 +175,147 @@ def stage_library(root, code, writer):
         "owner": writer.get("owner", ""),
     }
     return [dest]
+
+
+def replay(raw, writer, start, end, final_balance=None):
+    """Restore strategy facts, keeping the platform's four original tables separate."""
+    from .archive import validate_attribution
+    token = writer["evidence"]["token"]
+    check_rows(raw, writer, start)
+    validate_attribution(raw.splitlines(), "done", True, expected_token=token,
+                         expected_path=writer["path"], expected_start=start,
+                         expected_end=end, expected_final_balance=final_balance)
+    return restore_daily(raw)
+
+
+def checked_rates(account, day, start):
+    days = (date.fromisoformat(day)-date.fromisoformat(start)).days+1
+    gross, net = account["protection_value"], account["performance_value"]
+    before = gross**(365/days)-1 if days>=365 else None
+    after = net**(365/days)-1 if days>=365 else None
+    fields = dict(gross_value=gross,performance_value=net,gross_annualized=before,
+                  net_annualized=after,annualized_gap_pp=100*(before-after) if days>=365 else None)
+    for key,target in fields.items():
+        actual = account.get(key)
+        if key not in account or (actual is not None if target is None else
+                type(actual) not in (int,float) or not math.isfinite(actual) or
+                not math.isclose(actual,target,rel_tol=1e-12,abs_tol=1e-12)):
+            raise ValueError("invalid total performance: "+key)
+    return {key:account[key] for key in fields}
+
+
+def restore_daily(raw, active=False):
+    rows = [json.loads(x) for x in raw.splitlines()]
+    first, last = rows[0], rows[-1]
+    running = active and last["event"] != "run_end"
+    if first.get("schema") not in NATIVE_VERSIONS or (not running and last["event"] != "run_end") or not raw.endswith(b"\n"):
+        raise ValueError("incomplete daily log")
+    cfg = json.loads(first["config_json"])
+    codes = cfg["universe"]
+    initial = cfg["parameters"]["Own"]
+    events, results, balances, positions, orders = [], [], [], [], []
+    opened, stamp = None, ""
+    prepared = False
+    waiting = ""
+    previous_nav = net = 1.
+    previous_interest = [0., 0.]
+    identity = dict(schema=first["schema"], return_basis=(
+        "own_equity" if first["schema"] == "M09/3" else "total_after_interest"))
+    for batch in rows[1:] if running else rows[1:-1]:
+        if batch["event"] != "day" or not batch["data"].endswith("\n"):
+            raise ValueError("missing daily batch")
+        for line in batch["data"].splitlines():
+            item = json.loads(line)
+            day = item["simulated"][:10]
+            if (item["sequence"] != len(events) or item["simulated"] < stamp
+                    or batch["current_dt"][:10] != day or item["version"] != first["schema"]):
+                raise ValueError("invalid business sequence or date")
+            stamp = item["simulated"]
+            events.append(item)
+            event, body = item["event"], item["payload"]
+            if not prepared:
+                if day <= waiting:
+                    raise ValueError("duplicate preparation day")
+                if event == "calendar_wait" and body.get("calendar"):
+                    waiting = day
+                    continue
+                if event != "prepare":
+                    raise ValueError("missing prepare")
+                prepared = True
+                continue
+            if event == "notice":
+                continue
+            if event == "open" and opened is None and len(events)>1:
+                opened = day
+                continue
+            if event != "close" or opened != day or body["day"] != day:
+                raise ValueError("missing opening or closing record")
+            if results and day <= results[-1]["time"]:
+                raise ValueError("duplicate or unordered close")
+            opened = None
+            account = body["account"]
+            amounts = [account[k] for k in ("assets", "equity", "debt", "pending")] + account["cash"]
+            if (any(type(v) not in (float,int) or not math.isfinite(v) for v in amounts)
+                    or account["assets"] <= 0 or account["equity"] <= 0 or account["debt"] < 0
+                    or account["pending"] < 0 or min(account["cash"]) < -.005):
+                raise ValueError("invalid settlement amount")
+            cash = sum(account["cash"])
+            marked = cash + account["pending"]
+            for owner, quantities in enumerate(account["positions"]):
+                for code, qty, quote in zip(codes, quantities, body["quotes"], strict=True):
+                    if qty:
+                        marked += qty*quote[2]
+                        positions.append(dict(time=day, security=code, pindex=owner,
+                                              amount=qty, price=quote[2], side="long"))
+            if not math.isfinite(marked) or abs(marked-account["assets"])>.01:
+                raise ValueError("position value mismatch")
+            if first["schema"] == "M09/3":
+                net = account["equity"]/initial
+            else:
+                required = ("opening_assets", "protection_value", "performance_value", "interest")
+                if not all(key in account for key in required) or len(account["interest"]) != 2:
+                    raise ValueError("missing performance evidence")
+                opening = account["opening_assets"]
+                nav = account["protection_value"]
+                if any(not math.isfinite(v) or v < prior
+                       for v, prior in zip(account["interest"], previous_interest, strict=True)):
+                    raise ValueError("invalid cumulative interest")
+                cost = sum(account["interest"]) - sum(previous_interest)
+                if not (math.isfinite(opening) and 0 <= cost < opening and nav > 0):
+                    raise ValueError("invalid performance inputs")
+                expected = net * (nav / previous_nav) * (1 - cost / opening)
+                net = account["performance_value"]
+                if not (math.isfinite(net) and net > 0 and math.isclose(net, expected, rel_tol=1e-12)):
+                    raise ValueError("performance value mismatch")
+                previous_nav, previous_interest = nav, account["interest"]
+            fields = {}
+            if first["schema"]=="M09/5":
+                fields = checked_rates(account,day,results[0]["time"] if results else day)
+            elif any(k in account for k in ("gross_value","gross_annualized","net_annualized","annualized_gap_pp")):
+                raise ValueError("mixed performance versions")
+            results.append(dict(time=day, returns=net-1, **fields, **identity))
+            balances.append(dict(time=day,total_value=account["assets"],net_value=net,
+                                 equity=account["equity"],cash=cash,debt=account["debt"], **fields, **identity))
+            fills = iter(body["orders"])
+            for (leg, oid), outcome in zip(body["requests"],body["outcomes"],strict=True):
+                size = outcome["filled"]
+                fill = next(fills,None) if size else dict(qty=0,amount=0,fee=0,price=None)
+                if (not fill or oid != outcome["order_id"] or abs(leg["qty"]) != outcome["requested"]
+                        or abs(fill["qty"]) != size or size > outcome["requested"]
+                        or size and (fill["qty"]*leg["qty"] <= 0
+                                     or any(type(fill[k]) not in (float,int) or not math.isfinite(fill[k])
+                                            or fill[k]<0 for k in ("price","fee","amount"))
+                                     or fill["price"]<=0 or abs(fill["amount"]-size*fill["price"])>.005)
+                        or size and any(fill[k]!=leg[k] for k in ("owner","symbol","method"))):
+                    raise ValueError("order mismatch")
+                orders.append(dict(fill,**outcome,time=day,pindex=leg["owner"],security=leg["symbol"],
+                                   method=leg["method"],planned=leg))
+            if next(fills,None) is not None:
+                raise ValueError("unexpected fill")
+    if not events or not (prepared or waiting):
+        raise ValueError("missing prepare")
+    if not running and (opened or len(events)!=last["event_count"]
+            or [x["time"] for x in results] != last["days"]
+            or last["days"] != sorted(set(last["days"]))):
+        raise ValueError("incomplete daily coverage")
+    return dict(results=results,balances=balances,positions=positions,orders=orders,events=events)

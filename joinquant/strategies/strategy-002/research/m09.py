@@ -1,0 +1,1305 @@
+"""Portable M09 rules. Only numpy and the standard library are required."""
+from bisect import bisect_right
+from copy import deepcopy
+from datetime import date, timedelta
+from fractions import Fraction
+from decimal import Decimal
+
+import numpy as np
+
+from m09_config import Settings
+
+DEFAULT = Settings()
+SYMBOLS = DEFAULT.codes
+
+
+def allocation(prices, cfg=DEFAULT):
+    prices = np.asarray(prices, dtype=float)
+    if prices.shape != (cfg.warm, cfg.n) or not np.isfinite(prices).all() or prices.min() <= 0:
+        raise ValueError("need enough valid common closes")
+    vol = np.diff(np.log(prices), axis=0)[-cfg.VolWindow:].std(axis=0, ddof=1) * np.sqrt(cfg.AnnualDays)
+    inverse = 1 / (vol + 1e-10)
+    weights = (inverse / inverse.sum()) ** cfg.Power
+    weights /= weights.sum()
+    risk = np.std(np.diff(np.log(prices[-cfg.RiskWindow-1:]), axis=0) @ weights, ddof=1) * np.sqrt(cfg.AnnualDays)
+    return weights.tolist(), vol.tolist(), float(risk)
+
+
+def adjust(current, target, cfg=DEFAULT):
+    return sum(abs(a-b) for a, b in zip(current, target)) > cfg.RebalanceThreshold + 1e-12
+
+
+class Index:
+    def __init__(self, cfg=DEFAULT):
+        self.cfg = cfg
+        self.level = 1000.
+        self.weights = None
+        self.closes = []
+
+    def move(self, relative):
+        moved = np.asarray(self.weights) * relative
+        self.level *= float(moved.sum())
+        self.weights = (moved / moved.sum()).tolist()
+
+    def step(self, day, previous, opening, close, target):
+        values = np.asarray([previous, opening, close])
+        if not np.isfinite(values).all() or values.min() <= 0:
+            raise ValueError("missing index price")
+        if self.weights is not None:
+            self.move(values[1] / values[0])
+        traded = self.weights is None or (target is not None and adjust(self.weights, target, self.cfg))
+        if traded:
+            self.weights = target
+        self.move(values[2] / values[1])
+        self.closes = self.closes[1-self.cfg.SlowWindow:] + [self.level]
+        row = dict(day=day, value=self.level, weights=self.weights, target=target, traded=traded)
+        for n in (self.cfg.FastWindow, self.cfg.SlowWindow):
+            row["ma%d" % n] = float(np.mean(self.closes[-n:])) if len(self.closes) >= n else None
+        return row
+
+    def normalize(self):
+        self.closes = [x * (1000. / self.level) for x in self.closes]
+        self.level = 1000.
+
+
+class Protection:
+    """Only fills, never order submission, start a fresh cycle."""
+    def __init__(self, cfg=DEFAULT, initial=1.):
+        self.cfg = cfg
+        self.peak = self.previous = initial
+        self.action = "hold"
+        self.below = False
+
+    def check(self, value, held, index):
+        if self.action == "restore" and held:
+            self.below = False
+            self.peak = self.previous
+            self.action = "hold"
+        self.previous = value
+        self.peak = max(self.peak, value)
+        if held:
+            if value <= (1-self.cfg.Drawdown) * self.peak + 1e-12:
+                self.action = "exit"
+        elif self.action in ("exit", "flat"):
+            ready = index["ma%d" % self.cfg.SlowWindow] is not None
+            above = ready and index["ma%d" % self.cfg.FastWindow] > index["ma%d" % self.cfg.SlowWindow]
+            self.action = "restore" if self.below and above else "flat"
+            self.below = ready and not above
+        return self.action
+
+ORDINARY, CREDIT = 0, 1
+def dot(qty, prices):
+    return float(np.dot(qty, prices))
+
+
+def extra_rate(j, sell, cfg):
+    return cfg.TransferFee + (cfg.Stamp if sell else 0.) if cfg.items[j]["kind"] == "stock" else 0.
+
+
+def charge(j, value, sell, cfg=DEFAULT):
+    extra = extra_rate(j,sell,cfg)
+    if isinstance(value,Decimal):
+        return max(decimal(cfg.Minimum),value*decimal(cfg.Commission))+value*decimal(extra)
+    return max(cfg.Minimum, value * cfg.Commission) + value * extra
+
+
+def decimal(value):
+    return Decimal(str(value))
+
+
+def cash_change(balance, *flows):
+    return float(decimal(balance)+sum(map(decimal,flows)))
+
+
+def trade_price(quote, signed_slip):
+    return float(decimal(quote)*(1+decimal(signed_slip)))
+
+
+def trade_amount(qty, price):
+    return float(decimal(price)*int(abs(qty)))
+
+
+def ticket(owner, j, qty, price, method, cfg=DEFAULT):
+    value = trade_amount(qty,price)
+    return dict(owner=owner, j=j, symbol=cfg.codes[j], qty=qty, method=method,
+                price=price, amount=value, fee=float(charge(j, decimal(value), qty < 0, cfg)))
+
+
+def validate_releases(releases):
+    from datetime import datetime
+    seen = set()
+    for entry in releases:
+        stamp = entry["known_at"]
+        dates = entry["days"]
+        if (not entry["source"] or stamp in seen or not dates or
+                datetime.strptime(stamp,"%Y-%m-%dT%H:%M").strftime("%Y-%m-%dT%H:%M")!=stamp or
+                sorted(set(dates))!=dates or dates[-1]>entry["through"]):
+            raise ValueError("invalid calendar evidence")
+        for value in dates+[entry["through"]]:
+            if date(*map(int,value.split("-"))).isoformat()!=value:
+                raise ValueError("invalid session date")
+        seen.add(stamp)
+
+
+def calendar_view(days, releases, day, opening):
+    # Only observed sessions are facts. Future sessions require a dated publication.
+    stamp = day + ("T09:30" if opening else "T15:30")
+    past = tuple(days[:bisect_right(days, day)])
+    if not past or past[-1] != day:
+        raise ValueError("missing observed trading day")
+    eligible = [v for v in releases if v["known_at"] <= stamp and v["through"] >= day]
+    if not eligible:
+        return past, dict(source="observed", known_at=stamp, through=day)
+    version = max(eligible, key=lambda v:v["known_at"])
+    dates = version["days"]
+    if not version["source"] or not dates or dates[-1] > version["through"]:
+        raise ValueError("invalid calendar release")
+    return past + tuple(dates[bisect_right(dates,day):]), {
+        k:version[k] for k in ("source","known_at","through")}
+
+
+class Accounts:
+    """Virtual ownership. Real trades are never an input."""
+    def __init__(self, ordinary=None, limits=None, cfg=DEFAULT, calendar=()):
+        self.calendar = tuple(calendar)
+        self.nav = 1.
+        self.performance = 1.
+        self.previous_interest = 0.
+        self.base = cfg.cash
+        self.direct = 0.
+        self.locked = [0.]*cfg.n
+        self.collect = False
+        self.cfg = cfg
+        ordinary = cfg.Ordinary if ordinary is None else ordinary
+        limits = {} if limits is None else limits
+        if not isinstance(limits, dict) or set(limits)-{"broker", "frozen", "per_symbol"}:
+            raise ValueError("invalid credit limits")
+        per = limits.get("per_symbol", {})
+        if not isinstance(per, dict) or set(per)-set(cfg.codes):
+            raise ValueError("invalid security limits")
+        self.ceiling = limits.get("broker", cfg.FacilityLimit)
+        self.reserved = limits.get("frozen", cfg.Frozen)
+        self.caps = [per.get(code, cap) for code, cap in zip(cfg.codes, cfg.caps)]
+        if any(type(x) not in (int,float) or not np.isfinite(x) or x < 0
+               for x in self.caps+[self.ceiling,self.reserved]):
+            raise ValueError("negative or missing credit limit")
+        self.caps = [min(x,y) for x,y in zip(self.caps,cfg.caps)]
+        self.registered = []
+        if not 0 <= ordinary <= cfg.cash:
+            raise ValueError("invalid ordinary balance")
+        self.cash = [float(ordinary), cfg.cash - ordinary]
+        self.pos = [[0]*cfg.n, [0]*cfg.n]
+        self.loans = []
+        self.interest = [0., 0.]
+        self.paid = [0., 0.]
+        self.due = [0., 0.]
+        self.last = self.inception = None
+        self.payment_tails = []
+        self.rights = []
+        self.guard = Protection(cfg)
+        self.weights = None
+        self.retry = False
+        self.deferred = False
+        self.frozen = False
+
+    def __deepcopy__(self, memo):
+        # Calendar and validated configuration are immutable during a run.
+        memo[id(self.calendar)] = self.calendar
+        memo[id(self.cfg)] = self.cfg
+        result = object.__new__(type(self))
+        result.__dict__ = deepcopy(self.__dict__, memo)
+        return result
+
+    def snapshot(self, prices):
+        return dict(cash=self.cash[:], positions=deepcopy(self.pos), debt=self.debt(),
+                    contracts=deepcopy(self.loans), capacity=self.capacity(prices),
+                    ratio=self.ratio(prices), due=self.due[:], paid=self.paid[:],
+                    frozen=self.reserved, broker_ceiling=self.ceiling, caps=self.caps[:])
+
+    def quantity(self):
+        return [x+y for x,y in zip(*self.pos)]
+
+    def debt(self):
+        return sum(x[1] for x in self.loans)
+
+    def assets(self, prices):
+        return sum(self.cash) + dot(self.quantity(), prices) + sum(x[2] for x in self.rights)
+
+    def ratio(self, prices):
+        owed = self.debt() + self.interest[1] - self.paid[1]
+        return (self.cash[1] + dot(self.pos[1], prices))/owed if owed > .005 else None
+
+    def capacity(self, prices, margin_only=False):
+        collateral = self.cash[1] + dot(self.pos[1], np.asarray(prices)*self.cfg.haircuts)
+        for j, principal, quantity, *_ in self.loans:
+            value = prices[j] * quantity
+            gain = value - principal
+            collateral -= value * self.cfg.haircuts[j]
+            collateral += gain * (self.cfg.haircuts[j] if gain > 0 else 1.)
+        debt = self.debt() + sum(self.locked)
+        margin = collateral - debt*self.cfg.Margin - (self.interest[1] - self.paid[1])
+        ratio = self.ratio(prices)
+        # Monthly arrears already reduce margin. Keep the maturity block.
+        if self.maturing() > .005 or getattr(self,"pending_dates",None):
+            return 0.
+        if self.frozen or (ratio is not None and ratio <= self.cfg.Warning):
+            return 0.
+        if margin_only:
+            return (margin-self.reserved)/self.cfg.Margin
+        return max(0., min(self.cfg.FacilityLimit-debt-self.reserved,
+                           self.ceiling-debt-self.reserved, (margin-self.reserved)/self.cfg.Margin))
+
+    def available_for(self, j):
+        return max(0., self.caps[j]-self.locked[j]-sum(x[1] for x in self.loans if x[0] == j))
+
+    def use_calendar(self, observed, releases, day, opening):
+        calendar, evidence = calendar_view(observed, releases, day, opening)
+        if self.calendar != calendar:
+            self.calendar = calendar
+            for loan in self.loans:
+                loan[3] = self.maturity(date(*map(int,loan[5].split("-"))))
+        self.pending_dates = []
+        self.evidence = evidence
+        return evidence
+
+    def maturity(self, origin=None):
+        # Roll calendar months first, then consult only the exchange calendar.
+        import calendar
+        from bisect import bisect_left
+        origin = origin or self.last
+        y, m = divmod(origin.month - 1 + self.cfg.Months, 12)
+        y, m = origin.year + y, m + 1
+        day = date(y, m, min(origin.day, calendar.monthrange(y, m)[1])).isoformat()
+        i = bisect_left(self.calendar, day)
+        return self.calendar[i] if i < len(self.calendar) else day
+
+    def unknown_dates(self):
+        return [x[3] for x in self.loans if not self.calendar or x[3]>self.calendar[-1]]
+
+    def calendar_gap(self):
+        # Outside coverage, contractual dates are tentative, not execution dates.
+        return any(not self.calendar or x[3] > self.calendar[-1] for x in self.loans)
+
+    def amount_owed(self, loan):
+        # Until the contract closes, retain the part of a partial
+        # settlement that cannot be represented in the numeric log.
+        tail = next((v for item,v in self.payment_tails if item is loan),0)
+        return decimal(loan[1])+decimal(loan[4])+tail
+
+    def maturing(self):
+        return float(self.maturity_amount())
+
+    def maturity_amount(self):
+        from bisect import bisect_left
+        if not self.loans:
+            return Decimal(0)
+        i = bisect_left(self.calendar, self.last.isoformat())
+        if self.calendar_gap() and i+self.cfg.LeadDays >= len(self.calendar):
+            if not hasattr(self,"evidence"):
+                raise ValueError("insufficient calendar for early repayment")
+            self.pending_dates = self.unknown_dates()
+        if not self.calendar:
+            raise ValueError("insufficient calendar for early repayment")
+        cutoff = self.calendar[min(i + self.cfg.LeadDays, len(self.calendar)-1)]
+        return sum((self.amount_owed(x) for x in self.loans if x[3]<=cutoff),Decimal(0))
+
+    def repayment_order(self, j, proceeds, ordinary=False, partial=False):
+        near = (self.last + timedelta(days=30)).isoformat()
+        ordered = sorted(self.loans,key=lambda x:x[3])
+        if not ordinary and j is not None and proceeds > 0:
+            # In date order only a prefix can fall inside the 30-day window.
+            end = min(near,self.calendar[-1]) if self.calendar else ""
+            known = sum(x[3] <= end for x in ordered)
+            through = getattr(self,"evidence",{}).get("through",end)
+            possible = known if through >= near else sum(x[3]<=near for x in ordered)
+            def priority(k):
+                rest = ordered[k:]
+                return ordered[:k]+[x for x in rest if x[0]==j]+[x for x in rest if x[0]!=j]
+            def allocation(seq):
+                remaining = decimal(proceeds)
+                paid = [] if partial else {}
+                for loan in seq:
+                    if remaining <= 0:
+                        break
+                    part = min(remaining,self.amount_owed(loan))
+                    if partial:
+                        paid.append((id(loan),part))
+                    else:
+                        paid[id(loan)] = part
+                    remaining -= part
+                return paid
+            choices = [priority(k) for k in range(known,possible+1)
+                       if k==0 or k==len(ordered) or ordered[k-1][3]!=ordered[k][3]]
+            if len(choices)>1 and any(allocation(seq)!=allocation(choices[0]) for seq in choices[1:]):
+                return None
+            ordered = choices[0]
+        return ordered
+
+    def permits_sale(self, order):
+        if order["method"] != "repay" or not self.calendar_gap():
+            return True
+        net = decimal(order["amount"])-decimal(order["fee"])-self.arrears()
+        return self.repayment_order(order["j"],net,partial=True) is not None
+
+    def repay(self, j, proceeds, *, ordinary=False):
+        ordered = self.repayment_order(j,proceeds,ordinary)
+        if ordered is None:
+            raise ValueError("insufficient calendar for repayment priority")
+        proceeds = decimal(proceeds)
+        for loan in ordered:
+            if proceeds <= 0:
+                break
+            if ordinary and loan[0] != j:
+                continue
+            # Simulation assumption: prorate unsettled interest with principal.
+            total = self.amount_owed(loan)
+            remaining = max(Decimal(0),total-proceeds)
+            share = remaining/total
+            principal = float(decimal(loan[1])*share) if loan[4] else float(remaining)
+            # Split only after fixing the remaining obligation. The
+            # smaller leg absorbs conversion of the larger leg to float.
+            interest = float(remaining-decimal(principal)) if loan[4] else 0.
+            if principal < interest:
+                interest = float(decimal(loan[4])*share)
+                principal = float(remaining-decimal(interest))
+            paid = cash_change(loan[4],-interest)
+            self.due[1] = cash_change(self.due[1],paid)
+            self.paid[1] = cash_change(self.paid[1],paid)
+            self.locked[loan[0]] = cash_change(self.locked[loan[0]],loan[1],-principal)
+            proceeds = max(Decimal(0),proceeds-total)
+            loan[1],loan[2],loan[4] = principal,loan[2]*float(share),interest
+            self.payment_tails = [(item,v) for item,v in self.payment_tails if item is not loan]
+            tail = remaining-decimal(principal)-decimal(interest)
+            if tail:
+                self.payment_tails.append((loan,tail))
+        self.loans = [x for x in self.loans if self.amount_owed(x)>0]
+        return float(proceeds)
+
+    def mark(self, prices):
+        assets = self.assets(prices)
+        if self.base <= 0 or assets <= 0:
+            raise ValueError("non-positive investment assets")
+        self.nav *= assets/self.base
+        self.base = assets
+
+    def fill(self, order):
+        owner, j, qty = order["owner"], order["j"], order["qty"]
+        amount, fee = order["amount"], order["fee"]
+        # Mark the old portfolio before each flow. Charge actual execution
+        # shortfall once, on the capital deployed for this fill.
+        before = self.assets(self.open_prices)
+        self.pos[owner][j] += qty
+        if qty < 0:
+            net = decimal(amount)-decimal(fee)
+            if owner == CREDIT and net > 0:
+                net = self.repay(j,self.pay_bill_and_return_balance(net),ordinary=order["method"]=="sell")
+            self.cash[owner] = cash_change(self.cash[owner],net)
+            remaining = self.pos[CREDIT][j]
+            for loan in self.loans:
+                if loan[0] == j:
+                    loan[2] = min(loan[2], remaining)
+                    remaining -= loan[2]
+        elif order["method"] == "finance":
+            if not self.cfg.items[j]["finance"] or owner != CREDIT:
+                raise ValueError("ineligible loan")
+            self.loans.append([j, amount, qty, self.maturity(), 0., self.last.isoformat()])
+            self.cash[owner] = cash_change(self.cash[owner],-fee)
+            before += amount
+        else:
+            self.cash[owner] = cash_change(self.cash[owner],-amount,-fee)
+        if min(self.cash) < -.005 or self.pos[owner][j] < 0 or self.debt() > self.cfg.FacilityLimit+.005:
+            raise ValueError("invalid settlement")
+        self.pay()
+        self.nav *= 1 - (fee + qty*(order["price"]-self.open_prices[j]))/before
+        self.base = self.assets(self.open_prices)
+
+    def begin(self, day, splits):
+        today = date(*map(int,day.split("-")))
+        if self.last and today <= self.last:
+            raise ValueError("non-increasing day")
+        cursor = self.last or today
+        cfg = self.cfg
+        while cursor < today:
+            cursor += timedelta(days=1)
+            self.interest[0] += cfg.Bank*cfg.BankRate/cfg.BankDays
+            for loan in self.loans:
+                charge = loan[1]*cfg.BrokerRate/cfg.BrokerDays
+                loan[4] += charge
+                self.interest[1] += charge
+            if cursor.day == cfg.SettlementDay:
+                self.collect = True
+        self.last = today
+        self.locked = [0.]*cfg.n
+        self.rights.extend(right for ex, right in self.registered if ex == day)
+        self.registered = [(ex, right) for ex, right in self.registered if ex > day]
+        for j, factor in enumerate(splits):
+            for positions in self.pos:
+                positions[j] = int(round(positions[j]*factor))
+            for loan in self.loans:
+                if loan[0] == j:
+                    loan[2] *= factor
+
+    def arrears(self):
+        return max(Decimal(0),decimal(self.due[1])-decimal(self.paid[1]))
+
+    def pay_bill_and_return_balance(self, proceeds):
+        amount = min(max(Decimal(0),decimal(proceeds)),self.arrears())
+        self.paid[1] = float(decimal(self.paid[1])+amount)
+        return decimal(proceeds)-amount
+
+    def pay(self):
+        self.cash[CREDIT] = float(self.pay_bill_and_return_balance(self.cash[CREDIT]))
+
+    def open(self, prices):
+        self.open_prices = prices
+        self.previous_nav = self.nav
+        self.mark(prices)
+        self.open_assets = self.base
+        if self.collect:
+            self.due[1] = self.interest[1]
+            for loan in self.loans:
+                loan[4] = 0.
+            self.collect = False
+        # Bank interest is paid externally. Keep credit cash in decimal
+        # through both deductions, including any partial loan repayment.
+        cash = self.pay_bill_and_return_balance(self.cash[CREDIT])
+        available = min(self.maturity_amount(),max(Decimal(0),cash))
+        self.direct = float(available)
+        principal = self.debt()
+        if available:
+            cash += decimal(self.repay(None,available))-available
+        self.cash[CREDIT] = float(cash)
+        self.direct_principal = principal-self.debt()
+        self.base = self.assets(prices)
+
+    def settle(self, day):
+        settled = [x for x in self.rights if x[0] <= day]
+        for _, owner, amount in settled:
+            self.cash[owner] = cash_change(self.cash[owner],amount)
+        self.rights = [x for x in self.rights if x[0] > day]
+        self.pay()
+        return settled
+
+    def finish(self, prices, signal, dividends=(), ledger=None):
+        for j, ex, pay, per_share in dividends:
+            for owner in (0,1):
+                self.registered.append((ex, (pay, owner, self.pos[owner][j]*per_share)))
+        self.mark(prices)
+        settled = self.settle(signal["day"])
+        assets = self.assets(prices)
+        if ledger is not None:
+            if abs(assets-ledger) > .005:
+                raise ValueError("portfolio value mismatch")
+            assets = ledger
+        self.base = assets
+        accrued = [self.interest[0]+self.cfg.Bank*self.cfg.BankRate/self.cfg.BankDays,
+                   self.interest[1]]
+        # Charge only new accruals before opening flows. Actual payment is a
+        # balance transfer; the protection index already neutralizes it.
+        cost = sum(accrued) - self.previous_interest
+        if not 0 <= cost < self.open_assets:
+            raise ValueError("invalid performance interest or opening assets")
+        self.performance *= (self.nav / self.previous_nav) * (1 - cost / self.open_assets)
+        self.previous_interest = sum(accrued)
+        equity = assets - self.cfg.Bank - self.debt() - sum(accrued) + self.paid[1]
+        if equity <= 0:
+            raise ValueError("own capital exhausted: "+signal["day"])
+        action = self.guard.check(self.nav, any(self.quantity()), signal)
+        ratio = self.ratio(prices)
+        self.frozen = ratio is not None and ratio <= self.cfg.Warning
+        alert = None if not self.frozen else ("risk" if ratio <= self.cfg.Danger else "warning")
+        if self.maturing() > .005:
+            alert = "overdue" if any(x[3] <= signal["day"] for x in self.loans) else "maturity"
+        self.inception = self.inception or self.last
+        days = (self.last-self.inception).days+1
+        gross_rate = self.nav**(365./days)-1 if days>=365 else None
+        net_rate = self.performance**(365./days)-1 if days>=365 else None
+        return dict(performance_value=self.performance, opening_assets=self.open_assets,
+                    gross_value=self.nav, gross_annualized=gross_rate, net_annualized=net_rate,
+                    annualized_gap_pp=(gross_rate-net_rate)*100 if days>=365 else None,
+                    dividends=settled, pending=sum(x[2] for x in self.rights), cash=self.cash[:],
+                    positions=deepcopy(self.pos), assets=assets, equity=equity,
+                    debt=self.debt(), interest=accrued, paid=self.paid[:], due=self.due[:],
+                    contracts=deepcopy(self.loans), calendar_incomplete=self.calendar_gap(), maturity_gap=self.maturing(), direct=self.direct,
+                    direct_principal=self.direct_principal, direct_interest=self.direct-self.direct_principal,
+                    ratio=ratio, alert=alert, releasable=ratio is None or ratio >= self.cfg.Release,
+                    transferable=ratio is None or ratio > self.cfg.Transfer, capacity=self.capacity(prices),
+                    action=action, peak=self.guard.peak, protection_value=self.nav,
+                    drawdown=1-self.nav/self.guard.peak, arrears=float(self.arrears()))
+
+
+def sell(book, j, quantity, price, orders, liquidate=False, blocked=None):
+    for owner in ((1,0) if book.debt() else (0,1)):
+        lots = min(quantity, book.pos[owner][j])
+        if lots:
+            method = "repay" if liquidate and owner and book.debt() else "sell"
+            order = ticket(owner, j, -lots, trade_price(price,-book.cfg.Slippage), method, book.cfg)
+            quantity -= lots
+            if not book.permits_sale(order):
+                blocked.append(j)
+                continue
+            book.fill(order)
+            orders.append(order)
+
+
+def purchase_order(book):
+    return sorted(range(book.cfg.n), key=lambda j: (book.cfg.items[j]["finance"],
+                  book.available_for(j)>0, -book.cfg.haircuts[j], j))
+
+
+def affordable_lots(value, budget, cash, j, cfg, finance=False, slip=0.):
+    # max(minimum, rate * amount) gives two simultaneous inequalities.
+    extra = cfg.TransferFee if cfg.items[j]["kind"] == "stock" else 0.
+    bounds = [(budget-cfg.Minimum)/(value*(1+extra)+slip),
+              budget/(value*(1+extra+cfg.Commission)+slip)]
+    if finance:
+        if cash < cfg.Minimum:
+            return 0
+        if extra:
+            bounds.append((cash-cfg.Minimum)/(value*extra))
+        if extra+cfg.Commission:
+            bounds.append(cash/(value*(extra+cfg.Commission)))
+    return max(0, int(min(bounds)+1e-8))
+
+
+def purchase_fits(book, prices, needed, order, limit, reserve):
+    j,qty = order["j"],order["qty"]
+    cash = book.cash[order["owner"]]
+    fee = order["fee"]
+    financed = order["method"] == "finance"
+    slip = qty*(order["price"]-prices[j]) if financed else 0.
+    residual = limit-order["amount"]-fee-slip
+    if abs(residual) > 1e-7 and (not financed or abs(cash-fee)>1e-7):
+        return residual >= 0 and (not financed or cash >= fee)
+    # The threshold requests an exact comparison, never an allowance.
+    cfg = book.cfg
+    def costs(i,shares):
+        amount = decimal(prices[i])*int(shares)*(1+decimal(cfg.Slippage))
+        return amount,charge(i,amount,False,cfg)
+    amount,fee = costs(j,qty)
+    if financed:
+        fits = (decimal(cash)>=fee and
+                decimal(limit)>=amount+fee+amount-decimal(prices[j])*int(qty))
+    else:
+        reserved = sum(costs(i,q)[1] for i,q in enumerate(needed)
+                       if reserve and q and cfg.items[i]["finance"])
+        fits = decimal(cash)>=amount+fee+reserved
+    if fits:
+        order.update(amount=float(amount),fee=float(fee))
+    return fits
+
+
+def purchases(book, prices, needed, orders, diagnostics=None):
+    # Reserve cash for the non-margin instrument first, finance the stock last.
+    for eligible,owner,method in ((False,0,"ordinary"), (False,1,"collateral"),
+                                   (True,0,"ordinary"), (True,1,"collateral"), (True,1,"finance")):
+        for j in purchase_order(book):
+            if not needed[j] or eligible != book.cfg.items[j]["finance"]:
+                continue
+            lot = book.cfg.lots[j]
+            price = trade_price(prices[j],book.cfg.Slippage)
+            limit = min(book.capacity(prices), book.available_for(j)) if method == "finance" else book.cash[owner]
+            reserve = 0.
+            if method == "collateral" and book.capacity(prices) > 0 and book.cfg.items[j]["finance"]:
+                # Leave enough cash for commissions on the remaining financed lots.
+                reserve = sum(charge(k,p*q*(1+book.cfg.Slippage),False,book.cfg)
+                              for k,(p,q) in enumerate(zip(prices,needed)) if q and book.cfg.items[k]["finance"])
+                limit = max(0., limit - reserve)
+            finance = method == "finance"
+            lots = affordable_lots(lot*price, limit, book.cash[owner], j, book.cfg,
+                                   finance, lot*(price-prices[j]) if finance else 0.)
+            if finance and diagnostics is not None and lots*lot < needed[j]:
+                next_qty = (lots+1)*lot
+                fee = charge(j, next_qty*price, False, book.cfg)
+                if book.cash[owner] < fee and limit >= next_qty*(2*price-prices[j])+fee:
+                    diagnostics["fee_cash_shortage"] = True
+            qty = min(needed[j], lots*lot)
+            while qty:
+                order = ticket(owner, j, qty, price, method, book.cfg)
+                if purchase_fits(book,prices,needed,order,limit,reserve):
+                    book.fill(order)
+                    orders.append(order)
+                    needed[j] -= qty
+                    break
+                qty -= lot
+    return not any(needed)
+
+
+def cash_need(book, prices, needed):
+    total = 0.
+    for j, qty in enumerate(needed):
+        if qty and not book.cfg.items[j]["finance"]:
+            amount = qty*prices[j]*(1+book.cfg.Slippage)
+            total += amount + charge(j, amount, False, book.cfg)
+    return total
+
+
+def plan_sales_for_cash(account, book, bars, needed, orders, model):
+    """Search integer boxes of additional sales. Only a settled plan can win."""
+    from heapq import heappop, heappush
+    from math import ceil
+    cfg = book.cfg
+    prices = [row[0] for row in bars]
+    required = cash_need(book, prices, needed)
+    if not required:
+        return None
+    cash_only = [0 if cfg.items[j]["finance"] else q for j,q in enumerate(needed)]
+    # Do not churn to finance a fee. Respect indivisible lots per wallet
+    # and the same cash-first order as the actual purchase pass.
+    wallets = list(map(decimal,book.cash))
+    for j in purchase_order(book):
+        remaining = cash_only[j]//cfg.lots[j]
+        cost = decimal(prices[j])*(1+decimal(cfg.Slippage))*int(cfg.lots[j])
+        for owner in (ORDINARY,CREDIT):
+            take = min(remaining,int(wallets[owner]//cost))
+            remaining -= take
+            wallets[owner] -= int(take)*cost
+        if remaining:
+            break
+    else:
+        return None
+
+    mandatory = {(x["j"],x["owner"]): -x["qty"] for x in orders}
+    possible = [(j,o) for j,(p,_,paused,high,low) in enumerate(bars)
+                if not paused and low < p < high and cfg.items[j]["finance"]
+                for o in (ORDINARY,CREDIT) if book.pos[o][j] >= cfg.lots[j]]
+    units = [p*q for p,q in zip(prices,cfg.lots)]
+    nominal = dot(needed, prices)
+    cash = sum(book.cash)
+    gap = required-cash
+    facility = min(book.ceiling,cfg.FacilityLimit)-book.debt()-sum(book.locked)-book.reserved
+    slip = cfg.Slippage
+    bill = float(account.arrears())
+    debts = [sum(x[1]+x[4] for x in book.loans if x[0]==j) for j in range(cfg.n)]
+    original = {(x["j"],x["owner"]):x["amount"] for x in orders}
+    buys = {j for j,q in enumerate(needed) if q}
+    best = None
+
+    def proceeds(key, value):
+        j,o = key
+        prior = original.get(key,0.)
+        amount = value*(1-slip)
+        fee = charge(j,amount+prior,True,cfg)
+        return amount-fee+(charge(j,prior,True,cfg) if prior else 0.)
+
+    def settle(group, counts):
+        legs = mandatory.copy()
+        quantities = needed[:]
+        for key,count in zip(group,counts):
+            j,o = key
+            qty = count*cfg.lots[j]
+            quantities[j] += qty
+            legs[key] = legs.get(key,0)+qty
+        if model is not None:
+            model.audit["settlements"] += 1
+        trial = deepcopy(account)
+        result = []
+        for (j,o),qty in sorted(legs.items()):
+            leg = ticket(o,j,-qty,trade_price(prices[j],-slip),"sell",cfg)
+            if leg["fee"] > leg["amount"] + trial.cash[o]:
+                return None
+            trial.fill(leg)
+            result.append(leg)
+        if purchases(trial,prices,quantities,result):
+            return result
+
+    # For a credit-only portfolio discount d on a newly financed purchase
+    # saves d/(1+slippage) per borrowed yuan compared with buying for cash.
+    # At each discount threshold r, bound that saving by r*borrowing plus
+    # the excess on every potentially higher-discount purchase.
+    discounts = [1-h for h in cfg.haircuts]
+    rates = [d/(1+slip) if cfg.items[j]["finance"] else 0.
+             for j,d in enumerate(discounts)]
+    room = book.capacity(prices,margin_only=True)*cfg.Margin
+    loss = sum(p*q*d for p,q,d in zip(prices,needed,discounts))
+    # A sale in the ordinary wallet cannot fund the credit wallet. To
+    # reach a lower haircut the wallet first buys the cash-only lots,
+    # then the eligible lots in purchase order (including replacements).
+    # Either this prefix fits, or less than one more lot is left.
+    if (room != 0 and cfg.Margin >= 1 and nominal > cash and
+            (book.cash[ORDINARY] or any(o == ORDINARY for j,o in possible))):
+        h = min(cfg.haircuts[j] for j,q in enumerate(cash_only) if q)
+        residual = book.cash[ORDINARY]
+        prefix = set()
+        for j in purchase_order(book):
+            if cfg.haircuts[j] < h:
+                break
+            prefix.add(j)
+            value = units[j]*(1+slip)
+            residual = max(residual,value+charge(j,value,False,cfg))
+        # Outside the prefix assume even the entire holding could be
+        # sold. A lower haircut or leftover cash can benefit only this
+        # residual: extra unused cash raises borrowing by the same amount.
+        improvement = book.cash[ORDINARY]
+        for j,o in possible:
+            if o == ORDINARY:
+                value = prices[j]*book.pos[o][j]
+                improvement += max(0.,cfg.haircuts[j]-h)*value
+                if j not in prefix:
+                    residual += value
+        improvement += (h-min(cfg.haircuts))*residual
+        if (cfg.Margin-max(rates))*(nominal*(1+slip)-cash) > room-loss+improvement+.001:
+            return None
+
+    def bounds(group):
+        # Each row bounds margin required after financing the final purchase.
+        # Paying debt locks principal for the day. Never credit its reuse.
+        if room == 0 or cfg.Margin < 1 or nominal <= cash:
+            return []
+        # Ordinary cash and new loans can each spare the discount on a
+        # purchase, but never both on the same lot. Price their combined
+        # relief at r, then add the possible excess once per security.
+        # Surplus cash costs at least as much in funding as it can save.
+        mixed = bool(book.cash[ORDINARY] or any(o == ORDINARY for j,o in group))
+        relief = discounts if mixed else rates
+        result = []
+        for r in set(relief) | {0.}:
+            limit = room-loss+r*book.cash[ORDINARY]+sum(
+                p*q*(1+slip)*max(0.,rate-r) for p,q,rate in zip(prices,needed,relief))
+            coeff = [(1+slip)*max(0.,relief[j]-r)+(0. if o == CREDIT else max(0.,r-discounts[j]))
+                     for j,o in group]
+            result.append((cfg.Margin-r,limit,coeff,r if mixed else 1.))
+        if mixed:
+            result.append((cfg.Margin-max(rates),room-loss+improvement,[0.]*len(group),0.))
+        return result
+
+    offsets = [sum(discounts[j]*min(x[1],prices[j]*x[2])
+                   for x in book.loans if x[0]==j) for j in range(cfg.n)]
+
+    # Sale proceeds pay the bill before same-security loans. Raising any
+    # sale can only increase total payments. Recompute their lower bound
+    # at the low corner when a bill can redirect a mandatory sale.
+    prior_debt = [sum(x[1]+x[4] for x in account.loans if x[0]==j) for j in range(cfg.n)]
+    prior_net = [0.]*cfg.n
+    for order in orders:
+        if order["owner"] == CREDIT:
+            prior_net[order["j"]] = max(0.,order["amount"]-order["fee"])
+
+    def payments(group, amounts):
+        net = prior_net[:]
+        for key,x in zip(group,amounts):
+            if key[1] == CREDIT:
+                net[key[0]] += max(0.,proceeds(key,x))
+        due = bill
+        total = 0.
+        for amount,debt in zip(net,prior_debt):
+            total += min(amount,due+debt)
+            due = max(0.,due-amount)
+        return total
+
+    previously_paid = payments([],[])
+
+    def unsplit_possible(group, lower, widths, funding):
+        # With just one order per buy, each security must be entirely
+        # financed or entirely cash. Check all subset intervals, never
+        # assuming that cash can be split between accounts.
+        upper = lower[:]
+        for (j,o),width in zip(group,widths):
+            upper[j] += width
+        intervals = [(0.,0.)]
+        for j,value in enumerate(upper):
+            if value and cfg.items[j]["finance"]:
+                intervals += [(a+lower[j],b+value) for a,b in intervals
+                              if (a+lower[j])*(1+slip) <= facility+.001]
+        return any(b*(1+slip) >= funding-.001 for a,b in intervals)
+
+    # At least one additional sale must produce spendable cash.
+    # Relax bill allocation once across all sales, not once per leg.
+    unbilled = sum(max(0.,x-d) for x,d in zip(prior_net,prior_debt))
+    redirected = max(0.,unbilled-(sum(prior_net)-previously_paid))
+    minimum = {}
+    for key in possible:
+        j,o = key
+        balance = max(0.,prior_debt[j]-prior_net[j]) if o == CREDIT else 0.
+        value = units[j]*(book.pos[o][j]//cfg.lots[j])
+        minimum[key] = balance if value+.001 >= balance else float("inf")
+
+    def search(group, count):
+        nonlocal best
+        required_payment = 0.
+        if gap > redirected+.001:
+            required_payment = max(0.,min(minimum[k] for k in group)-bill)
+            if required_payment+nominal*(1+slip)-cash > facility+.001:
+                return
+        values = [units[j] for j,o in group]
+        owed = [debts[j] if o else 0. for j,o in group]
+        rows = bounds(group)
+        stack = [([1]*len(group), [book.pos[o][j]//cfg.lots[j] for j,o in group])]
+        while stack:
+            lo,hi = stack.pop()
+            # A redirected payment of the outstanding bill can release at
+            # most that bill elsewhere. Allow it in both optimistic bounds.
+            release = [max(0.,proceeds(k,v*h)-d) for k,v,h,d in zip(group,values,hi,owed)]
+            spare = sum(release)+bill-gap
+            if spare < -.001:
+                continue
+            for i,(v,d) in enumerate(zip(values,owed)):
+                if release[i] > spare+.001:
+                    lo[i] = max(lo[i],ceil((release[i]-spare+d-.001)/(v*(1-slip))))
+            if any(a>b for a,b in zip(lo,hi)):
+                continue
+            amounts = [v*l for v,l in zip(values,lo)]
+            total = sum(amounts)
+            paid = max(required_payment,payments(group,amounts)-previously_paid)
+            costs = 2*slip*total
+            costs += sum(x*(1-slip)-proceeds(k,x) for k,x in zip(group,amounts))
+            # One minimum fee per distinct purchase, even when all buys
+            # of a security can be combined into a single order.
+            purchases_at_low = [p*q for p,q in zip(prices,needed)]
+            for (j,o),x in zip(group,amounts):
+                purchases_at_low[j] += x
+            costs += sum(charge(j,x*(1+slip),False,cfg)
+                         for j,x in enumerate(purchases_at_low) if x)
+            funding = nominal*(1+slip)-cash+paid+costs
+            if funding > facility+.001:
+                continue
+            minimum_turnover = max(total,(gap+paid)/(1-slip))
+            if best and count == best[0][0] and minimum_turnover > best[2]+.01:
+                continue
+            if (best and (count == best[0][0] or
+                          (count+1 == best[0][0] and minimum_turnover > best[2]+.01))
+                    and not unsplit_possible(group,purchases_at_low,
+                                             [v*(h-l) for v,h,l in zip(values,hi,lo)],funding)):
+                continue
+            # Repaid loans lose the discount relief on their financed lots.
+            offset = sum(offsets[k[0]] for k,x,d in zip(group,amounts,owed)
+                         if d and proceeds(k,x) >= d+bill+.001)
+            if any(factor*funding+fraction*(costs+slip*nominal)+offset > limit+sum(
+                    c*v*h for c,v,h in zip(coeff,values,hi))+.001
+                   for factor,limit,coeff,fraction in rows):
+                continue
+            if lo != hi:
+                i = max(range(len(group)), key=lambda k: (hi[k]-lo[k])*values[k])
+                mid = (lo[i]+hi[i])//2
+                upper,lower = lo[:],hi[:]
+                upper[i],lower[i] = mid+1,mid
+                stack.extend([(upper,hi),(lo,lower)])
+                continue
+            result = settle(group,lo)
+            if result:
+                score = (len(result),round(sum(x["amount"] for x in result),2),
+                         round(sum(x["fee"] for x in result),2),
+                         tuple((x["symbol"],x["owner"],abs(x["qty"])) for x in result))
+                if best is None or score < best[0]:
+                    best = score,result,total
+
+    # Adding a sale cannot lower the minimum number of distinct orders.
+    queue = [(0,0.,(),0)]
+    while queue:
+        count,paid,group,start = heappop(queue)
+        if best and count > best[0][0]:
+            break
+        if group:
+            search(group,count)
+        for idx in range(start,len(possible)):
+            j,o = possible[idx]
+            child = group+((j,o),)
+            size = len(set(mandatory).union(child))+len(buys.union(i for i,_ in child))
+            if not best or size <= best[0][0]:
+                heappush(queue,(size,paid+(debts[j] if o else 0.),child,idx+1))
+    return best[1] if best else None
+
+
+def restriction(bar, change):
+    price,_,paused,high,low = bar
+    if change and paused:
+        return "paused"
+    if change > 0 and price >= high:
+        return "upper_limit"
+    if change < 0 and price <= low:
+        return "lower_limit"
+
+
+def lot_change(amount, weight, price, held, lot):
+    value = (amount*weight/price-held)/lot
+    if abs(value-round(value)) < 1e-8:
+        value = (Fraction(str(amount))*Fraction(str(weight))/Fraction(str(price))-int(held))/int(lot)
+    return int(value)*lot
+
+
+class TargetModel:
+    """Common budget intervals and integer sales, with one settlement policy."""
+
+    def __init__(self, account, bars, limit):
+        self.book, self.bars = account, bars
+        self.prices = [r[0] for r in bars]
+        self.cfg = cfg = account.cfg
+        self.limit = Fraction(str(limit))
+        self.held = account.quantity()
+        self.units = [p*l for p,l in zip(self.prices,cfg.lots)]
+        self.scale = [Fraction(str(w))/Fraction(str(p)) for w,p in zip(account.weights,self.prices)]
+        self.debts = [sum(x[1]+x[4] for x in account.loans if x[0]==i) for i in range(cfg.n)]
+        self.facility = max(0.,min(account.ceiling,cfg.FacilityLimit)-account.debt()
+                            -sum(account.locked)-account.reserved)
+        self.ratios = [(v.numerator,v.denominator,int(h),int(q))
+                       for v,h,q in zip(self.scale,self.held,cfg.lots)]
+        # A credit purchase must still leave nonnegative margin. Bound
+        # the relief of each legacy loan by its value before any sale.
+        self.room = account.capacity(self.prices,margin_only=True)*cfg.Margin
+        self.relief = [sum(min(x[1],self.prices[i]*x[2]) for x in account.loans if x[0]==i)
+                       for i in range(cfg.n)]
+        self.relief_rate = [min([min(x[1],self.prices[i]*x[2])/(x[1]+x[4])
+                                 for x in account.loans if x[0]==i] or [0.]) for i in range(cfg.n)]
+        self.audit = dict(ranges=0, settlements=0, tiers=0, excluded={})
+
+    def target(self, b, side=0):
+        # Exact one-sided limits, even if a jump lies between adjacent floats.
+        result = []
+        for num,den,held,lot in self.ratios:
+            raw = num*b.numerator-held*den*b.denominator
+            k,rem = divmod(abs(raw),lot*den*b.denominator)
+            if raw < 0:
+                k = -k
+            if num and not rem and k*side < 0:
+                k += side
+            result.append(k)
+        return result
+
+    def edge(self, i, k):
+        num,den,h,q = self.ratios[i]
+        return Fraction((h+k*q)*den,num)
+
+    def describe(self, lots):
+        lo, hi = Fraction(0), self.limit
+        left = right = True
+        for i,k in enumerate(lots):
+            if not self.scale[i]:
+                continue
+            a = self.edge(i,k-int(k<=0))
+            b = self.edge(i,k+int(k>=0))
+            if a >= lo:
+                left = k>0 and (a>lo or left)
+                lo = a
+            if b <= hi:
+                right = k<0 and (b<hi or right)
+                hi = b
+        if lo>hi or (lo==hi and not (left and right)):
+            raise ValueError("no common budget for selected targets")
+        self.audit.update(net_lots=lots,lower=float(lo),upper=float(hi),
+                          exact=[str(lo),str(hi)],closed=[left,right])
+        chosen = float(hi)
+        if Fraction(str(chosen))>hi or (not right and Fraction(str(chosen))==hi):
+            chosen = float(np.nextafter(chosen,-np.inf))
+        if self.target(Fraction(str(chosen)))!=lots:
+            # A scalar may not encode a singleton; the exact interval is authoritative.
+            self.audit["exact_budget"] = str((lo+hi)/2)
+            chosen = float((lo+hi)/2)
+        return chosen
+
+    def margin_short(self, changes):
+        # Relax wallet restrictions. All ordinary holdings can move to
+        # credit at par. For each yuan financed, price discount relief
+        # at r and allow any excess once on the eligible final position.
+        book,cfg = self.book,self.cfg
+        discounts = [1-h for h in cfg.haircuts]
+        room = self.room+book.cash[0]+sum(p*q*h for p,q,h in zip(self.prices,book.pos[0],cfg.haircuts))
+        if self.room == 0 or cfg.Margin < max(discounts):
+            return False
+        # Without a net credit sale, only ordinary holdings and cash
+        # can pay for non-financeable buys. At least one loan block
+        # must therefore be cleared if the following deficit is positive.
+        short = sum(max(0.,v) for i,v in enumerate(changes) if not cfg.items[i]["finance"])
+        short -= sum(book.cash)+dot(book.pos[0],self.prices)
+        bill = float(book.arrears())
+        for r in sorted(set(discounts)):
+            premium = float("inf")
+            factor = cfg.Margin-r
+            need = -sum(book.cash)
+            burden = 0.
+            for i,(change,d) in enumerate(zip(changes,discounts)):
+                ordinary = self.prices[i]*book.pos[0][i]
+                held = self.prices[i]*self.held[i]
+                # A credit sale with no net cash can only increase the
+                # amount to buy back. Its funding cost covers its relief.
+                buy = max(0.,change)
+                extra = max(0.,d-r) if cfg.items[i]["finance"] else 0.
+                cost = max(change,-ordinary)
+                sale = max(0.,-change-ordinary)*(1-cfg.Slippage)
+                pay = max(0.,sale-charge(i,sale,True,cfg)-bill)
+                loss = max(self.relief_rate[i]*pay,self.relief[i]-min(held+change,self.debts[i]-pay))
+                retain = factor*cost-extra*(buy+ordinary)+d*(change+loss)
+                # To release cash from credit, all same-symbol loans
+                # must be paid. This forfeits the old loan relief.
+                clear = factor*(change+self.debts[i])+d*(change+self.relief[i])-extra*(held+change)
+                if held-ordinary+.001 >= self.debts[i]:
+                    premium = min(premium,max(0.,clear-retain))
+                burden += min(retain,clear)
+                need += min(cost,change+self.debts[i])
+            if short > .001:
+                burden += premium
+            if need > .001 and burden > room+factor*sum(book.cash)+.001:
+                return True
+        return False
+
+    def excluded(self, lots):
+        # Smallest executable buys and largest mandatory sales for the entire box.
+        book,cfg = self.book,self.cfg
+        slip = cfg.Slippage
+        ratio = (1-slip)/(1+slip)
+        free = sum(book.cash)
+        sources = []
+        changes = []
+        owed = float(book.arrears())
+        for i,k in enumerate(lots):
+            p,_,paused,high,low = self.bars[i]
+            if restriction(self.bars[i],k):
+                k = 0
+            changes.append(k*self.units[i])
+            sell = self.units[i]*(1-slip)
+            buy = self.units[i]*(1+slip)
+            qty = max(0,-k)*cfg.lots[i]
+            if not cfg.items[i]["finance"]:
+                value = buy*k
+                free -= value+charge(i,value,False,cfg) if k>0 else sell*k
+                owed = max(0.,owed-qty*p*(1-slip))
+                continue
+            # Assign as much mandatory volume as possible to the unrestricted wallet.
+            ordinary = min(qty,book.pos[ORDINARY][i])*p*(1-slip)
+            credit = qty*p*(1-slip)-ordinary
+            n = max(0,k)
+            debt = self.debts[i]+owed
+            sources.append((i,ordinary,credit,n,buy,sell,debt))
+            owed = max(0.,owed-book.pos[CREDIT][i]*p*(1-slip))
+        # Sum the linear envelopes before imposing indivisible buybacks.
+        spare = free + ratio*self.facility
+        for i,o,c,n,b,a,d in sources:
+            spare += o+max(0.,c-d)-a*n
+        if spare < -.001:
+            return "funding"
+        available = free
+        for i,o,c,n,b,a,d in sources:
+            f = int((min(self.facility,book.available_for(i))+.001)/b)
+            v = o+a*(f-n)
+            def net(amount):
+                return amount if amount<=0 else max(0.,amount-charge(i,amount,True,cfg))
+            upper = min(net(v),book.pos[ORDINARY][i]*self.prices[i]*(1-slip))
+            if max(0.,d-c)<=spare+.001:
+                upper = max(upper,net(v+c)-d)
+            available += upper
+        if available < -.001:
+            return "cash"
+        return "margin" if self.margin_short(changes) else None
+
+    def solve(self, plan):
+        # Partition on an actual target jump. Higher subtrees have strictly
+        # greater sum(net_lots); both sides survive unless proven dominated.
+        full = self.target(self.limit)
+        stack = [(self.target(Fraction(0)),full)]
+        while stack:
+            low,high = stack.pop()
+            self.audit["ranges"] += 1
+            reason = self.excluded(low)
+            if reason:
+                counts = self.audit["excluded"]
+                counts[reason] = counts.get(reason,0)+1
+                continue
+            if low!=high:
+                i = max(range(self.cfg.n),key=lambda j:(high[j]-low[j])*self.units[j])
+                first = (low[i]+high[i]+1)//2
+                jump = self.edge(i,first if first>0 else first-1)
+                stack.append((low,self.target(jump,-1 if first>0 else 0)))
+                stack.append((self.target(jump,0 if first>0 else 1),high))
+                continue
+            self.audit["tiers"] += 1
+            orders,blocked,ok = attempt(self.book,self.bars,None,diagnostics=plan if high==full else None,
+                                        model=self,targets=high)
+            if ok:
+                self.audit["restrictions"] = [[i,restriction(self.bars[i],high[i])] for i in blocked]
+                plan.update(orders=orders,blocked=blocked,budget=self.describe(high),solution=self.audit)
+                return
+            counts = self.audit["excluded"]
+            counts["unfunded_lots"] = counts.get("unfunded_lots",0)+1
+        raise ValueError("no valid zero-budget settlement")
+
+
+def attempt(account, bars, amount, liquidate=False, topup=False, diagnostics=None, model=None, targets=None):
+    book = deepcopy(account)
+    orders, blocked = [], []
+    prices = [r[0] for r in bars]
+    needed = [0]*book.cfg.n
+    for j, held in enumerate(book.quantity()):
+        price, _, paused, high, low = bars[j]
+        lot = book.cfg.lots[j]
+        change = (targets[j]*lot if targets is not None else
+                  -held if liquidate else lot_change(amount,book.weights[j],price,held,lot))
+        if topup and change < 0:
+            continue
+        if restriction(bars[j],change):
+            blocked.append(j)
+        elif change < 0:
+            sell(book, j, -change, price, orders, liquidate, blocked)
+        elif change:
+            needed[j] = change
+    if not topup and not liquidate:
+        converted = plan_sales_for_cash(account,book,bars,needed,orders,model)
+        if converted:
+            return converted, blocked, True
+    feasible = purchases(book, prices, needed, orders, diagnostics)
+    return orders, blocked, feasible
+
+
+def due_sales(book, bars, result):
+    for j, held in enumerate(book.pos[CREDIT]):
+        need = book.maturity_amount()+book.arrears()
+        if need <= decimal(.005):
+            break
+        if not held:
+            continue
+        price, _, paused, _, low = bars[j]
+        if paused or price <= low:
+            result["blocked"].append(j)
+            continue
+        price = trade_price(price,-book.cfg.Slippage)
+        lot = book.cfg.lots[j]
+        # Net proceeds are monotone. Check the same executed price,
+        # fee and cash calculation as settlement, including odd tails.
+        low_lots,high_lots = 1,(held+lot-1)//lot
+        while low_lots < high_lots:
+            mid = (low_lots+high_lots)//2
+            leg = ticket(CREDIT,j,-mid*lot,price,"repay",book.cfg)
+            if decimal(leg["amount"])-decimal(leg["fee"]) >= need:
+                high_lots = mid
+            else:
+                low_lots = mid+1
+        order = ticket(CREDIT,j,-min(held,low_lots*lot),price,"repay",book.cfg)
+        if not book.permits_sale(order):
+            result["blocked"].append(j)
+            continue
+        if order["amount"] > order["fee"]:
+            book.fill(order)
+            result["orders"].append(order)
+
+
+def plan(account, bars, scheduled):
+    if scheduled is not None:
+        account.weights = scheduled
+    action = account.guard.action
+    prices = [r[0] for r in bars]
+    account.open(prices)
+    assets = sum(account.cash) + dot(account.quantity(), prices)
+    budget = max(0., assets + account.capacity(prices))
+    current = [p*q/budget if budget else 0. for p,q in zip(prices, account.quantity())]
+    plan = dict(opening=account.snapshot(prices), action=action, budget=budget, before=current, target=account.weights,
+                orders=[], blocked=[], reason="hold")
+    weekly = scheduled is not None or account.deferred
+    if action == "exit":
+        orders, blocked, _ = attempt(account, bars, 0, True)
+        plan.update(orders=orders, blocked=blocked, target=[0.]*account.cfg.n, reason="exit")
+    elif account.direct or account.maturing() > .005:
+        plan.update(reason="maturity", direct=account.direct, gap=account.maturing())
+        due_sales(deepcopy(account), bars, plan)
+    elif getattr(account,"pending_dates",None):
+        plan.update(reason="calendar", pending_dates=account.pending_dates)
+    elif action == "flat":
+        plan.update(target=[0.]*account.cfg.n, reason="flat")
+    elif weekly and any(account.quantity()) and action == "hold" and not account.retry and not adjust(current,account.weights,account.cfg):
+        orders, blocked, ok = attempt(account,bars,budget,topup=True,diagnostics=plan)
+        plan.update(reason="invest",orders=orders,blocked=blocked, funding_gap=not ok)
+    elif action == "restore" or account.retry or weekly:
+        plan.update(reason="rebalance",original_budget=budget)
+        TargetModel(account,bars,budget).solve(plan)
+        if plan["budget"] < budget:
+            plan["reduced_by"] = budget-plan["budget"]
+    if plan["reason"] in ("invest","rebalance"):
+        plan["unspent"] = ("blocked" if plan["blocked"] else "funding" if plan.get("reduced_by") or plan.get("funding_gap")
+                           else "target_or_lot")
+    if getattr(account,"pending_dates",None) or (plan["blocked"] and account.calendar_gap()):
+        plan["pending_dates"] = account.unknown_dates()
+    account.deferred = weekly and plan["reason"] in ("maturity","calendar")
+    if plan["reason"] == "rebalance" and (action == "restore" or account.retry):
+        plan["recovery"] = True
+    if plan["reason"] not in ("maturity","calendar"):
+        account.retry = bool(plan.get("recovery") and plan["blocked"])
+    return plan
+
+
+def independent_sale(book, orders, leg):
+    """After shortfall never submit a round-trip sale or spend pending cash."""
+    j,owner = leg["j"],leg["owner"]
+    return (leg["qty"] < 0 and book.pos[owner][j] >= -leg["qty"]
+            and leg["amount"]+book.cash[owner] >= leg["fee"]
+            and not any(x["j"]==j and x["qty"]>0 for x in orders))
+
+
+def reconcile_recovery(book, plan, rejected):
+    if plan.get("recovery") and rejected:
+        book.retry = True
+
+
+METHODS = {"sell":"卖出", "repay":"卖券还款", "ordinary":"现金买入",
+           "collateral":"担保品买入（现金）", "finance":"融资买入"}
+
+
+def announced_splits(codes, day, signal_day, announcements):
+    # Only the published schedule can inform an estimate. A later resumption
+    # changes the execution date, never the schedule known at an earlier close.
+    schedule = announcements.get(day, {})
+    ratios = []
+    for code in codes:
+        released, ratio = schedule.get(code, (None, 1))
+        ratios.append(ratio if released and released < signal_day else 1)
+    return ratios
+
+
+def preview(book, signal, closes, next_day, weekly, splits):
+    if not next_day:
+        return None
+    copy = deepcopy(book)
+    copy.begin(next_day, splits)
+    prices = [float(price)/float(ratio) for price,ratio in zip(closes, splits)]
+    bars = [[price, None, False, float("inf"), 0.] for price in prices]
+    result = plan(copy, bars, weekly)
+    if book.last is not None and not (result["orders"] or result["blocked"] or result["reason"] in ("exit","maturity","calendar")
+            or book.guard.action == "restore" or copy.paid != book.paid):
+        return None
+    result.update(direct=copy.direct, maturity_due=copy.direct+copy.maturing(), signal_date=signal["day"], trade_date=next_day,
+                  interest_due=sum(copy.due)-sum(book.paid))
+    result["notice"] = notice(copy, result, prices)
+    return result
+
+
+def notice(book, result, prices):
+    budget = result["budget"]
+    before = book.quantity()
+    due_before = book.due[1]
+    before_debt = book.debt()+book.direct_principal
+    lines = ["M09 模拟计划 %s → %s，按收盘估算，开盘复核" %
+             (result["signal_date"], result["trade_date"]), "可部署 %.2f元" % budget]
+    if result.get("pending_dates"):
+        lines.append("还款日历待确认，暂停相关操作 "+",".join(result["pending_dates"]))
+    if result["maturity_due"]:
+        lines.append("到期本息 %.2f元 信用户直接还款 %.2f元" % (result["maturity_due"], result["direct"]))
+    accounts = ("普通", "信用")
+    cash = [0.,0.]
+    borrowed = 0.
+    for n, leg in enumerate(result["orders"], 1):
+        owner, method = leg["owner"], leg["method"]
+        lines.append("%d %s %s %s%s %d股/份 %.2f元" % (
+            n, accounts[owner], METHODS[method], leg["symbol"][:6], book.cfg.items[leg["j"]]["name"],
+            abs(leg["qty"]), leg["amount"]))
+        if method == "finance":
+            borrowed += leg["amount"]
+        elif leg["qty"] > 0:
+            cash[owner] += leg["amount"]
+        book.fill(leg)
+    for owner in (0,1):
+        if not any(x["owner"]==owner for x in result["orders"]):
+            lines.append(accounts[owner]+"账户无交易")
+    holdings = []
+    def label(amount):
+        percent = "%.2f%%" % (100*amount/budget) if budget else "占比不适用"
+        return "%.2f元(%s)" % (amount,percent)
+    for j, quantity in enumerate(book.quantity()):
+        current, after = before[j]*prices[j], quantity*prices[j]
+        target = budget*result["target"][j]
+        holdings.append(dict(code=book.cfg.codes[j], current=current, after=after, target=target,
+                             weight=result["target"][j], expected=after/budget if budget else None))
+        lines.append("%s %s→%s 目标%s" % (book.cfg.items[j]["name"],label(current),label(after),label(target)))
+    result["interest_due"] += book.due[1]-due_before
+    principal = max(0.,before_debt+borrowed-book.debt())
+    lines.append("普通/信用现金买入 %.2f/%.2f元 付息应付%.2f元 还款%.2f元 新借%.2f元 余额%.2f元" %
+                 (cash[0], cash[1], result["interest_due"], principal,
+                  borrowed, book.debt()))
+    return dict(text="\n".join(lines), principal=principal, interest_due=result["interest_due"], holdings=holdings, target_weights=result["target"],
+                target_values=[h["target"] for h in holdings], pool=list(book.cfg.codes),
+                portfolio_total_value=budget, orders=result["orders"])

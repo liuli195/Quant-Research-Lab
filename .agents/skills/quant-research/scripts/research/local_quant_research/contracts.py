@@ -159,6 +159,26 @@ class PreparedStrategy:
     context: object
 
 
+class CashOrder(NamedTuple):
+    column: int
+    size: float
+    price: float
+    commission: float
+    minimum: float
+    extra_rate: float
+
+
+class CashAdjustment(NamedTuple):
+    amount: float
+
+
+def execute_shared_cash(closes, initial, max_orders, next_order, on_fill, on_close):
+    """One shared wallet. Callbacks receive day and order indices, never engine state."""
+    from .vectorbt_runtime import run_shared_cash
+
+    run_shared_cash(closes, initial, max_orders, next_order, on_fill, on_close)
+
+
 class ExecutionLedger(Protocol):
     @property
     def orders(self) -> np.ndarray: ...

@@ -610,3 +610,15 @@ def test_primary_and_followup_programs_use_the_same_runtime_entry() -> None:
     assert isinstance(final, ExecutionRun)
     assert primary.trace["count"][0] == 1
     assert final.trace["count"][0] == 1
+
+
+def test_shared_cash_partial_crosses_commission_floor():
+    from scripts.research.local_quant_research.contracts import CashOrder, execute_shared_cash
+
+    def order(day, index):
+        return None if index else CashOrder(0, 500., 10., .002, 5., 0.)
+
+    fills = []
+    execute_shared_cash(np.array([[10.]]), 1005., 1, order,
+                        lambda *args: fills.append(args), lambda *args: None)
+    assert fills == [(0, 100., 10., 5., None)]

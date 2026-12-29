@@ -634,3 +634,13 @@ def test_paid_log_download_requires_explicit_confirmation(
         == 4
     )
     assert "confirmation_required" in capsys.readouterr().out
+
+@pytest.mark.parametrize("side",["source","platform"])
+def test_invalid_terminal_value(side):
+    from joinquant_sync.archive import AttributionIncomplete, validate_attribution
+    final=dict(total_value=1.,cash=0.)
+    source=dict(final,token="x",seq=2,event="run_end")
+    (source if side=="source" else final)["cash"]=float("nan")
+    with pytest.raises(AttributionIncomplete,match="final balance"):
+        validate_attribution([b'{"token":"x","seq":1,"event":"run_start"}',
+                              json.dumps(source).encode()],"done",True,expected_final_balance=final)
