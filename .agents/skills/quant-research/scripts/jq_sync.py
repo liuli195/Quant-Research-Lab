@@ -335,7 +335,7 @@ def main(argv: list[str] | None = None) -> int:
         manifest = path / "manifest.json" if path.is_dir() else path
         print(
             json.dumps(
-                query_rows(manifest, args.dataset, args.limit, args.offset),
+                query_rows(manifest, args.dataset, args.limit, getattr(args, "offset", 0)),
                 ensure_ascii=False,
                 default=str,
             )
