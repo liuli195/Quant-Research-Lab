@@ -1,4 +1,5 @@
 """Portable M09 rules. Only numpy and the standard library are required."""
+from bisect import bisect_right
 from copy import deepcopy
 from datetime import date, timedelta
 
@@ -104,6 +105,39 @@ def ticket(owner, j, qty, price, method, cfg=DEFAULT):
                 price=price, amount=value, fee=charge(j, value, qty < 0, cfg))
 
 
+def validate_releases(releases):
+    from datetime import datetime
+    seen = set()
+    for entry in releases:
+        stamp = entry["known_at"]
+        dates = entry["days"]
+        if (not entry["source"] or stamp in seen or not dates or
+                datetime.strptime(stamp,"%Y-%m-%dT%H:%M").strftime("%Y-%m-%dT%H:%M")!=stamp or
+                sorted(set(dates))!=dates or dates[-1]>entry["through"]):
+            raise ValueError("invalid calendar evidence")
+        for value in dates+[entry["through"]]:
+            if date(*map(int,value.split("-"))).isoformat()!=value:
+                raise ValueError("invalid session date")
+        seen.add(stamp)
+
+
+def calendar_view(days, releases, day, opening):
+    # Only observed sessions are facts. Future sessions require a dated publication.
+    stamp = day + ("T09:30" if opening else "T15:30")
+    past = tuple(days[:bisect_right(days, day)])
+    if not past or past[-1] != day:
+        raise ValueError("missing observed trading day")
+    eligible = [v for v in releases if v["known_at"] <= stamp and v["through"] >= day]
+    if not eligible:
+        return past, dict(source="observed", known_at=stamp, through=day)
+    version = max(eligible, key=lambda v:v["known_at"])
+    dates = version["days"]
+    if not version["source"] or not dates or dates[-1] > version["through"]:
+        raise ValueError("invalid calendar release")
+    return past + tuple(dates[bisect_right(dates,day):]), {
+        k:version[k] for k in ("source","known_at","through")}
+
+
 class Accounts:
     """Virtual ownership. Real trades are never an input."""
     def __init__(self, ordinary=None, limits=None, cfg=DEFAULT, calendar=()):
@@ -185,7 +219,7 @@ class Accounts:
         margin = collateral - debt*self.cfg.Margin - (self.interest[1] - self.paid[1])
         ratio = self.ratio(prices)
         # Monthly arrears already reduce margin. Keep the maturity block.
-        if self.maturing() > .005:
+        if self.maturing() > .005 or getattr(self,"pending_dates",None):
             return 0.
         if self.frozen or (ratio is not None and ratio <= self.cfg.Warning):
             return 0.
@@ -197,13 +231,24 @@ class Accounts:
     def available_for(self, j):
         return max(0., self.caps[j]-self.locked[j]-sum(x[1] for x in self.loans if x[0] == j))
 
-    def maturity(self):
+    def use_calendar(self, observed, releases, day, opening):
+        calendar, evidence = calendar_view(observed, releases, day, opening)
+        if self.calendar != calendar:
+            self.calendar = calendar
+            for loan in self.loans:
+                loan[3] = self.maturity(date(*map(int,loan[5].split("-"))))
+        self.pending_dates = []
+        self.evidence = evidence
+        return evidence
+
+    def maturity(self, origin=None):
         # Roll calendar months first, then consult only the exchange calendar.
         import calendar
         from bisect import bisect_left
-        y, m = divmod(self.last.month - 1 + self.cfg.Months, 12)
-        y, m = self.last.year + y, m + 1
-        day = date(y, m, min(self.last.day, calendar.monthrange(y, m)[1])).isoformat()
+        origin = origin or self.last
+        y, m = divmod(origin.month - 1 + self.cfg.Months, 12)
+        y, m = origin.year + y, m + 1
+        day = date(y, m, min(origin.day, calendar.monthrange(y, m)[1])).isoformat()
         i = bisect_left(self.calendar, day)
         return self.calendar[i] if i < len(self.calendar) else day
 
@@ -217,18 +262,56 @@ class Accounts:
             return 0.
         i = bisect_left(self.calendar, self.last.isoformat())
         if self.calendar_gap() and i+self.cfg.LeadDays >= len(self.calendar):
+            if not hasattr(self,"evidence"):
+                raise ValueError("insufficient calendar for early repayment")
+            self.pending_dates = [x[3] for x in self.loans if x[3]>self.calendar[-1]]
+        if not self.calendar:
             raise ValueError("insufficient calendar for early repayment")
         cutoff = self.calendar[min(i + self.cfg.LeadDays, len(self.calendar)-1)]
         return sum(x[1]+x[4] for x in self.loans if x[3] <= cutoff)
 
-    def repay(self, j, proceeds, *, ordinary=False):
+    def repayment_order(self, j, proceeds, ordinary=False, partial=False):
         near = (self.last + timedelta(days=30)).isoformat()
-        if not ordinary and any(x[3] <= near and
-                                (not self.calendar or x[3] > self.calendar[-1]) for x in self.loans):
+        ordered = sorted(self.loans,key=lambda x:x[3])
+        if not ordinary and j is not None and proceeds > 0:
+            # In date order only a prefix can fall inside the 30-day window.
+            end = min(near,self.calendar[-1]) if self.calendar else ""
+            known = sum(x[3] <= end for x in ordered)
+            possible = sum(x[3] <= near for x in ordered)
+            def priority(k):
+                rest = ordered[k:]
+                return ordered[:k]+[x for x in rest if x[0]==j]+[x for x in rest if x[0]!=j]
+            def allocation(seq):
+                remaining = proceeds
+                paid = [] if partial else {}
+                for loan in seq:
+                    if remaining <= 0:
+                        break
+                    part = min(remaining, loan[1]+loan[4])
+                    if partial:
+                        paid.append((id(loan),part))
+                    else:
+                        paid[id(loan)] = part
+                    remaining -= part
+                return paid
+            choices = [priority(k) for k in range(known,possible+1)
+                       if k==0 or k==len(ordered) or ordered[k-1][3]!=ordered[k][3]]
+            if len(choices)>1 and any(allocation(seq)!=allocation(choices[0]) for seq in choices[1:]):
+                return None
+            ordered = choices[0]
+        return ordered
+
+    def permits_sale(self, order):
+        if order["method"] != "repay" or not self.calendar_gap():
+            return True
+        net = order["amount"]-order["fee"]-max(0.,self.due[1]-self.paid[1])
+        return self.repayment_order(order["j"],net,partial=True) is not None
+
+    def repay(self, j, proceeds, *, ordinary=False):
+        ordered = self.repayment_order(j,proceeds,ordinary)
+        if ordered is None:
             raise ValueError("insufficient calendar for repayment priority")
-        def priority(loan):
-            return (0 if loan[3] <= near else 1 if loan[0] == j else 2, loan[3])
-        for loan in sorted(self.loans, key=priority):
+        for loan in ordered:
             if proceeds <= 0:
                 break
             if ordinary and loan[0] != j:
@@ -386,15 +469,18 @@ class Accounts:
                     drawdown=1-self.nav/self.guard.peak, arrears=self.due[1]-self.paid[1])
 
 
-def sell(book, j, quantity, price, orders, liquidate=False):
+def sell(book, j, quantity, price, orders, liquidate=False, blocked=None):
     for owner in ((1,0) if book.debt() else (0,1)):
         lots = min(quantity, book.pos[owner][j])
         if lots:
             method = "repay" if liquidate and owner and book.debt() else "sell"
             order = ticket(owner, j, -lots, price*(1-book.cfg.Slippage), method, book.cfg)
+            quantity -= lots
+            if not book.permits_sale(order):
+                blocked.append(j)
+                continue
             book.fill(order)
             orders.append(order)
-            quantity -= lots
 
 
 def purchase_order(book):
@@ -766,7 +852,7 @@ def attempt(account, bars, amount, liquidate=False, topup=False, diagnostics=Non
         if change and (paused or (change > 0 and price >= high) or (change < 0 and price <= low)):
             blocked.append(j)
         elif change < 0:
-            sell(book, j, -change, price, orders, liquidate)
+            sell(book, j, -change, price, orders, liquidate, blocked)
         elif change:
             needed[j] = change
     if not topup and not liquidate:
@@ -794,6 +880,9 @@ def due_sales(book, bars, result):
         while qty < held and qty*price-charge(j, qty*price, True, book.cfg) < need:
             qty = min(held, qty+lot)
         order = ticket(CREDIT, j, -qty, price, "repay", book.cfg)
+        if not book.permits_sale(order):
+            result["blocked"].append(j)
+            continue
         if order["amount"] > order["fee"]:
             book.fill(order)
             result["orders"].append(order)
@@ -817,6 +906,8 @@ def plan(account, bars, scheduled):
     elif account.direct or account.maturing() > .005:
         plan.update(reason="maturity", direct=account.direct, gap=account.maturing())
         due_sales(deepcopy(account), bars, plan)
+    elif getattr(account,"pending_dates",None):
+        plan.update(reason="calendar", pending_dates=account.pending_dates)
     elif action == "flat":
         plan.update(target=[0.]*account.cfg.n, reason="flat")
     elif weekly and any(account.quantity()) and action == "hold" and not account.retry and not adjust(current,account.weights,account.cfg):
@@ -839,7 +930,9 @@ def plan(account, bars, scheduled):
     if plan["reason"] in ("invest","rebalance"):
         plan["unspent"] = ("blocked" if plan["blocked"] else "funding" if plan.get("reduced_by") or plan.get("funding_gap")
                            else "target_or_lot")
-    account.deferred = weekly and plan["reason"] == "maturity"
+    if getattr(account,"pending_dates",None) or (plan["blocked"] and account.calendar_gap()):
+        plan["pending_dates"] = [x[3] for x in account.loans if x[3]>account.calendar[-1]]
+    account.deferred = weekly and plan["reason"] in ("maturity","calendar")
     if plan["reason"] == "rebalance" and (action == "restore" or account.retry):
         plan["recovery"] = True
     if plan["reason"] != "maturity":
@@ -872,7 +965,7 @@ def preview(book, signal, closes, next_day, weekly, splits):
     prices = [float(price)/float(ratio) for price,ratio in zip(closes, splits)]
     bars = [[price, None, False, float("inf"), 0.] for price in prices]
     result = plan(copy, bars, weekly)
-    if book.last is not None and not (result["orders"] or result["blocked"] or result["reason"] in ("exit","maturity")
+    if book.last is not None and not (result["orders"] or result["blocked"] or result["reason"] in ("exit","maturity","calendar")
             or book.guard.action == "restore" or copy.paid != book.paid):
         return None
     result.update(direct=copy.direct, maturity_due=copy.direct+copy.maturing(), signal_date=signal["day"], trade_date=next_day,
@@ -888,6 +981,8 @@ def notice(book, result, prices):
     before_debt = book.debt()+book.direct_principal
     lines = ["M09 模拟计划 %s → %s，按收盘估算，开盘复核" %
              (result["signal_date"], result["trade_date"]), "可部署 %.2f元" % budget]
+    if result.get("pending_dates"):
+        lines.append("还款日历待确认，暂停相关操作 "+",".join(result["pending_dates"]))
     if result["maturity_due"]:
         lines.append("到期本息 %.2f元 信用户直接还款 %.2f元" % (result["maturity_due"], result["direct"]))
     accounts = ("普通", "信用")

@@ -5,6 +5,7 @@ import pytest
 from test_allocation import allocation
 from test_gold import LOCAL, cli
 from test_guard import snapshot
+from test_m09_execution import calendar_args
 from test_multiyear import START
 
 pytestmark = [pytest.mark.real, pytest.mark.parametrize("allocation", ["curve_stock"], indirect=True)]
@@ -28,7 +29,7 @@ def test_pool(allocation):
         selected, out = root/f"{i}.json", root/f"run{i}.json"
         cli(root, *expand, "--select", f"case-{i}", "--out", selected)
         cli(root, LOCAL, "guard-run", "--snapshot", data, "--start", START,
-            "--until", "2024-01-05", "--m09", "--scenario", selected, "--out", out)
+            "--until", "2024-01-05", "--m09", *calendar_args(root), "--scenario", selected, "--out", out)
         report = cli(root, LOCAL, "guard-read", "--source", out)
         assert len(report["config"]["universe"]) == 5
         assert "159985.XSHE" not in report["config"]["universe"]
@@ -43,7 +44,7 @@ def test_warmup(allocation):
     def first(mode):
         out = root/(mode+".json")
         cli(root, LOCAL, "guard-run", "--snapshot", data, "--start", START,
-            "--until", "2024-01-05", mode, "--out", out)
+            "--until", "2024-01-05", mode, *(calendar_args(root) if mode=="--m09" else []), "--out", out)
         return json.loads(out.read_bytes())["daily"][0]
     actual, expected = first("--m09"), first("--m09-signals")
     for field in ("value","weights","target"):
@@ -65,7 +66,7 @@ def test_warmup(allocation):
 def single(root, data, end, name="sample", *args):
     out = root / (name+".json")
     cli(root, LOCAL, "guard-run", "--snapshot", data, "--start", START,
-        "--until", end, "--m09", "--out", out, *args)
+        "--until", end, "--m09", *calendar_args(root), "--out", out, *args)
     return json.loads(out.read_bytes())["daily"]
 
 
@@ -140,8 +141,17 @@ def test_contracts(allocation, repo_root, monkeypatch):
     b.calendar = b.calendar[:2]
     with pytest.raises(ValueError, match="calendar"):
         b.maturing()
-    with pytest.raises(ValueError, match="priority"):
-        b.repay(2, 90)
+    assert b.repay(2, 90) == 0
+    for month, trade, first_due in ((10,11,15),(17,18,22)):
+        b = m09.Accounts(calendar=["2026-12-%02d"%i for i in (month,trade,first_due,29)])
+        b.begin("2026-12-%02d"%trade, [])
+        b.loans = [[j,v,100,d,0.,"2026-06-29"] for j,v,d in (
+            (1,100.,"2026-12-%02d"%first_due),(2,500.,"2026-12-29"),
+            (3,100.,"2027-01-06"),(4,100.,"2027-01-07"))]
+        assert b.repay(4,150.)==0 and b.loans[0][1]==450
+        with pytest.raises(ValueError,match="priority"):
+            b.repay(4,500.)
+        assert b.loans[0][1]==450
 
 
 def test_reinvest(allocation):
@@ -304,7 +314,7 @@ def test_catalog(allocation,repo_root,monkeypatch):
                "RebalanceThreshold":"2024-02-02","SettlementDay":"2024-02-02",
                "FastWindow":"2024-04-30","SlowWindow":"2024-04-30",
                "Stamp":"2024-02-02"}.get(name,"2024-01-03")
-        request = dict(m09="accounts",scenario=json.loads(src.read_bytes()),ordinary=None,limits={},
+        request = dict(m09="accounts",releases=json.loads(calendar_args(root)[1].read_bytes()),scenario=json.loads(src.read_bytes()),ordinary=None,limits={},
                        start=START,until=end,snapshot=source)
         out = root/(name+".result.json")
         guard_cli.save(out,m09_local.run(request))
@@ -449,7 +459,7 @@ def test_split_flow(allocation,repo_root,monkeypatch,price,threshold,action):
         "--select","case-1","--out",case)
     out = root/"split.json"
     cli(root,LOCAL,"guard-run","--snapshot",snapshot(root),"--start","2024-01-04","--until","2024-01-09",
-        "--m09","--scenario",case,"--out",out)
+        "--m09",*calendar_args(root),"--scenario",case,"--out",out)
     rows = json.loads(out.read_bytes())["daily"]
     host = Host(repo_root,monkeypatch)
     host.callbacks["open"].__globals__["SCENARIO"] = json.loads(case.read_bytes())

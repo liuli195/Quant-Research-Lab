@@ -12,6 +12,19 @@ def selected_market(request, cfg):
     data = guard_engine.open_snapshot(source, root=guard_engine.project_root()/".local/market-data")
     days = sorted({str(r["date"]) for r in data.rows})
     start, stop = days.index(request["start"]), days.index(request["until"])+1
+    releases = request.get("releases", [])
+    m09.validate_releases(releases)
+    # Delay the first purchase until there is evidence for a prior close plan.
+    if start:
+        while start < stop:
+            known, evidence = m09.calendar_view(days,releases,days[start-1],False)
+            if len(known)>start:
+                if known[start] != days[start]:
+                    raise ValueError("first planned session disagrees with observed day")
+                break
+            start += 1
+        if start == stop:
+            raise ValueError("missing published calendar for first plan")
     if stop <= start:
         raise ValueError("empty interval")
     view = SimpleNamespace(rows=[r for r in data.rows if r["security"] in cfg.codes],
@@ -48,7 +61,7 @@ def selected_market(request, cfg):
         if not bars[i,:,2].any():
             history = np.append(history,i)
     return SimpleNamespace(dates=dates[start:stop], bars=bars[start:stop], units=units[:stop-start],
-                           claims=claims[claims[:,1]<stop-start], calendar=days, start=start,
+                           claims=claims[claims[:,1]<stop-start], calendar=days, releases=releases, start=start,
                            first_split=first_split, prior=bars[start-1,:,1]), rows
 
 
@@ -88,6 +101,8 @@ def run(request):
     fields = {"m09", "snapshot", "start", "until"}
     if accounts:
         fields.update(("ordinary", "limits"))
+    if accounts and "releases" in request:
+        fields.add("releases")
     if accounts and "scenario" in request:
         fields.add("scenario")
     if set(request) != fields or request["m09"] not in ("signals", "accounts"):
@@ -136,6 +151,8 @@ class _Execution:
         if not call_idx:
             split = units[i]/units[i-1] if i else np.ones(cfg.n)
             row["previous_paid"] = book.paid[1]
+            if hasattr(market,"releases"):
+                row["open_calendar"] = book.use_calendar(market.calendar,market.releases,row["day"],True)
             book.begin(row["day"], split)
             row["plan"] = m09.plan(book, market.bars[i].tolist(), row["scheduled"])
             row["orders"] = []
@@ -192,6 +209,15 @@ class _Execution:
             raise ValueError("cash mismatch")
 
         next_row = rows[i+1] if i+1 < len(rows) else None
+        if hasattr(market,"releases"):
+            day = rows[i]["day"]
+            rows[i]["calendar"] = book.use_calendar(market.calendar,market.releases,day,False)
+            tomorrow = market.start+i+1
+            if len(book.calendar)<=tomorrow:
+                rows[i]["calendar_warning"] = "missing next session"
+                next_row = None
+            elif next_row and book.calendar[tomorrow]!=next_row["day"]:
+                raise ValueError("planned session disagrees with observed day")
         rows[i]["quotes"] = market.bars[i].tolist()
         rows[i]["preview"] = (m09.preview(book, rows[i], market.bars[i,:,1].tolist(),
                                           next_row["day"], next_row["scheduled"], units[i+1]/units[i])
@@ -209,6 +235,8 @@ def execute(market, rows, ordinary, limits, cfg):
                                                    payment, float(amount)))
     units = market.units
     prior = market.calendar[market.start-1]
+    if hasattr(market,"releases"):
+        rows[0]["initial_calendar"] = book.use_calendar(market.calendar,market.releases,prior,False)
     rows[0]["initial"] = m09.preview(book, dict(day=prior), market.prior, rows[0]["day"],
                                      rows[0]["scheduled"], market.first_split)
 
@@ -216,7 +244,7 @@ def execute(market, rows, ordinary, limits, cfg):
     # Cash and credit are constrained by the virtual subaccounts before order submission.
     execute_shared_cash(np.tile(market.bars[:,:,1]*units,(1,2)),cfg.cash+cfg.FacilityLimit,
                         len(rows)*(cfg.n*5+1),handlers.order,handlers.fill,handlers.close)
-    return dict(kind="M09-accounts/3", config=cfg.data, parameters=cfg.describe(), daily=rows,
+    return dict(kind="M09-accounts/4", config=cfg.data, parameters=cfg.describe(), daily=rows,
                 summary=summary(rows,cfg,market.calendar))
 
 

@@ -109,6 +109,8 @@ def funding_amount(scheme):
 
 
 def run(args):
+    if args.calendar is not None and args.m09 != "accounts":
+        raise ValueError("calendar needs M09 accounts")
     if args.scenario is not None and (args.m09 != "accounts" or args.ordinary is not None or args.limits is not None):
         raise ValueError("M09 scenario cannot be combined with overrides")
     if (args.ordinary is not None or args.limits is not None) and args.m09 != "accounts":
@@ -127,6 +129,9 @@ def run(args):
                         or not isinstance(config.get("scenario_id"), str) or not config["scenario_id"]):
                     raise ValueError("expected selected M09 scenario")
                 request["scenario"] = config
+            if args.calendar is not None:
+                from .delivery import read
+                request["releases"] = read(args.calendar)
             request["ordinary"] = args.ordinary
             request["limits"] = {} if args.limits is None else args.limits
         result = diagnostic(request)
@@ -282,9 +287,9 @@ def replay_single(data):
 
 def inspect(args):
     data = verified(args.source)
-    if data.get("kind") in ("M09-accounts/1", "M09-accounts/2") and args.action == "guard-read":
+    if data.get("kind") in ("M09-accounts/1", "M09-accounts/2", "M09-accounts/3") and args.action == "guard-read":
         return dict(data, legacy=True, verified=False)
-    if data.get("kind") in ("M09-index/1", "M09-signals/1", "M09-accounts/3"):
+    if data.get("kind") in ("M09-index/1", "M09-signals/1", "M09-accounts/4"):
         if digest(replay_single(data)) != digest(data):
             raise ValueError("index replay mismatch")
         return data if args.action == "guard-read" else {"verified": True, "summary": data["summary"]}
@@ -321,6 +326,7 @@ def register_guard(commands):
     source.add_argument("--broker", type=int)
     source.add_argument("--m09", dest="m09", action="store_const", const="accounts")
     cmd.add_argument("--scenario", type=Path)
+    cmd.add_argument("--calendar", type=Path)
     cmd.add_argument("--ordinary", type=int)
     cmd.add_argument("--limits", type=json.loads)
     source.add_argument("--m09-signals", dest="m09", action="store_const", const="signals")

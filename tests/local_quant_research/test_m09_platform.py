@@ -70,9 +70,12 @@ class Host:
         return result
 
     def call(self, day, time):
+        self.callbacks[time].__globals__["SESSION_RELEASES"] = getattr(self, "releases", [
+            dict(known_at="2000-01-01T00:00",source="fixture",through=self.g.calendar[-1],
+                 days=self.g.calendar)])
         self.context.current_dt = dt.datetime.combine(pd.Timestamp(day).date(),
             dt.time(9,30) if time == "open" else dt.time(15,30))
-        if not self.g.audit_count:
+        if not self.g.audit_count and not getattr(self.g,"activation",None):
             self.callbacks[time].__globals__["JQ_ORIGINAL_START"] = day
         self.callbacks[time](self.context)
 
@@ -840,3 +843,33 @@ def test_profile_kind():
     assert OfflineProfile.kind("invest",False,True)=="weekly"
     assert OfflineProfile.kind("rebalance",True,False)=="complex"
     assert OfflineProfile.kind("hold",False,False)=="daily"
+
+def test_calendar_known_at_close(repo_root, monkeypatch):
+    host = Host(repo_root, monkeypatch)
+    host.releases = [dict(source="dated", known_at="2025-12-30T10:00",
+                          through="2026-01-06", days=["2025-12-31","2026-01-05","2026-01-06"])]
+    host.prepare("2025-12-30")
+    assert host.g.forecast is None and host.g.next_day is None
+    host.call("2025-12-30","open")
+    assert not host.orders
+    host.call("2025-12-30","15:30")
+    assert host.g.forecast["trade_date"]=="2025-12-31"
+    host.call("2025-12-31","open")
+    assert host.orders
+
+def test_unknown_repay_order_keeps_independent_exit(repo_root,monkeypatch):
+    h=Host(repo_root,monkeypatch)
+    h.prepare("2025-12-30")
+    h.releases=[dict(source="partial",known_at="2025-12-30T09:00",
+                     days=["2025-12-30","2025-12-31"],through="2025-12-31")]
+    b=h.g.book
+    b.guard.action="exit"
+    b.cash=[0.,0.]
+    b.pos[0][0]=100
+    b.pos[1][2]=100
+    b.loans=[[1,1500.,0,"2026-01-05",0.,"2025-07-05"],
+             [2,1500.,100,"2026-01-06",0.,"2025-07-06"]]
+    h.call("2025-12-30","open")
+    assert h.g.plan["blocked"]==[2]
+    assert h.g.plan["pending_dates"]==["2026-01-05","2026-01-06"]
+    assert [o["j"] for o in h.g.plan["orders"]]==[0]

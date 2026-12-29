@@ -86,10 +86,20 @@ def check_total_path(rows):
     assert sold and collected and cleared
 
 
+def calendar_args(root):
+    import csv,json
+    with (root/"prices.csv").open(encoding="utf-8-sig") as stream:
+        days=sorted({r["date"] for r in csv.DictReader(stream)})
+    path=root/"known.json"
+    path.write_text(json.dumps([dict(source="fixture",known_at="2000-01-01T00:00",
+                                      days=days,through=days[-1])]))
+    return ["--calendar",path]
+
+
 def run(root, source, mode, *options, end="2024-06-28"):
     out = root / (mode + ".json")
     cli(root, LOCAL, "guard-run", "--snapshot", source, "--start", START,
-        "--until", end, mode, *options, "--out", out)
+        "--until", end, mode, *(calendar_args(root) if mode=="--m09" else []), *options, "--out", out)
     return cli(root, LOCAL, "guard-read", "--source", out)
 
 
@@ -237,13 +247,13 @@ def test_same_market(market, repo_root, monkeypatch,ceiling):
     host.callbacks["open"].__globals__["order"] = simulated
     start=perf_counter()
     cli(root,LOCAL,"guard-run","--snapshot",source,"--start",START,"--until","2026-11-24",
-        "--m09","--scenario",selected,"--out",root/"--m09.json")
+        "--m09",*calendar_args(root),"--scenario",selected,"--out",root/"--m09.json")
     elapsed=perf_counter()-start
     started_read = perf_counter()
     report=cli(root,LOCAL,"guard-read","--source",root/"--m09.json")
     read = perf_counter()-started_read
     rows=report["daily"]
-    assert report["kind"]=="M09-accounts/3"
+    assert report["kind"]=="M09-accounts/4"
     metrics=report["summary"]
     assert metrics["net_return"]==pytest.approx(rows[-1]["account"]["performance_value"]-1)
     from datetime import date

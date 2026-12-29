@@ -8,6 +8,7 @@ import m09
 START = "2023-06-13"
 SCENARIO = globals().get("SCENARIO", {})
 LIMITS = {}
+SESSION_RELEASES = globals().get("SESSION_RELEASES", [])
 # Verified snapshot 1306b008c, (security code, register, ex, payment, per share).
 # Extend before a later distribution. Never infer cash from a price gap.
 DIVIDENDS = [
@@ -35,6 +36,7 @@ def initialize(context):
                                  open_commission=cfg.Commission, close_commission=cfg.Commission,
                                  min_commission=cfg.Minimum), type=asset)
         set_slippage(PriceRelatedSlippage(2*cfg.Slippage), type=asset)
+    m09.validate_releases(SESSION_RELEASES)
     g.forecast = None
     g.sequence, g.sent, g.outbox = 0, set(), {}
     g.audit_failed, g.audit_hash = False, b""
@@ -45,6 +47,8 @@ def initialize(context):
     g.previous = g.previous_day = g.next_day = g.weekly = None
     g.opened = g.closed = None
     g.calendar = [str(d)[:10] for d in get_all_trade_days() if str(d)[:10] >= START]
+    g.activation = None
+    g.published = set()
     run_daily(deliver, time="15:40", reference_security="000300.XSHG")
     run_daily(on_open, time="open", reference_security="000300.XSHG")
     run_daily(on_close, time="15:30", reference_security="000300.XSHG")
@@ -103,16 +107,33 @@ def splits(day):
     return [SPLITS.get(day, {}).get(code,1) for code in g.cfg.codes]
 
 
-def next_session(day):
-    i = bisect_right(g.calendar,day)
-    return g.calendar[i] if i < len(g.calendar) else None
+def refresh_calendar(book, day, opening=False):
+    if getattr(g,"release_count",0)!=len(SESSION_RELEASES):
+        m09.validate_releases(SESSION_RELEASES)
+        g.release_count = len(SESSION_RELEASES)
+    if day > g.calendar[-1]:
+        g.calendar = [str(d)[:10] for d in get_all_trade_days() if str(d)[:10] >= START]
+    evidence = book.use_calendar(g.calendar, SESSION_RELEASES, day, opening)
+    if not opening:
+        i = bisect_right(book.calendar,day)
+        g.next_day = book.calendar[i] if i < len(book.calendar) else None
+        if not g.next_day:
+            log.warning("缺少已公布的下一交易日，暂缓相关计划")
+    stamp = evidence["known_at"]
+    if evidence["source"]!="observed" and stamp not in g.published and (opening or g.next_day):
+        evidence["sessions"] = list(book.calendar[bisect_right(book.calendar,day):])
+        g.published.add(stamp)
+    return evidence
 
 
 def prepare(context, day):
+    evidence = refresh_calendar(g.book, day)
     days = g.calendar[:g.calendar.index(day)+1]
     if len(days) < g.cfg.warm:
         raise ValueError("insufficient M09 history")
-    g.book.calendar = tuple(g.calendar)
+    if not g.next_day:
+        g.closed = day
+        return
     g.previous_day = g.previous = None
     g.valid = []
     g.index = m09.Index(g.cfg)
@@ -120,16 +141,13 @@ def prepare(context, day):
         observe(d, bars)
     g.index.normalize()
     g.weekly, g.vol, g.risk = m09.allocation(g.valid, g.cfg)
-    g.next_day = next_session(day)
-    if not g.next_day:
-        raise ValueError("missing next trading date")
     _start(context)
     g.forecast = m09.preview(g.book, dict(day=day), g.previous, g.next_day, g.weekly, splits(g.next_day))
     if g.forecast:
         message = dict(g.forecast["notice"], action=g.forecast["reason"])
         g.forecast["plan_id"] = queue("plan", day, g.next_day, message)
     g.prepared = g.closed = day
-    audit_event("prepare", context, dict(config=g.cfg.data, preview=g.forecast,
+    audit_event("prepare", context, dict(config=g.cfg.data, preview=g.forecast, calendar=evidence,
                                    warning="请核对分红拆分资料覆盖及平台可用资金"))
     deliver(context)
     flush(context)
@@ -140,10 +158,13 @@ def on_open(context):
     if g.opened == day:
         return
     if g.previous_day is None:
+        g.activation = g.activation or day
         g.opened = day
         log.warning("未有建仓前预案，延后至下一交易日，今日收盘准备")
         return
-    if day != g.next_day:
+    if not g.next_day and g.closed and not same_week(g.closed, day):
+        g.weekly, g.vol, g.risk = m09.allocation(g.valid, g.cfg)
+    if g.next_day and day != g.next_day:
         raise ValueError("missing close or expired plan")
     current = get_current_data()
     bars = []
@@ -154,6 +175,8 @@ def on_open(context):
             raise ValueError("missing opening quote")
         bars.append([px, None, int(quote.paused), quote.high_limit, quote.low_limit])
     book = deepcopy(g.book)
+    if g.closed:
+        refresh_calendar(book, day, True)
     book.begin(day, splits(day))
     plan = m09.plan(book, bars, g.weekly)
     g.book, g.opened, g.plan, g.requests = book, day, plan, []
@@ -164,7 +187,7 @@ def on_open(context):
     shortfall = False
     platform_cash = getattr(getattr(context,"portfolio",None),"available_cash",None)
     g.shortage = False
-    audit_event("open", context, dict(day=day, opening=bars, plan=plan))
+    audit_event("open", context, dict(day=day, opening=bars, plan=plan, calendar=getattr(book,"evidence",None)))
     for leg in plan["orders"]:
         if shortfall and not m09.independent_sale(available,plan["orders"],leg):
             g.requests.append((leg, None))
@@ -242,14 +265,14 @@ def on_close(context):
     account = book.finish(bars[:,2].tolist(), signal, claims)
     applied = g.weekly
     vol, risk = (g.vol,g.risk) if applied is not None else (None,None)
-    g.next_day = next_session(day)
+    evidence = refresh_calendar(book, day)
     g.weekly = None
     if g.next_day and not same_week(day,g.next_day):
         g.weekly, g.vol, g.risk = m09.allocation(g.valid, g.cfg)
     g.last_row = dict(signal, platform_shortage=g.shortage, account=account, orders=fills, rejected=rejected, plan=g.plan)
     g.book, g.closed = book, day
     forecast = m09.preview(book, signal, bars[:,2].tolist(), g.next_day, g.weekly, splits(g.next_day))
-    g.last_row.update(preview=forecast, volatility=vol, portfolio_vol=risk,
+    g.last_row.update(preview=forecast, calendar=evidence, volatility=vol, portfolio_vol=risk,
                       scheduled=applied, quotes=bars.tolist(), requests=g.requests)
     outcomes = []
     for leg, identifier in g.requests:
@@ -309,7 +332,7 @@ def _start(context):
     if ("UNSET" in g.audit_path or JQ_LIVE_LOG == JQ_AUTO_AUDIT_PATH or
             jq_logger.VERSION != JQ_LOG_RELEASE):
         raise ValueError("missing isolated audit file or incompatible library")
-    if g.live and (not JQ_LIVE_OWNER or JQ_ORIGINAL_START != str(context.current_dt.date())):
+    if g.live and (not JQ_LIVE_OWNER or JQ_ORIGINAL_START != (g.activation or str(context.current_dt.date()))):
         raise ValueError("missing simulation ownership")
     _append(context, "run_start", log_activation=True, schema=JQ_NATIVE_AUDIT,
             owner=JQ_LIVE_OWNER if g.live else "", config_json=json.dumps(g.cfg.data,allow_nan=False))
