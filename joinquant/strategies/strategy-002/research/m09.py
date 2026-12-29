@@ -1230,12 +1230,15 @@ METHODS = {"sell":"卖出", "repay":"卖券还款", "ordinary":"现金买入",
            "collateral":"担保品买入（现金）", "finance":"融资买入"}
 
 
-def announced_splits(codes, day, signal_day, splits, announcements):
-    # Date-only announcements are safe from the next day. Missing evidence
-    # affects the estimate only. Actual execution uses the effective split.
-    dates = announcements.get(day, {})
-    return [splits.get(day, {}).get(code, 1) if dates.get(code) and dates[code] < signal_day else 1
-            for code in codes]
+def announced_splits(codes, day, signal_day, announcements):
+    # Only the published schedule can inform an estimate. A later resumption
+    # changes the execution date, never the schedule known at an earlier close.
+    schedule = announcements.get(day, {})
+    ratios = []
+    for code in codes:
+        released, ratio = schedule.get(code, (None, 1))
+        ratios.append(ratio if released and released < signal_day else 1)
+    return ratios
 
 
 def preview(book, signal, closes, next_day, weekly, splits):

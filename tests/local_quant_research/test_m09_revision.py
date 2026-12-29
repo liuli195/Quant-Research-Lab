@@ -526,3 +526,11 @@ def test_unpublished_first_split(allocation,repo_root,monkeypatch):
     for plan in (row["initial"],host.g.forecast):
         assert plan["orders"][0]["price"]==pytest.approx(px*1.0005)
     assert row["orders"][0]["price"]==pytest.approx(row["quotes"][0][0]*1.0005)
+
+def test_end_at_registration(allocation):
+    root,_=allocation
+    out=root/"registration.json"
+    cli(root,LOCAL,"guard-run","--snapshot",snapshot(root),"--start","2024-01-03",
+        "--until","2024-01-04","--m09",*calendar_args(root),"--out",out)
+    assert json.loads(out.read_bytes())["daily"][-1]["account"]["pending"]==0
+    assert cli(root,LOCAL,"guard-verify","--source",out)["verified"]

@@ -1083,3 +1083,13 @@ def test_open_credit_price_gap(repo_root,monkeypatch):
     monkeypatch.setattr(m,"plan",lambda *args:dict(orders=[leg]))
     host.call("2025-12-30","open")
     assert not host.orders
+
+def test_declared_date_not_future_resumption(repo_root, monkeypatch):
+    h=Host(repo_root,monkeypatch)
+    code="513100.XSHG"
+    # Same Friday publication schedule, different eventual resumption.
+    h.app["SPLIT_ANNOUNCEMENTS"]["2025-12-26"]={code:("2025-12-24",5)}
+    h.app["SPLITS"]["2025-12-29"]={code:5}
+    h.prepare("2025-12-26")
+    prices=[leg["price"] for leg in h.g.forecast["orders"] if leg["symbol"]==code]
+    assert prices and all(p==pytest.approx(2.001) for p in prices)

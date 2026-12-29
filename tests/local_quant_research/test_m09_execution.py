@@ -267,7 +267,7 @@ def test_same_market(market, repo_root, monkeypatch,ceiling):
                                    (host.frame.time >= event.ex_date) & (host.frame.paused == 0)]
             applied = str(effective.time.min().date())
             host.app["SPLITS"].setdefault(applied, {})[j] = event.split_ratio
-            host.app["SPLIT_ANNOUNCEMENTS"].setdefault(applied, {})[j] = event.announcement_date
+            host.app["SPLIT_ANNOUNCEMENTS"].setdefault(event.effective_date, {})[j] = (event.announcement_date, event.split_ratio)
         else:
             host.app["DIVIDENDS"].append((j, event.record_date, event.ex_date, event.pay_date,
                                           event.cash_per_share))

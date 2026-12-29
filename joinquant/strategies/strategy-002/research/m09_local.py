@@ -31,12 +31,12 @@ def selected_market(request, cfg):
     if not start:
         raise ValueError("insufficient M09 history")
     bars, prices, units, claims = guard_engine.fund_prices(view, cfg.codes, days, start-1, stocks=stocks)
-    splits, announcements = {}, {}
+    announcements = {}
     for event in view.corporate_actions:
         if event["event_type"] == "split" and event["status"] == "active" and event["security"] in cfg.codes:
             effective = str(event["effective_date"])
-            splits.setdefault(effective, {})[event["security"]] = float(event["split_ratio"])
-            announcements.setdefault(effective, {})[event["security"]] = str(event["announcement_date"])
+            announcements.setdefault(effective, {})[event["security"]] = (
+                str(event["announcement_date"]), float(event["split_ratio"]))
     units = units[1:]
     claims = claims[claims[:,1]>0]
     claims[:,1:4] -= 1
@@ -72,7 +72,7 @@ def selected_market(request, cfg):
                                     if expected!=dates[i].to_period("W-FRI") else None)
     return SimpleNamespace(dates=dates[start:stop], bars=bars[start:stop], units=units[:stop-start],
                            claims=claims[claims[:,1]<stop-start], calendar=days, releases=releases, amended=amended, start=start,
-                           splits=splits, announcements=announcements, prior=bars[start-1,:,1]), rows
+                           announcements=announcements, prior=bars[start-1,:,1]), rows
 
 
 def observations(market):
@@ -236,8 +236,7 @@ class _Execution:
 
 
 def preview_splits(market, cfg, day, target):
-    return m09.announced_splits(cfg.codes, target, day, getattr(market,"splits",{}),
-                                getattr(market,"announcements",{}))
+    return m09.announced_splits(cfg.codes, target, day, getattr(market,"announcements",{}))
 
 
 def execute(market, rows, ordinary, limits, cfg):
@@ -246,8 +245,8 @@ def execute(market, rows, ordinary, limits, cfg):
     book = m09.Accounts(ordinary, limits, cfg, market.calendar)
     events = {}
     for j, rec, ex, pay, amount in market.claims:
-        payment = str(market.dates[int(pay)].date()) if pay < len(rows) else "9999-12-31"
-        events.setdefault(int(rec), []).append((int(j), str(market.dates[int(ex)].date()),
+        payment = market.calendar[market.start+int(pay)] if market.start+pay < len(market.calendar) else "9999-12-31"
+        events.setdefault(int(rec), []).append((int(j), market.calendar[market.start+int(ex)],
                                                    payment, float(amount)))
     units = market.units
     prior = market.calendar[market.start-1]
