@@ -48,8 +48,9 @@ def assemble(source, scenario, token):
 
 def archived_form(source, scenario, token):
     # Read-only reconstruction of 5a67901. Never used by prepare or submission.
-    adapter = json.loads(source)["modules"].get("m09_joinquant", "")
-    legacy = digest(adapter) == "49e61bb1c68897e1b26b5255cd2ad9331f4ef25e437fb3ec6aa80f3bcc805df4"
+    spec = json.loads(source)
+    modules = json.dumps([spec["order"], spec["modules"]], sort_keys=True)
+    legacy = digest(modules) == "39a29405bdde48cd8d085240414dec304fe92095c92fcc33733ee24b65fb688e"
     return _render(source, scenario, token, legacy=legacy)
 
 

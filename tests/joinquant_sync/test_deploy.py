@@ -576,7 +576,8 @@ def test_no_relay_import(tmp_path, monkeypatch):
     assert len(h.orders) > 1 and "offline" in h.log and not marker.exists()
     for line in ("import FeishuRelayTools as relay", "import UnknownRelay",
                  "from jqdata import send_message as relay", "jqdata.send_message('test')",
-                 "from jqdata import *", "import math as NOTIFY"):
+                 "from jqdata import *", "import math as NOTIFY",
+                 "x: __import__('FeishuRelayTools')"):
         unsafe = tmp_path/"unsafe.py"
         unsafe.write_bytes(file.read_bytes() + f"{line}\n".encode())
         checks = cli(tmp_path, "backtest", "check", "--source", unsafe, status=2)["checks"]

@@ -137,7 +137,7 @@ def check(code):
         mark(key, "pending", "单份源码无法证明", action)
     if native:
         try:
-            check_disabled(tree)
+            check_disabled(ast.parse(code))
         except ValueError as error:
             mark("notice", "failed", str(error), "移除通知依赖并重新准备")
         else:
