@@ -248,7 +248,9 @@ def test_collateral_conversion(allocation,repo_root,monkeypatch):
     book.weights = [1000/5400,1400/5400,0,0,0,3000/5400]
     bars = [[p,p,False,11.,0.] for p in [10.,1.,10.,10.,10.,10.]]
     book.open([x[0] for x in bars])
-    orders,_,ok = m09.attempt(book,bars,5400)
+    # Place both buys inside their lot intervals: str(1000/5400)
+    # times 5400 is strictly below the first cash-only lot.
+    orders,_,ok = m09.attempt(book,bars,5400.01)
     assert ok and orders[0]["qty"]==-200
 
 

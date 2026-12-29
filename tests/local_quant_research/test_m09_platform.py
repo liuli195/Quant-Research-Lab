@@ -708,8 +708,6 @@ def archive_and_query(repo_root,tmp_path,h,raw,days,live=False,legacy=False,miss
         archive.verify_existing_manifest(tmp_path)
         return
     for key,values in shared_log.restore_daily(raw).items():
-        if len(days)>100 and key not in ("results","balances"):
-            continue
         assert query.query_rows(path,"audit_"+key,limit=max(1,len(values)))==values
 
 

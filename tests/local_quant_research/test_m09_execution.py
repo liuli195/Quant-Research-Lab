@@ -195,6 +195,8 @@ def test_no_market_exposure(market):
     assert metrics["gross_annualized"] is metrics["net_annualized"] is None
     assert metrics["annualized_gap_pp"] is None and metrics["gross_return"]==0.
     assert all(r["account"]["gross_value"]==1. for r in data["daily"])
+    year=metrics["annual"]["2024"]
+    assert year["gross_value"]==year["performance_value"]==1.
     assert metrics["max_drawdown"] == metrics["net_return"] == metrics["annualized_volatility"] == 0.
     assert all(metrics[k] is None for k in ("annualized","sharpe","sortino","calmar"))
 
@@ -307,7 +309,7 @@ def test_same_market(market, repo_root, monkeypatch,ceiling):
     assert math.prod(1+y["gross_return"] for y in metrics["annual"].values())==pytest.approx(1+metrics["gross_return"])
     for year, result in metrics["annual"].items():
         last=next(r["account"] for r in reversed(rows) if r["day"].startswith(year))
-        for field in ("gross_annualized","net_annualized","annualized_gap_pp"):
+        for field in ("gross_value","performance_value","gross_annualized","net_annualized","annualized_gap_pp"):
             assert result[field]==last[field]
             assert metrics[field]==rows[-1]["account"][field]
         factors = [1+r for row,r in zip(rows,changes,strict=True) if row["day"].startswith(year)]

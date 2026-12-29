@@ -269,8 +269,8 @@ def summary(rows, cfg, calendar):
     nav = np.array([1.]+[d["protection_value"] for d in daily])
     debt = [d["debt"] for d in daily]
     span = (date.fromisoformat(rows[-1]["day"])-date.fromisoformat(rows[0]["day"])).days+1
-    def rates(account):
-        return {key:account[key] for key in ("gross_annualized","net_annualized","annualized_gap_pp")}
+    def performance_fields(account):
+        return {key:account[key] for key in ("gross_value","performance_value","gross_annualized","net_annualized","annualized_gap_pp")}
 
     annualized = daily[-1]["net_annualized"]
     annual = {}
@@ -285,10 +285,9 @@ def summary(rows, cfg, calendar):
         annual[year] = dict(day=row["day"], equity=d["equity"], preserved=bool(d["equity"]>=cfg.Own),
                             net_return=d["performance_value"]/year_base-1,
                             gross_return=d["gross_value"]/gross_base-1,
-                            partial=year in partial,**rates(d))
+                            partial=year in partial,**performance_fields(d))
     return dict(days=len(rows),start=rows[0]["day"],end=rows[-1]["day"],equity=float(equity[-1]),
-                gross_value=daily[-1]["gross_value"], performance_value=daily[-1]["performance_value"],
-                gross_return=float(nav[-1]-1), **rates(daily[-1]),
+                gross_return=float(nav[-1]-1), **performance_fields(daily[-1]),
                 net_profit=float(equity[-1]-cfg.Own), net_return=float(values[-1]-1), annualized=annualized,
                 max_drawdown=drawdown, volatility_days=252, risk_free_rate=0.,
                 annualized_volatility=metrics["annualized_volatility"] if len(rows)>1 else None,
