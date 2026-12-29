@@ -89,8 +89,12 @@ def dot(qty, prices):
     return float(np.dot(qty, prices))
 
 
+def extra_rate(j, sell, cfg):
+    return cfg.TransferFee + (cfg.Stamp if sell else 0.) if cfg.items[j]["kind"] == "stock" else 0.
+
+
 def charge(j, value, sell, cfg=DEFAULT):
-    extra = cfg.TransferFee + (cfg.Stamp if sell else 0.) if cfg.items[j]["kind"] == "stock" else 0.
+    extra = extra_rate(j,sell,cfg)
     return max(cfg.Minimum, value * cfg.Commission) + value * extra
 
 

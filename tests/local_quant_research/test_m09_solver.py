@@ -263,7 +263,7 @@ def test_repeat_recovery(repo_root,monkeypatch,action):
 def test_local_shortfall(repo_root,monkeypatch,action,recover):
     import numpy as np
     from types import SimpleNamespace
-    from scripts.research.local_quant_research.vectorbt_runtime import nb
+    from scripts.research.local_quant_research.vectorbt_runtime import nb, vbt
     host = Host(repo_root,monkeypatch)
     monkeypatch.syspath_prepend(str(repo_root/"joinquant/strategies/strategy-002/guard"))
     import m09_local
@@ -298,10 +298,18 @@ def test_local_shortfall(repo_root,monkeypatch,action,recover):
                 kwargs["size"] = 0 if action=="reject" else kwargs["size"]/5
         return original(**kwargs)
     monkeypatch.setattr(nb,"order_nb",interrupt)
+    engine = vbt.Portfolio.from_order_func
+    recorded = []
+    def capture(*args,**kwargs):
+        portfolio = engine(*args,**kwargs)
+        recorded.extend(portfolio.orders.records_arr["fees"].tolist())
+        return portfolio
+    monkeypatch.setattr(vbt.Portfolio,"from_order_func",capture)
     scenario = dict(parameters=dict(Own=10100,Bank=0,FacilityLimit=0,Commission=.002,
                                     Minimum=5,Slippage=0))
     actual = m09_local.run(dict(m09="accounts",snapshot="isolated",start=dates[1],until=dates[-1],
                            scenario=scenario,ordinary=None,limits={}))["daily"]
+    assert recorded == [x["fee"] for r in actual for x in r["orders"]]
     assert changed
     if recover:
         assert actual[1]["orders"]

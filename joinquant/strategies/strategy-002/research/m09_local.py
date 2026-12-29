@@ -152,10 +152,9 @@ def execute(market, rows, ordinary, limits, cfg):
             row["rejected"].append(orders[index]["symbol"])
             index += 1
         if index == len(orders):
-            # The zero-value column also corrects the engine's fixed fee on partial fills.
+            # This column only settles distributions and interest.
             copy = m09.deepcopy(book)
             delta = sum(x[2] for x in copy.settle(row["day"])) - (copy.paid[1]-row["previous_paid"])
-            delta += row.get("fee_adjustment",0.)
             if abs(delta) > 1e-9:
                 return 2*cfg.n, nb.order_nb(size=1., price=1., fixed_fees=-1.-delta,
                                              allow_partial=False, raise_reject=True)
@@ -163,9 +162,20 @@ def execute(market, rows, ordinary, limits, cfg):
             return -1, nb.NoOrder
         submitted = leg = orders[index]
         j = leg["j"]
-        return j + cfg.n*leg["owner"], nb.order_nb(
-            size=leg["qty"]/units[i,j], price=leg["price"]*units[i,j],
-            fixed_fees=leg["fee"], allow_partial=True)
+        col = j + cfg.n*leg["owner"]
+        extra = m09.extra_rate(j,leg["qty"]<0,cfg)
+        request = nb.order_nb(size=leg["qty"]/units[i,j],price=leg["price"]*units[i,j],
+                              fees=extra+cfg.Commission,allow_partial=True)
+        # Ask the engine for a non-persistent quote using the same shared
+        # wallet. A minimum commission can only reduce the affordable size.
+        if cfg.Minimum:
+            state = nb.ProcessOrderState(c.last_cash[c.group],c.last_position[col],c.last_debt[col],
+                                         c.last_free_cash[c.group],c.last_val_price[col],
+                                         c.last_value[c.group],-1,-1)
+            _,quote = nb.execute_order_nb(state,request)
+            if quote.status == OrderStatus.Filled and quote.size*quote.price*cfg.Commission < cfg.Minimum:
+                request = request._replace(fees=extra,fixed_fees=cfg.Minimum)
+        return col,request
 
     def fill(c):
         row = rows[c.i]
@@ -182,10 +192,7 @@ def execute(market, rows, ordinary, limits, cfg):
         if qty != leg["qty"]:
             row["rejected"].append(leg["symbol"])
             row["partial"] = True
-            leg = m09.ticket(leg["owner"],leg["j"],qty,result.price/unit,leg["method"],cfg)
-            row["fee_adjustment"] = row.get("fee_adjustment",0.) + result.fees-leg["fee"]
-        else:
-            leg.update(amount=result.size*result.price, price=result.price/unit, fee=result.fees)
+        leg.update(qty=qty,amount=result.size*result.price,price=result.price/unit,fee=result.fees)
         book.fill(leg)
         row["orders"].append(leg)
 
