@@ -228,6 +228,7 @@ def test_platform_capacity_and_expiry(repo_root,monkeypatch):
     api = host.callbacks["open"].__globals__
     api.update(NOTIFY=True,FeishuRelayTools=NS(report_signal_plan=lambda m:False))
     host.prepare("2025-12-30")
+    api["get_orders"] = lambda: pytest.fail("no platform orders")
     host.context.portfolio = NS(available_cash=1.)
     host.call("2025-12-30","open")
     assert not host.orders
@@ -345,8 +346,7 @@ def test_once_per_order_day(repo_root, monkeypatch):
     for day in ("2025-12-30", "2025-12-31"):
         h.call(day, "open")
         for o in h.orders.values():
-            o.filled = 0
+            o.filled = 100 if o.order_id == 1 else 0
         calls.clear()
         h.call(day, "15:30")
-        assert len(calls) == int(bool(h.g.requests))
-        assert bool(h.g.requests) == (day == "2025-12-30")
+        assert len(calls) == int(day == "2025-12-30")

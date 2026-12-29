@@ -198,7 +198,7 @@ def on_open(context):
 
 def reconcile():
     fills, rejected = [], []
-    orders = get_orders() if g.requests else {}
+    orders = get_orders() if any(i is not None for _,i in g.requests) else {}
     for leg, identifier in g.requests:
         result = orders.get(identifier)
         if identifier is not None and result is None:
