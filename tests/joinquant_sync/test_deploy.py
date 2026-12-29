@@ -162,3 +162,66 @@ def test_missing_rules_and_mixed_plan(tmp_path):
         src.write_bytes((original+"\n"+line+"\n").encode())
         assert cli(tmp_path,"backtest","prepare","--run","bad"+str(n),"--project",home/"deployment.json",
                    "--scenario",tmp_path/"clean.json","--account","offline","--study","compare",status=2)["reason"]
+
+
+class Platform:
+    def __init__(self, home, file, monkeypatch, end="2023-12-29", next_day="2024-01-02"):
+        import runpy
+        import pandas as pd
+        from types import SimpleNamespace as NS
+        monkeypatch.syspath_prepend(str(home.parents[2]/"libraries"))
+        self.days = list(pd.bdate_range(end=end,periods=136).date)
+        self.future = [pd.Timestamp(next_day).date()]
+        self.g, self.callbacks, self.orders, self.messages = NS(), {}, {}, []
+        self.context = NS(run_params=NS(type="full_backtest"),
+                          portfolio=NS(cash=2150000.,available_cash=2150000.,total_value=2150000.,positions={}))
+        self.log = ""
+        self.price = {("2023-07-21","600900.XSHG"):dict(pre_close=9.15)}
+        self.api = dict(g=self.g,set_option=lambda *a:None,run_daily=lambda f,time,**k:self.callbacks.update({time:f}),
+            get_all_trade_days=lambda:self.days+self.future,
+            get_price=self.prices, get_current_data=lambda:{s:NS(day_open=10.,high_limit=11.,low_limit=9.,paused=False)
+                                                            for s in self.g.cfg.codes},
+            order=self.order,get_orders=lambda:self.orders,log=NS(info=self.messages.append,warning=self.messages.append),
+            set_order_cost=lambda *a,**k:None, OrderCost=dict,set_slippage=lambda *a,**k:None,PriceRelatedSlippage=float,
+            read_file=lambda path:self.log,write_file=self.write)
+        self.app = runpy.run_path(str(file),init_globals=self.api)
+        self.app["initialize"](self.context)
+
+    def write(self,path,line,append):
+        assert append and path==self.app["JQ_AUTO_AUDIT_PATH"]
+        self.log += line
+
+    def order(self,symbol,qty):
+        from types import SimpleNamespace as NS
+        i = len(self.orders)+1
+        self.orders[i] = NS(order_id=i,security=symbol,filled=abs(qty),price=10.,amount=abs(qty),status="filled")
+        return self.orders[i]
+
+    def prices(self,codes,start_date,end_date,**kw):
+        import pandas as pd
+        assert end_date <= str(self.context.current_dt.date()) and self.context.current_dt.hour==15
+        return pd.DataFrame([dict(dict(time=d,code=s,open=10.,close=10.,pre_close=10.,paused=0),**self.price.get((str(d),s),{}))
+                             for d in self.days+self.future if start_date<=str(d)<=end_date for s in codes])
+
+    def call(self,day,time):
+        import datetime
+        self.context.current_dt=datetime.datetime.strptime(day+" "+("09:30" if time=="open" else time),"%Y-%m-%d %H:%M")
+        self.callbacks[time](self.context)
+
+
+def test_dynamic_sessions(tmp_path,monkeypatch):
+    home = setup_project(tmp_path)
+    file = prepare(tmp_path,home,"dynamic",1).with_name("strategy.py")
+    h = Platform(home,file,monkeypatch)
+    h.call("2023-12-29","open")
+    h.call("2023-12-29","15:30")
+    assert h.g.next_day=="2024-01-02" and h.g.forecast and not h.orders
+    h.call("2023-12-29","15:40")
+    h.call("2024-01-02","open")
+    assert h.orders
+    before=len(h.orders)
+    h.call("2024-01-02","open")
+    assert len(h.orders)==before
+    prior=Platform(home,prepare(tmp_path,home,"prior",1).with_name("strategy.py"),monkeypatch,"2023-12-26")
+    prior.call("2023-12-26","15:30")
+    assert prior.g.next_day is None and not prior.orders

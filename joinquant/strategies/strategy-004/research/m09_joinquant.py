@@ -8,7 +8,34 @@ import m09
 START = "2023-06-13"
 SCENARIO = globals().get("SCENARIO", {})
 LIMITS = {}
-SESSION_RELEASES = globals().get("SESSION_RELEASES", [])
+SESSION_RELEASES = globals().get("SESSION_RELEASES")
+# Publication evidence only. Session dates always come from the platform.
+PUBLICATIONS = [('2023-12-27T00:00', '2024-12-31', 'https://www.sse.com.cn/disclosure/dealinstruc/closed/c/c_20231226_5733941.shtml'),
+    ('2024-12-24T00:00', '2025-12-31', 'https://www.sse.com.cn/disclosure/dealinstruc/closed/c/c_20241223_10767110.shtml'),
+    ('2025-12-23T00:00', '2026-12-31', 'https://www.sse.com.cn/disclosure/dealinstruc/closed/c/c_20251222_10802510.shtml')]
+
+
+def wall_time():
+    from datetime import datetime, timedelta
+    return (datetime.utcnow()+timedelta(hours=8)).strftime("%Y-%m-%dT%H:%M")
+
+
+def known_sessions(day, opening):
+    if SESSION_RELEASES is not None:
+        return SESSION_RELEASES
+    stamp = day+("T09:30" if opening else "T15:30")
+    eligible = [row for row in PUBLICATIONS if row[0]<=stamp and row[1]>=day]
+    # A current simulation can attest only what it actually saw by the cutoff.
+    if eligible:
+        known, through, source = max(eligible)
+    elif g.simulation and g.observed_release and g.observed_release["known_at"]<=stamp:
+        return [g.observed_release]
+    else:
+        return []
+    dates = g.calendar[bisect_right(g.calendar,known[:10]):bisect_right(g.calendar,through)]
+    if not dates:
+        return []
+    return [dict(source=source,known_at=known,through=min(through,g.calendar[-1]),days=dates)]
 # Verified snapshot 1306b008c, (security code, register, ex, payment, per share).
 # Extend before a later distribution. Never infer cash from a price gap.
 DIVIDENDS = [
@@ -29,7 +56,10 @@ SPLITS = {}  # ex date -> {security code: share multiplier}
 
 
 def observed_sessions():
-    return [str(d)[:10] for d in get_all_trade_days() if str(d)[:10] >= START]
+    dates = [str(d)[:10] for d in get_all_trade_days() if str(d)[:10] >= START]
+    if not dates or dates != sorted(set(dates)):
+        raise ValueError("交易日缺失或重复，请核实聚宽日历")
+    return dates
 
 
 def initialize(context):
@@ -41,7 +71,9 @@ def initialize(context):
                                  open_commission=cfg.Commission, close_commission=cfg.Commission,
                                  min_commission=cfg.Minimum), type=asset)
         set_slippage(PriceRelatedSlippage(2*cfg.Slippage), type=asset)
-    m09.validate_releases(SESSION_RELEASES)
+    m09.validate_releases(SESSION_RELEASES or [])
+    g.simulation = context.run_params.type == "sim_trade"
+    g.observed_release = g.pending_release = None
     g.forecast = None
     g.sequence, g.sent, g.outbox = 0, set(), {}
     g.audit_failed, g.audit_hash = False, b""
@@ -113,12 +145,21 @@ def splits(day):
 
 
 def refresh_calendar(book, day, opening=False):
-    if getattr(g,"release_count",0)!=len(SESSION_RELEASES):
-        m09.validate_releases(SESSION_RELEASES)
-        g.release_count = len(SESSION_RELEASES)
-    if day > g.calendar[-1]:
+    if day >= g.calendar[-1] or (not opening and g.simulation and SESSION_RELEASES is None):
         g.calendar = observed_sessions()
-    evidence = book.use_calendar(g.calendar, SESSION_RELEASES, day, opening)
+    if g.simulation and SESSION_RELEASES is None:
+        cutoff = day+("T09:30" if opening else "T15:30")
+        if g.pending_release and g.pending_release["known_at"]<=cutoff:
+            g.observed_release,g.pending_release = g.pending_release,None
+        stamp = wall_time()
+        if not opening and stamp and stamp >= day+"T15:30" and not g.pending_release:
+            # Late simulations may use this snapshot only at a later decision.
+            g.pending_release = dict(source="live platform observation",known_at=stamp,
+                                     through=g.calendar[-1],days=list(g.calendar))
+    releases = known_sessions(day,opening)
+    if SESSION_RELEASES is not None:
+        m09.validate_releases(releases)
+    evidence = book.use_calendar(g.calendar, releases, day, opening)
     if not opening:
         i = bisect_right(book.calendar,day)
         g.next_day = book.calendar[i] if i < len(book.calendar) else None
@@ -135,7 +176,7 @@ def prepare(context, day):
     evidence = refresh_calendar(g.book, day)
     days = g.calendar[:g.calendar.index(day)+1]
     if len(days) < g.cfg.warm:
-        raise ValueError("insufficient M09 history")
+        raise ValueError("insufficient M09 history: 请补齐共同交易日后重试")
     if not g.next_day:
         audit_event("calendar_wait", context, dict(calendar=evidence))
         flush(context)
@@ -146,6 +187,8 @@ def prepare(context, day):
     g.index = m09.Index(g.cfg)
     for d, bars in zip(days, prices(days)):
         observe(d, bars)
+    if len(g.valid) < g.cfg.warm:
+        raise ValueError("共同有效历史不足，请补齐停牌前历史并重新准备")
     g.index.normalize()
     g.weekly, g.vol, g.risk = m09.allocation(g.valid, g.cfg)
     if not g.audit_count:
@@ -435,8 +478,10 @@ def history_enabled(day):
 
 def deliver(context):
     day = str(context.current_dt.date())
+    actual = wall_time() if g.live else None
     for key, payload in list(g.outbox.items()):
-        if payload["phase"] == "plan" and payload["trade_date"] <= day:
+        if payload["phase"] == "plan" and (payload["trade_date"] <= day or
+                (g.live and (not actual or actual < day+"T15:30" or actual >= payload["trade_date"]+"T09:30"))):
             payload = dict(phase="expired", text="过期计划勿执行 "+key, batch_id=key+"/expired")
             if not g.live:
                 payload["text"] = "历史回测，勿执行 "+payload["text"]
@@ -452,7 +497,7 @@ def deliver(context):
         if status != "failed":
             g.sent.add(key)
             del g.outbox[key]
-        audit_event("notice", context, dict(batch=key, status=status, content=payload))
+        audit_event("notice", context, dict(batch=key, status=status, content=payload, attempted_at=actual))
     flush(context)
 
 

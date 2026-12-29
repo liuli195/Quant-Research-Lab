@@ -77,6 +77,7 @@ class Host:
             dt.time(9,30) if time == "open" else dt.time(15,30))
         if not self.g.audit_count and not getattr(self.g,"activation",None):
             self.callbacks[time].__globals__["JQ_ORIGINAL_START"] = day
+        self.callbacks[time].__globals__["wall_time"] = lambda: getattr(self,"clock",day+"T15:40")
         self.callbacks[time](self.context)
 
 
@@ -1093,3 +1094,15 @@ def test_declared_date_not_future_resumption(repo_root, monkeypatch):
     h.prepare("2025-12-26")
     prices=[leg["price"] for leg in h.g.forecast["orders"] if leg["symbol"]==code]
     assert prices and all(p==pytest.approx(2.001) for p in prices)
+
+
+@pytest.mark.parametrize("clock,phase",[("2025-12-30T03:30","plan"),("2025-12-30T09:30","expired")])
+def test_delayed_clock(repo_root,monkeypatch,clock,phase):
+    h=Host(repo_root,monkeypatch)
+    h.clock=clock
+    api=h.callbacks["open"].__globals__
+    sent=[]
+    api.update(NOTIFY=True,FeishuRelayTools=NS(report_signal_plan=lambda p:sent.append(p) or True))
+    h.prepare("2025-12-30")
+    h.call("2025-12-29","15:40")
+    assert [p["phase"] for p in sent]==[phase]
