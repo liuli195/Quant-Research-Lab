@@ -555,6 +555,7 @@ def test_offline_profile(repo_root,monkeypatch):
     profile.day("2025-12-30")
     h.context.portfolio=NS(total_value=100.,cash=12.)
     report,tables=profile.finish()
+    assert report["weekly"]["days"]==1 and report["complex"]["days"]==0
     assert report["writes"]==4 and report["bytes"]>report["max_batch"]>0
     assert report["total"]>=report["write_seconds"]>0 and report["verify"]>0
     assert report["relay"]==0 and len(tables["results"])==1
@@ -590,14 +591,20 @@ class OfflineProfile:
         self.h.prepare(day)
         self.stats["prepare"]=self.now()-start
 
+    @staticmethod
+    def kind(reason,deferred,weekly):
+        if deferred or reason=="maturity":
+            return "complex"
+        return "weekly" if weekly or reason in ("rebalance","invest") else "daily"
+
     def day(self,day):
+        deferred=self.h.g.book.deferred
         start=self.now()
         for time in ("open","15:30","15:40"):
             self.h.call(day,time)
         elapsed=self.now()-start
         row=self.h.g.last_row
-        kind=("complex" if row["plan"]["reason"] in ("maturity","invest") else
-              "weekly" if row["scheduled"] is not None else "daily")
+        kind=self.kind(row["plan"]["reason"],deferred,row["scheduled"] is not None)
         self.days.append((day,kind,elapsed))
 
     def finish(self):
@@ -622,3 +629,8 @@ class OfflineProfile:
             s[kind]=dict(days=len(values),peak=max(values,default=None),
                          over=[d for sec,d in values if sec>limit])
         return s,tables
+
+def test_profile_kind():
+    assert OfflineProfile.kind("invest",False,True)=="weekly"
+    assert OfflineProfile.kind("rebalance",True,False)=="complex"
+    assert OfflineProfile.kind("hold",False,False)=="daily"
