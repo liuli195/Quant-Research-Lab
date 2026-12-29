@@ -93,6 +93,7 @@ def run(args, profile):
 class Trial:
     def __init__(self, out):
         self.out = out
+        self.shared = False
 
     def execute(self, args, profile):
         op = args.operation
@@ -493,6 +494,15 @@ class Trial:
             "created_at"
         ] != item["created_at"]:
             raise ValueError("receipt_mismatch")
+        if self.shared:
+            if read(self.out/"submit-intent.json")["strategy"] != self.name:
+                raise ValueError("wrong target receipt")
+            if (self.out/"receipt.json").exists():
+                saved = read(self.out/"receipt.json")
+                executed = hashlib.sha256(self.form["code"].replace("\r\n","\n").strip().encode()).hexdigest()
+                if (saved["url"] != item["detail_url"] or
+                        saved.get("binding") != fingerprint([saved["url"],self.token,executed])):
+                    raise ValueError("receipt_mismatch")
         self.log(
             status=item["status"],
             strategy=self.name,

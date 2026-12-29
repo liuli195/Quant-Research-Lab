@@ -27,8 +27,12 @@ def inspect_module(tree, protected):
         if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
             if sensitive.search(node.id) or (node.id in protected and id(node) not in plain):
                 raise ValueError("unsafe source assignment: "+node.id)
+        if isinstance(node, ast.keyword) and node.arg and sensitive.search(node.arg):
+            raise ValueError("private source keyword")
+        if isinstance(node, ast.Attribute) and isinstance(node.ctx,ast.Store) and sensitive.search(node.attr):
+            raise ValueError("private source attribute")
         if isinstance(node, ast.Constant) and isinstance(node.value,str):
-            if sensitive.fullmatch(node.value) or "open.feishu.cn/open-apis/bot" in node.value:
+            if sensitive.search(node.value) or "open.feishu.cn/open-apis/bot" in node.value:
                 raise ValueError("private source setting")
 
 
