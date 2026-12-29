@@ -194,6 +194,7 @@ class Accounts:
         self.paid = [0., 0.]
         self.due = [0., 0.]
         self.last = None
+        self.payment_tails = []
         self.rights = []
         self.guard = Protection(cfg)
         self.weights = None
@@ -279,6 +280,12 @@ class Accounts:
         # Outside coverage, contractual dates are tentative, not execution dates.
         return any(not self.calendar or x[3] > self.calendar[-1] for x in self.loans)
 
+    def amount_owed(self, loan):
+        # During a single execution, retain the part of a partial
+        # settlement that cannot be represented in the numeric log.
+        tail = next((v for item,v in self.payment_tails if item is loan),0)
+        return decimal(loan[1])+decimal(loan[4])+tail
+
     def maturing(self):
         return float(self.maturity_amount())
 
@@ -294,7 +301,7 @@ class Accounts:
         if not self.calendar:
             raise ValueError("insufficient calendar for early repayment")
         cutoff = self.calendar[min(i + self.cfg.LeadDays, len(self.calendar)-1)]
-        return sum((decimal(x[1])+decimal(x[4]) for x in self.loans if x[3]<=cutoff),Decimal(0))
+        return sum((self.amount_owed(x) for x in self.loans if x[3]<=cutoff),Decimal(0))
 
     def repayment_order(self, j, proceeds, ordinary=False, partial=False):
         near = (self.last + timedelta(days=30)).isoformat()
@@ -309,12 +316,12 @@ class Accounts:
                 rest = ordered[k:]
                 return ordered[:k]+[x for x in rest if x[0]==j]+[x for x in rest if x[0]!=j]
             def allocation(seq):
-                remaining = proceeds
+                remaining = decimal(proceeds)
                 paid = [] if partial else {}
                 for loan in seq:
                     if remaining <= 0:
                         break
-                    part = min(remaining, loan[1]+loan[4])
+                    part = min(remaining,self.amount_owed(loan))
                     if partial:
                         paid.append((id(loan),part))
                     else:
@@ -331,7 +338,7 @@ class Accounts:
     def permits_sale(self, order):
         if order["method"] != "repay" or not self.calendar_gap():
             return True
-        net = float(decimal(order["amount"])-decimal(order["fee"])-self.arrears())
+        net = decimal(order["amount"])-decimal(order["fee"])-self.arrears()
         return self.repayment_order(order["j"],net,partial=True) is not None
 
     def repay(self, j, proceeds, *, ordinary=False):
@@ -345,7 +352,7 @@ class Accounts:
             if ordinary and loan[0] != j:
                 continue
             # Simulation assumption: prorate unsettled interest with principal.
-            total = decimal(loan[1])+decimal(loan[4])
+            total = self.amount_owed(loan)
             remaining = max(Decimal(0),total-proceeds)
             share = remaining/total
             principal = float(decimal(loan[1])*share) if loan[4] else float(remaining)
@@ -361,6 +368,10 @@ class Accounts:
             self.locked[loan[0]] = cash_change(self.locked[loan[0]],loan[1],-principal)
             proceeds = max(Decimal(0),proceeds-total)
             loan[1],loan[2],loan[4] = principal,loan[2]*float(share),interest
+            self.payment_tails = [(item,v) for item,v in self.payment_tails if item is not loan]
+            tail = remaining-decimal(principal)-decimal(interest)
+            if tail:
+                self.payment_tails.append((loan,tail))
         self.loans = [x for x in self.loans if x[1] > 1e-7]
         return float(proceeds)
 
@@ -418,6 +429,7 @@ class Accounts:
             if cursor.day == cfg.SettlementDay:
                 self.collect = True
         self.last = today
+        self.payment_tails = []
         self.locked = [0.]*cfg.n
         self.rights.extend(right for ex, right in self.registered if ex == day)
         self.registered = [(ex, right) for ex, right in self.registered if ex > day]

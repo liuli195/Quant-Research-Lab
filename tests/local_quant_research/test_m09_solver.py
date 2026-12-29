@@ -450,15 +450,17 @@ def test_decimal_partial_above_boundary(repo_root,monkeypatch):
 
 @pytest.mark.parametrize("from_sale,cash,due,principal,expected",[
     (False,28.1625,100.2,128.,100),(True,28.1625,100.2,128.,100),
-    (False,512.1,100.20000000000002,611.9375,150)])
+    (False,512.1,100.20000000000002,611.9375,150),
+    (False,512.1,10.200000000000003,611.9475,150)])
 def test_decimal_bill(repo_root,monkeypatch,from_sale,cash,due,principal,expected):
     h,day=opening(repo_root,monkeypatch,[1.05]*6,[1.,0,0,0,0,0],cash,0)
     b=h.g.book
     b.cfg.Slippage=.0005
     b.cfg.Minimum=5.
     b.pos[1][1]=150
-    b.interest[1],b.due[1],b.paid[1]=due+.01,due,100.1
-    b.loans=[[1,principal,100,day,.01,"2025-06-30"]]
+    interest,paid=(.01,100.1) if due>100 else (0.,10.1)
+    b.interest[1],b.due[1],b.paid[1]=due+interest,due,paid
+    b.loans=[[1,principal,100,day,interest,"2025-06-30"]]
     if from_sale:
         b.cash[1]=0.
         b.pos[1][2]=100
@@ -470,3 +472,18 @@ def test_decimal_bill(repo_root,monkeypatch,from_sale,cash,due,principal,expecte
         h.call(day,"open")
         assert [o["qty"] for o in h.g.plan["orders"]]==[-expected]
     assert h.g.book.paid[1]==h.g.book.due[1]
+
+def test_partial_calendar_sale_settlement(repo_root,monkeypatch):
+    m=Host(repo_root,monkeypatch).app["m09"]
+    b=m.Accounts(calendar=["2026-12-11","2026-12-15","2026-12-29"])
+    b.begin("2026-12-11",[])
+    b.pos[1][4]=400
+    b.loans=[[i,x,100,d,0.,"2026-06-29"] for i,x,d in [
+        (1,100.,"2026-12-15"),(2,500.,"2026-12-29"),
+        (3,100.,"2027-01-06"),(4,100.,"2027-01-07")]]
+    b.open_prices=[1.55]*6
+    leg=m.ticket(1,4,-100,1.55,"repay",b.cfg)
+    assert b.permits_sale(leg)
+    b.fill(leg)
+    assert b.loans[0][1]==450.
+    assert not b.permits_sale(m.ticket(1,4,-100,5.05,"repay",b.cfg))
