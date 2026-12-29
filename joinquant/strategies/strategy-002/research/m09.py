@@ -342,13 +342,21 @@ class Accounts:
                 continue
             # Simulation assumption: prorate unsettled interest with principal.
             total = cash_change(loan[1],loan[4])
-            fraction = min(1., proceeds/total)
-            self.due[1] += loan[4]*fraction
-            self.paid[1] += loan[4]*fraction
-            self.locked[loan[0]] += loan[1]*fraction
-            proceeds = cash_change(proceeds,-total) if fraction==1 else 0.
-            for field in (1, 2, 4):
-                loan[field] *= 1-fraction
+            remaining = decimal(max(0.,cash_change(total,-proceeds)))
+            share = remaining/decimal(total)
+            principal = float(decimal(loan[1])*share) if loan[4] else float(remaining)
+            # Split only after fixing the remaining obligation. The
+            # smaller leg absorbs conversion of the larger leg to float.
+            interest = float(remaining-decimal(principal)) if loan[4] else 0.
+            if principal < interest:
+                interest = float(decimal(loan[4])*share)
+                principal = float(remaining-decimal(interest))
+            paid = cash_change(loan[4],-interest)
+            self.due[1] = cash_change(self.due[1],paid)
+            self.paid[1] = cash_change(self.paid[1],paid)
+            self.locked[loan[0]] = cash_change(self.locked[loan[0]],loan[1],-principal)
+            proceeds = max(0.,cash_change(proceeds,-total))
+            loan[1],loan[2],loan[4] = principal,loan[2]*float(share),interest
         self.loans = [x for x in self.loans if x[1] > 1e-7]
         return max(0., proceeds)
 
