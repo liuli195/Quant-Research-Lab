@@ -210,8 +210,8 @@ def export_csv(
 def query_rows(
     manifest_path: Path, dataset: str, limit: int = 100, offset: int = 0
 ) -> list[dict[str, object]]:
-    if offset < 0 or (offset and not dataset.startswith("audit_")):
-        raise QueryError("offset requires a nonnegative audit row offset")
+    if offset < 0:
+        raise QueryError("offset requires a nonnegative row offset")
     if limit < 1 or limit > 10_000:
         raise QueryError("limit must be between 1 and 10000")
     if dataset in {"audit_results","audit_balances","audit_positions","audit_orders","audit_events"}:
@@ -235,7 +235,7 @@ def query_rows(
         if dataset not in open_views(manifest_path, connection):
             raise QueryError(f"dataset is not queryable: {dataset}")
         cursor = connection.execute(
-            f"SELECT * FROM {_identifier(dataset)} LIMIT ?", [limit]
+            f"SELECT * FROM {_identifier(dataset)} LIMIT ? OFFSET ?", [limit, offset]
         )
         columns = [item[0] for item in cursor.description]
         return [dict(zip(columns, row, strict=True)) for row in cursor.fetchall()]

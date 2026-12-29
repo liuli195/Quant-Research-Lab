@@ -174,7 +174,7 @@ def archive_target(proof, target, code):
             or not re.fullmatch(r"strategy-[0-9]{3,}",params["project_id"])
             or base["project_id"]!=params["project_id"] or proof["ordinal"]!=target["page_ordinal"]
             or proof["receipt"]!=target["detail_url"] or not proof["run"] or not proof["study"]
-            or not proof["receipt"].startswith("https://www.joinquant.com/algorithm/backtest/detail?backtestId=")
+            or not re.fullmatch(r"https://www[.]joinquant[.]com/algorithm/backtest/detail[?]backtestId=[0-9a-fA-F]{32}", proof["receipt"])
             or identity(base,params,proof["run"],proof["study"])!=token
             or digest(proof["source"])!=base["logic_sha256"]
             or digest(code.strip())!=proof["executed_sha256"] or expected["code"].strip()!=code.strip()

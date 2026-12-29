@@ -36,7 +36,7 @@ from joinquant_sync.browser import (
     open_paid_log_quote,
     persist_authenticated_session,
 )
-from joinquant_sync.query import export_csv, query_rows
+from joinquant_sync.query import QueryError, export_csv, query_rows
 from joinquant_sync.selftest import run_self_test
 from joinquant_sync.sync_pipeline import (
     commit_paid_log_supplement,
@@ -337,7 +337,7 @@ def main(argv: list[str] | None = None) -> int:
         manifest = path / "manifest.json" if path.is_dir() else path
         try:
             rows = query_rows(manifest, args.dataset, args.limit, getattr(args, "offset", 0))
-        except IntegrityError as error:
+        except (QueryError, IntegrityError) as error:
             print(json.dumps({"status":"integrity_failed","message":str(error)}))
             return 3
         print(

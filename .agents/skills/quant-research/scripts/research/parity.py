@@ -265,6 +265,12 @@ def compare_deployment(args):
     token = proof["token"]
     if local.get("kind")!="M09-accounts/4" or scenario!=local["config"]:
         raise ValueError("wrong local ledger or scenario")
+    from .deployment import digest
+    modules=json.loads(proof["source"])["modules"]
+    for name in ("m09","m09_config"):
+        text=modules[name]
+        if local["sources"][name+".py"] not in (digest(text),digest(text.replace("\n","\r\n"))):
+            raise ValueError("wrong local source "+name)
     if token!=identity(proof["baseline"],scenario,proof["run"],proof["study"]):
         raise ValueError("wrong run")
     if (args.out.resolve().is_relative_to(args.cloud.resolve()) or args.out.exists()
@@ -280,7 +286,6 @@ def compare_deployment(args):
     if not offline:
         verify_archived(proof,scenario,doc,folder)
     else:
-        from .deployment import digest
         if (assemble(proof["source"],scenario,token)!=proof["form"]
                 or digest(proof["source"])!=proof["baseline"]["logic_sha256"]
                 or (folder/doc["code"]["path"]).read_text("utf8").strip()!=proof["form"]["code"].strip()):
@@ -302,7 +307,10 @@ def compare_deployment(args):
         elif type(x) in (int,float) and type(y) in (int,float) and abs(x-y)<1e-8:
             return
         elif x!=y or type(x)!=type(y):
-            differences.append(dict(day=day,field=key,local=x,cloud=y))
+            if key.startswith("platform."):
+                differences.append(dict(day=day,field=key,strategy_log=x,platform_table=y))
+            else:
+                differences.append(dict(day=day,field=key,local=x,cloud=y))
     for row in cloud:
         if row["platform"]["verified"] is not True:
             raise ValueError("unverified platform "+row["day"])
@@ -310,11 +318,31 @@ def compare_deployment(args):
     right={v["day"]:v for v in cloud}
     if not left or list(left)!=sorted(left) or len(left)!=len(local["daily"]):
         raise ValueError("invalid local dates")
+    def calendar(day,key,expected,actual):
+        value=dict(actual or {})
+        if "sessions" in value:
+            release=next((v for v in local["request"].get("releases",[])
+                          if v["known_at"]==value["known_at"]),{})
+            compare(day,key+".sessions",[d for d in release.get("days",[]) if d>day],value.pop("sessions"))
+        compare(day,key,expected,value or None)
+    def preview(event):
+        data=event.get("preview")
+        return {k:v for k,v in data.items() if k!="plan_id"} if data else data
+    prepare,=[e["payload"] for e in rows["events"] if e["event"]=="prepare"]
+    opens={e["payload"]["day"]:e["payload"] for e in rows["events"] if e["event"]=="open"}
+    initial=next(iter(left.values()))
+    before=initial["initial"]["signal_date"]
+    compare(before,"initial",initial["initial"],preview(prepare))
+    calendar(before,"initial_calendar",initial.get("initial_calendar"),prepare.get("calendar"))
     for day in sorted(left.keys()|right.keys()):
         if day not in left or day not in right:
             compare(day,"present",day in left,day in right)
             continue
-        for key in ("orders","account","plan","scheduled","value","weights","target","traded",
+        compare(day,"quotes",[bar[:3] for bar in left[day]["quotes"]],[bar[1:4] for bar in right[day]["raw_quotes"]])
+        calendar(day,"open_calendar",left[day].get("open_calendar"),opens[day].get("calendar"))
+        calendar(day,"calendar",left[day].get("calendar"),right[day].get("calendar"))
+        compare(day,"preview",left[day].get("preview"),preview(right[day]))
+        for key in ("orders","account","plan","rejected","scheduled","value","weights","target","traded",
                     "volatility","portfolio_vol","ma"+str(scenario["parameters"]["FastWindow"]),
                     "ma"+str(scenario["parameters"]["SlowWindow"])):
             compare(day,key,left[day].get(key),right[day].get(key))
@@ -342,17 +370,29 @@ def compare_deployment(args):
             compare(day,"platform."+name,native[name],balance[name])
         compare(day,"platform.returns",round(native["total_value"]/float(capital)-1,6),
                 round(data["results"][0]["returns"],6))
-        expected={s:[q,event["raw_quotes"][i][2]] for i,(s,q) in enumerate(zip(codes,native["quantities"])) if q}
-        positions={row["security"]:[row["amount"],row["price"]] for row in data["positions"] if row["amount"]}
-        compare(day,"platform.positions",expected,positions)
+        def ordered(records):
+            return sorted(records,key=lambda row:tuple(row.values()))
+        expected=[dict(security=s,amount=q,price=event["raw_quotes"][i][2],pindex=0,side="long")
+                  for i,(s,q) in enumerate(zip(codes,native["quantities"])) if q]
+        positions=[{name:row[name] for name in ("security","amount","price","pindex","side")}
+                   for row in data["positions"] if row["amount"]]
+        compare(day,"platform.positions",ordered(expected),ordered(positions))
         expected=[]
         if event:
             for (leg,oid),outcome in zip(event["requests"],event["outcomes"],strict=True):
                 if oid is not None:
-                    expected.append([leg["symbol"],"open" if leg["qty"]>0 else "close",abs(leg["qty"]),
-                                     outcome["filled"],native["fees"][str(oid)]])
-        actual=[[o["security"],o["action"],o["amount"],o["filled"],o["commission"]] for o in data["orders"]]
-        compare(day,"platform.orders",sorted(expected),sorted(actual))
+                    fills=[t for t in native["trades"] if t["order"]==oid]
+                    value=sum(abs(t["quantity"])*t["price"] for t in fills)
+                    expected.append(dict(security=leg["symbol"],action="open" if leg["qty"]>0 else "close",
+                                         amount=abs(leg["qty"]),filled=outcome["filled"],pindex=0,side="long",
+                                         status=outcome["status"],commission=native["fees"][str(oid)],
+                                         price=value/outcome["filled"] if outcome["filled"] else None))
+        actual=[{name:o[name] for name in ("security","action","amount","filled","pindex","side",
+                                            "status","commission","price")} for o in data["orders"]]
+        for order in actual:
+            if not order["filled"]:
+                order["price"]=None
+        compare(day,"platform.orders",ordered(expected),ordered(actual))
     differences.sort(key=lambda x:x["day"])
     def stats(series):
         peak,dd=1.,0.
@@ -373,12 +413,49 @@ def compare_deployment(args):
     return {"comparison":result,"out":str(args.out)}
 
 
+def evidence_failure(args,reason):
+    from .deployment import identity, folder_id
+    from .delivery import safe, sha
+    from scripts.joinquant_sync.archive import _manifest_references
+    first=dict(day=None,field="evidence",reason=reason,expected="verified",actual="unverified")
+    try:
+        data=read(args.plan or args.execution)
+        token=identity(data["baseline"],data["scenario"],data["run"],data["study"])
+        if token!=data["token"]:
+            first.update(field="token",expected=token,actual=data["token"])
+        elif reason=="wrong project or archive number":
+            first.update(field="archive",expected=[data["scenario"]["project_id"],folder_id(token)],
+                         actual=[args.cloud.parent.parent.name,args.cloud.name])
+        else:
+            doc=read(safe(args.cloud,"manifest.json"))
+            for path,expected in _manifest_references(doc).items():
+                file=safe(args.cloud,path)
+                actual=sha(file) if file.is_file() else None
+                if actual!=expected:
+                    first.update(field=path,expected=expected,actual=actual)
+                    break
+    except (OSError,KeyError,TypeError,AttributeError,ValueError):
+        # An unreadable manifest cannot establish the affected trading date.
+        pass
+    return first
+
+
 def parity_action(args):
     options=[args.cloud_report,args.local_report,args.cloud_sha256,args.local_sha256,args.market]
     if getattr(args,"plan",None) or getattr(args,"execution",None):
         if any(options):
             raise ValueError("choose one comparison mode")
-        return compare_deployment(args)
+        sources=dict(local=str(args.local),cloud=str(args.cloud),proof=str(args.plan or args.execution))
+        if (args.out.is_symlink() or args.out.exists() or any(
+                args.out.resolve().is_relative_to(Path(path).resolve()) for path in sources.values())):
+            raise ValueError("unsafe report path")
+        try:
+            return compare_deployment(args)
+        except Exception as exc:
+            if not args.out.exists():
+                first=evidence_failure(args,str(exc))
+                save(args.out,dict(status="unverified",source=sources,first=first))
+            raise ValueError(str(exc)) from exc
     if not all(options):
         raise ValueError("missing standard comparison inputs")
     from .market_data.storage import publish_directory

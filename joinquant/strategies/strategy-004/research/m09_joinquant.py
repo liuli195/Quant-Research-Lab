@@ -289,6 +289,8 @@ def observed_sessions():
 
 
 def initialize(context):
+    if context.run_params.type == "full_backtest" and "enable_profile" in globals():
+        enable_profile()
     set_option("use_real_price", True)
     set_option("avoid_future_data", True)
     cfg = g.cfg = m09.Settings(SCENARIO)

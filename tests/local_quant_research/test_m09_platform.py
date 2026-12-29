@@ -698,7 +698,14 @@ def archive_and_query(repo_root,tmp_path,h,raw,days,live=False,legacy=False,miss
         bundle["positions"]=[dict(time=day,security=c,pindex=0,side="long",amount=v.total_amount,price=10.)
                              for c,v in a.positions.items()]
         bundle["orders"]=[dict(time=day,security=v.security,pindex=0,side="long",entrust_time=day,amount=v.amount,filled=v.filled,price=v.price,
-                               action="open",commission=v.commission) for v in h.orders.values()]
+                               action="open",status="filled",commission=v.commission) for v in h.orders.values()]
+        from scripts.research.analysis_data.views import _SCHEMAS
+        for table in ("results","balances","orders","positions","risk"):
+            for record in ([bundle[table]] if table=="risk" else bundle[table]):
+                if "time" in record:
+                    record["time"]+=" 15:00:00"
+                for field,kind in _SCHEMAS[table]:
+                    record.setdefault(field,dict(VARCHAR="",BIGINT=0,DOUBLE=0.)[kind])
     if missing_return=="date":
         for i,record in enumerate(bundle["balances"]):
             record["time"]=start+" 15:0"+str(i)+":00"
