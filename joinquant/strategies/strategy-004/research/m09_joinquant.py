@@ -368,8 +368,10 @@ def observe(day, bars):
         for j, split in SPLITS.get(day, {}).items():
             if j in g.cfg.codes:
                 expected[g.cfg.codes.index(j)] /= split
-        if np.any(abs(expected-ref) > np.array([.005001 if a["kind"]=="stock" else .0005001 for a in g.cfg.items])):
-            raise ValueError("unverified corporate action " + day)
+        for code,item,want,actual in zip(g.cfg.codes,g.cfg.items,expected,ref):
+            if abs(want-actual)>(.005001 if item["kind"]=="stock" else .0005001):
+                raise ValueError("unverified corporate action %s %s expected %s observed %s" %
+                                 (day,code,want,actual))
         g.factor *= g.previous/ref
     signal = g.index.step(day, ref, opening, close, target) if len(g.valid)==g.cfg.warm else None
     if not paused.any():
@@ -488,6 +490,7 @@ def on_open(context):
                 errors[code] = str(error) or type(error).__name__
     for code in g.price_pending:
         errors[code] = "等待日线参考价核对"
+    g.open_events = dict(g.observed_events)
     g.blocked_codes = set(errors)
     g.equity_block = str(errors) if errors else None
     if errors:
@@ -510,10 +513,10 @@ def on_open(context):
         pending = (book.retry,book.guard.action,book.deferred or g.weekly is not None)
         book.retry = book.deferred = False
         book.guard.action = "hold"
-        plan = m09.plan(book,bars,None)
-        book.retry,book.guard.action,book.deferred = pending
         if g.weekly is not None:
             book.weights = g.weekly
+        plan = m09.plan(book,bars,None)
+        book.retry,book.guard.action,book.deferred = pending
     else:
         plan = m09.plan(book,bars,g.weekly)
     g.book, g.opened, g.plan, g.requests = book, day, plan, []
@@ -591,22 +594,28 @@ def on_close(context):
         raise ValueError("opening not processed")
     restore_events()
     fills, rejected, statuses = reconcile()
-    if g.equity_block:
-        audit_event("pending_equity",context,dict(day=day,reason=g.equity_block,orders=fills,
-                                                  requests=g.requests,direct=g.book.direct))
+    try:
+        if g.equity_block:
+            update_events(day)
+            if any(g.open_events.get(key)!=g.observed_events.get(key) and key[1]<=day
+                   for key in set(g.open_events)|set(g.observed_events)):
+                raise ValueError("开盘已用权益发生变化，请核对重放")
+            if any(ex<=day and (ex,s) not in g.confirmed and g.open_holdings[g.cfg.codes.index(s)]
+                   and s in g.blocked_codes for ex,row in SPLIT_ANNOUNCEMENTS.items() for s in row):
+                raise ValueError(g.equity_block+" 请复核开盘份额并重放")
+        bars = prices([day])[0]
+        book = deepcopy(g.book)
+        for leg in fills:
+            book.fill(leg)
+        m09.reconcile_recovery(book,g.plan,rejected)
+        raw_quotes = bars.tolist()
+        confirm_splits(day,bars=bars)
+        signal = observe(day, bars)
+    except Exception as error:
+        audit_event("pending_equity",context,dict(day=day,reason=str(error) or type(error).__name__,
+                                                  orders=fills,requests=g.requests,direct=g.book.direct))
         flush(context)
-        update_events(day)
-        if any(ex<=day and (ex,s) not in g.confirmed and g.open_holdings[g.cfg.codes.index(s)]
-               and s in g.blocked_codes for ex,row in SPLIT_ANNOUNCEMENTS.items() for s in row):
-            raise ValueError(g.equity_block+" 请复核开盘份额并重放")
-    bars = prices([day])[0]
-    book = deepcopy(g.book)
-    for leg in fills:
-        book.fill(leg)
-    m09.reconcile_recovery(book,g.plan,rejected)
-    raw_quotes = bars.tolist()
-    confirm_splits(day,bars=bars)
-    signal = observe(day, bars)
+        raise
     claims = [(g.cfg.codes.index(j), ex, pay, amount) for j, rec, ex, pay, amount in DIVIDENDS
               if rec == day and j in g.cfg.codes]
     evidence = refresh_calendar(book, day)

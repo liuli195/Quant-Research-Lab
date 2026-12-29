@@ -325,6 +325,13 @@ def test_native_split(tmp_path,monkeypatch,ratio):
         old[symbol].paused=d==3
         h.callbacks["open"].__globals__["get_current_data"]=lambda:old
         h.call(day,"open")
+        if d==4:
+            original=h.events["fund"]
+            for changed in ([],[dict(original[0],split_ratio=4)]):
+                h.events["fund"]=changed
+                with pytest.raises(ValueError,match="重放"):
+                    h.call(day,"15:30")
+            h.events["fund"]=original
         h.call(day,"15:30")
         assert h.g.book.quantity()[3]==qty*multiple
         assert len(h.orders)==count and h.g.book.guard.action!="exit"
@@ -364,3 +371,28 @@ def test_unsynced_units(tmp_path,monkeypatch,multiple,price):
     assert h.g.blocked_codes=={symbol,"511090.XSHG"} and h.g.requests
     assert all(leg["symbol"]!=symbol and leg["qty"]<0 for leg,oid in h.g.requests if oid)
     assert any(oid for leg,oid in h.g.requests)
+
+
+def test_initial_pending(tmp_path,monkeypatch):
+    import datetime
+    home=setup_project(tmp_path)
+    h=Platform(home,prepare(tmp_path,home,"pending",1).with_name("strategy.py"),monkeypatch)
+    h.call("2023-12-29","15:30")
+    h.events["fund"]=[dict(id=9,code="511090",pub_date="2023-12-29",process_id=None)]
+    h.call("2024-01-02","open")
+    assert not h.orders
+    h.events["fund"]=[]
+    h.call("2024-01-02","15:30")
+    assert h.g.book.deferred
+    h.future.append(datetime.date(2024,1,3))
+    h.call("2024-01-03","open")
+    assert h.orders
+    h.price[("2024-01-03","511090.XSHG")]=dict(pre_close=7.)
+    with pytest.raises(ValueError,match="511090"):
+        h.call("2024-01-03","15:30")
+    from scripts.joinquant_sync.shared_log import restore_daily
+    report=restore_daily(h.log.encode(),active=True)
+    assert report["events"][-1]["payload"]["orders"]
+    del h.price[("2024-01-03","511090.XSHG")]
+    h.call("2024-01-03","15:30")
+    assert len(restore_daily(h.log.encode(),active=True)["orders"])==len(h.orders)
