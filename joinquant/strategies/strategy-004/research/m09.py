@@ -13,6 +13,16 @@ DEFAULT = Settings()
 SYMBOLS = DEFAULT.codes
 
 
+def ex_adjustment(code, ex, cash, known, source_id):
+    # 长江电力 2023-036，1217309077.PDF。差异化分红按流通股派现、总股本除息。
+    if code == "600900.XSHG" and ex == "2023-07-21":
+        if (known != "2023-07-17" or source_id not in ("268802", "STOCK_DIVIDEND:1217309077")
+                or abs(cash - .8533) > 1e-9):
+            raise ValueError("600900.XSHG 2023-07-21 分红公告不符")
+        return .8211
+    return cash
+
+
 def allocation(prices, cfg=DEFAULT):
     prices = np.asarray(prices, dtype=float)
     if prices.shape != (cfg.warm, cfg.n) or not np.isfinite(prices).all() or prices.min() <= 0:

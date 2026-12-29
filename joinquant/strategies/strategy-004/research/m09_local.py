@@ -9,6 +9,17 @@ guard_engine = SimpleNamespace(project_root=project_root, open_snapshot=open_sna
 import m09
 
 
+def check_dividend(event, prior, quote):
+    deduction = m09.ex_adjustment(event.security, event.effective_date, event.cash_per_share,
+                                   event.announcement_date, event.source_event_id)
+    if deduction != event.cash_per_share and (
+            event.source != "issuer" or event.source_record_sha256 !=
+            "61fc608260693f603d4f3507dc47a1e535768958adcacb1b71ac5b4543202a7a"
+            or prior != 22.4 or quote.high_limit != 23.74 or quote.low_limit != 19.42):
+        raise ValueError("600900.XSHG 2023-07-21 公告或涨跌停价不符")
+    return deduction
+
+
 def selected_market(request, cfg):
     from types import SimpleNamespace
     import pandas as pd
@@ -35,7 +46,8 @@ def selected_market(request, cfg):
     stocks = {code for code,item in zip(cfg.codes,cfg.items) if item["kind"] == "stock"}
     if not start:
         raise ValueError("insufficient M09 history")
-    bars, prices, units, claims = guard_engine.fund_prices(view, cfg.codes, days, start-1, stocks=stocks)
+    bars, prices, units, claims = guard_engine.fund_prices(view, cfg.codes, days, start-1, stocks=stocks,
+                                                            ex_adjustment=check_dividend)
     announcements = {}
     for event in view.corporate_actions:
         if event["event_type"] == "split" and event["status"] == "active" and event["security"] in cfg.codes:

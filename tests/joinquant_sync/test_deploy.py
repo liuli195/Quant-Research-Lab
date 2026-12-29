@@ -178,7 +178,7 @@ class Platform:
                           portfolio=NS(cash=2150000.,available_cash=2150000.,total_value=2150000.,positions={}))
         self.log = ""
         self.trades = {}
-        self.events={"fund":[],"stock":[dict(id=1,code="600900.XSHG",implementation_pub_date="2023-07-12",
+        self.events={"fund":[],"stock":[dict(id=268802,code="600900.XSHG",implementation_pub_date="2023-07-17",
             a_registration_date="2023-07-20",a_xr_date="2023-07-21",a_bonus_date="2023-07-21",bonus_ratio_rmb=8.533)]}
         class Column:
             def in_(self,values): return list(values)
@@ -195,7 +195,7 @@ class Platform:
         fund=NS(kind="fund",code=Column(),pub_date=Column())
         stock=NS(kind="stock",code=Column(),implementation_pub_date=Column())
         monkeypatch.setitem(sys.modules,"jqdata",NS(get_all_trade_days=lambda:self.days+self.future,query=Query,finance=NS(FUND_DIVIDEND=fund,STK_XR_XD=stock,run_query=read)))
-        self.price = {("2023-07-21","600900.XSHG"):dict(pre_close=9.15)}
+        self.price = {("2023-07-21","600900.XSHG"):dict(pre_close=9.18)}
         self.profiles=[]
         self.api = dict(g=self.g,enable_profile=lambda:self.profiles.append(True),set_option=lambda *a:None,run_daily=lambda f,time,**k:self.callbacks.update({time:f}),
             any=None,all=None,sum=None,divmod=None,
@@ -605,3 +605,24 @@ def test_sender_timeout(tmp_path, monkeypatch):
     assert len(sent) == 1 and "unknown" in h.log
     h.call("2024-01-02", "open")
     assert h.orders
+
+
+def test_old_rights(tmp_path, monkeypatch):
+    home = setup_project(tmp_path)
+    file = prepare(tmp_path, home, "rights", 1).with_name("strategy.py")
+    h = Platform(home, file, monkeypatch)
+    h.events["fund"].append(dict(code="511090", pub_date="2023-05-05",
+        record_date="2023-05-10", ex_date="2023-05-11", pay_date="2023-05-15"))
+    for year in ("2005", "2010"):
+        h.events["stock"].append(dict(id=int(year), code="600900.XSHG", implementation_pub_date=year+"-06-01",
+            a_registration_date=year+"-06-05", a_bonus_date=year+"-06-08", transfer_ratio=1))
+    h.events["stock"][0].update(implementation_pub_date="2023-07-17", id=268802)
+    h.price[("2023-07-20","600900.XSHG")] = dict(close=22.40)
+    h.price[("2023-07-21","600900.XSHG")] = dict(pre_close=21.58)
+    h.call("2023-12-29", "15:30")
+    assert h.g.event_inputs[0][0][-1] == pytest.approx(.8533)
+    for pay in (None, "2023-06-14"):
+        bad = Platform(home, file, monkeypatch)
+        bad.events["fund"] = [dict(h.events["fund"][0], pay_date=pay)]
+        with pytest.raises(ValueError, match="511090"):
+            bad.call("2023-12-29", "15:30")

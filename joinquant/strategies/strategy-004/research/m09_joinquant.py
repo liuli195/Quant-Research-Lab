@@ -164,6 +164,8 @@ def native_events(day,only=None):
                 continue
             if stock:
                 rec, ex, pay = map(stamp,("a_registration_date","a_xr_date","a_bonus_date"))
+                if (rec and pay and released <= rec <= (ex or pay) <= pay < START):
+                    continue
                 if not ex and not rec and field(row,"note_of_no_dividend"):
                     continue
                 if (field(row,"transfer_ratio") or field(row,"dividend_ratio")
@@ -172,12 +174,14 @@ def native_events(day,only=None):
                 amount = float(field(row,"bonus_ratio_rmb") or 0)/10
                 ratio = None
             else:
-                status = field(row,"process_id")
-                if status is None or (int(status)==405003 and not cancelled):
-                    raise ValueError(code+" 缺少权益状态或撤销日期")
                 rec = stamp("record_date")
                 ex = stamp("ex_date") or stamp("otc_ex_date")
                 pay = stamp("pay_date") or stamp("fund_paid_date")
+                if rec and ex and pay and released <= rec <= ex <= pay < START:
+                    continue
+                status = field(row,"process_id")
+                if status is None or (int(status)==405003 and not cancelled):
+                    raise ValueError(code+" 缺少权益状态或撤销日期")
                 event = field(row,"event_id")
                 if event not in (404001,404002,404003,404004,404005):
                     raise ValueError(code+" 未知权益类型")
@@ -185,8 +189,10 @@ def native_events(day,only=None):
                 ratio = None if event==404001 else float(field(row,"split_ratio") or 0)
                 if ratio is not None:
                     ex = ex or rec
-            if ex and ex<START:
-                continue
+            if ex and ex < START:
+                if ratio is not None and released < ex and (not rec or rec <= ex) and (not pay or pay < START):
+                    continue
+                raise ValueError(code+" 权益跨越预热边界，请核实")
             value = amount if ratio is None else ratio
             if (not ex or not np.isfinite(value) or value<=0 or not field(row,"id")
                     or (ratio is None and (not rec or not pay or not released<rec<ex<=pay))):
@@ -352,6 +358,11 @@ def prices(days):
     return raw
 
 
+def adjustment(code, ex, amount):
+    event = g.observed_events.get((code, ex, True), {})
+    return m09.ex_adjustment(code, ex, amount, event.get("known"), event.get("id"))
+
+
 def observe(day, bars):
     offsets = dict(g.cash_offsets)
     ref, opening, close, paused = bars.T
@@ -359,7 +370,7 @@ def observe(day, bars):
     # verified cash rights until the native reference switches on resumption.
     if g.previous is not None:
         for j,code in enumerate(g.cfg.codes):
-            due = sum(a for s,_,ex,_,a in DIVIDENDS if s==code and ex==day)
+            due = sum(adjustment(s, ex, a) for s,_,ex,_,a in DIVIDENDS if s==code and ex==day)
             carried = g.cash_offsets.get(code,0.)
             if (due or carried) and paused[j] and abs(ref[j]-g.previous[j]-carried)<.0005:
                 offsets[code] = carried+due
@@ -375,7 +386,7 @@ def observe(day, bars):
         expected = g.previous.copy()
         for j, _, ex, _, amount in DIVIDENDS:
             if day == ex and j in g.cfg.codes:
-                expected[g.cfg.codes.index(j)] -= amount
+                expected[g.cfg.codes.index(j)] -= adjustment(j, ex, amount)
         for j, split in SPLITS.get(day, {}).items():
             if j in g.cfg.codes:
                 expected[g.cfg.codes.index(j)] /= split
@@ -518,7 +529,7 @@ def on_open(context):
         quote = current[symbol]
         px = float(quote.day_open)
         if quote.paused and (symbol in g.cash_offsets or any(s==symbol and ex==day for s,_,ex,_,_ in DIVIDENDS)):
-            px = g.previous[g.cfg.codes.index(symbol)]-sum(a for s,_,ex,_,a in DIVIDENDS if s==symbol and ex==day)
+            px = g.previous[g.cfg.codes.index(symbol)]-sum(adjustment(s, ex, a) for s,_,ex,_,a in DIVIDENDS if s==symbol and ex==day)
         if not np.isfinite(px) or px <= 0:
             raise ValueError("missing opening quote")
         blocked = symbol in errors

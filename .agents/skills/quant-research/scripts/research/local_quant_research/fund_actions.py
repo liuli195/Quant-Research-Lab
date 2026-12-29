@@ -9,7 +9,7 @@ from scripts.research.market_data.economic_returns import derive_continuous_pric
 from .contracts import StrategyEvidenceError
 
 
-def fund_prices(snapshot, symbols, days, start, *, stocks=(ALLOCATION_STOCK,)):
+def fund_prices(snapshot, symbols, days, start, *, stocks=(ALLOCATION_STOCK,), ex_adjustment=None):
     prices = pd.DataFrame([dict(r) for r in snapshot.rows]).sort_values("date")
     prices.date = prices.date.astype(str)
     units = np.ones((len(days), len(symbols)))
@@ -56,7 +56,9 @@ def fund_prices(snapshot, symbols, days, start, *, stocks=(ALLOCATION_STOCK,)):
                 units[i:, j] *= ratio
                 expected = prior / ratio
             else:
-                expected = prior - event.cash_per_share
+                deduction = (ex_adjustment(event, prior, frame.iloc[i]) if ex_adjustment
+                             else event.cash_per_share)
+                expected = prior - deduction
                 (raw,) = [
                     r for r in events if r["source_event_id"] == event.source_event_id
                 ]
