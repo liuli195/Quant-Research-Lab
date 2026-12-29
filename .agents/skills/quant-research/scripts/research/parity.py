@@ -435,6 +435,12 @@ def evidence_failure(args,error):
         else:
             doc=read(safe(args.cloud,"manifest.json"))
             for key,name in (("ordinal","page_ordinal"),("receipt","url")):
+                if key == "receipt" and "history" in data:
+                    from .deployment import digest
+                    if (data.get("history_binding") == doc["source"].get("history_binding")
+                            and data["receipt_binding"] == digest(json.dumps(
+                                [data[key], token, data["executed_sha256"]]))):
+                        continue
                 if args.execution and data[key]!=doc["source"][name]:
                     return dict(first,field="source."+name,expected=data[key],actual=doc["source"][name])
             for name in ("results","balances","positions","orders","normal_log"):

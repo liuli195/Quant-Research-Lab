@@ -565,12 +565,18 @@ def test_same_session_inputs(allocation,repo_root,monkeypatch,tier,request):
     frame=pd.read_csv(root/"prices.csv")
     for col in ("open","close","pre_close","high","low"):
         frame[col]=10.
+    frame = frame.astype({"high_limit":float,"low_limit":float})
     stock=frame.security=="600900.XSHG"
-    frame.loc[stock & (frame.date=="2023-07-21"),"pre_close"]=9.15
+    frame.loc[stock & (frame.date=="2023-07-20"),["high","close","high_limit"]] = [22.4,22.4,23.]
+    frame.loc[stock & (frame.date=="2023-07-21"),["pre_close","high_limit","low_limit","open","high","low","close"]] = [21.58,23.74,19.42,21.6,21.85,21.56,21.6]
+    next_day = frame.loc[stock & (frame.date>"2023-07-21"),"date"].min()
+    frame.loc[stock & (frame.date==next_day),["pre_close","high_limit"]]=[21.6,24.]
     frame.to_csv(root/"prices.csv",index=False)
     actions=pd.read_csv(root/"actions.csv")
     row=actions[actions.security=="600900.XSHG"].copy()
-    row["announcement_date"]="2023-07-12"
+    row["announcement_date"]="2023-07-17"
+    row["source_event_id"]="STOCK_DIVIDEND:1217309077"
+    row["source_record_sha256"]="61fc608260693f603d4f3507dc47a1e535768958adcacb1b71ac5b4543202a7a"
     row["record_date"]="2023-07-20"
     for name in ("ex_date","effective_date","pay_date"):
         row[name]="2023-07-21"
@@ -579,7 +585,7 @@ def test_same_session_inputs(allocation,repo_root,monkeypatch,tier,request):
     host=Platform(home,file,monkeypatch,days=list(pd.to_datetime(sorted(set(frame.date[frame.date<START]))).date))
     from types import SimpleNamespace as NS
     rows=frame[frame.security.isin(host.g.cfg.codes)]
-    host.price={(v.date,v.security):dict(open=v.open,close=v.close,pre_close=v.pre_close,paused=v.paused)
+    host.price={(v.date,v.security):dict(open=v.open,close=v.close,pre_close=v.pre_close,paused=v.paused,high_limit=v.high_limit,low_limit=v.low_limit)
                 for v in rows.itertuples()}
     current={v.security:NS(day_open=v.open,paused=v.paused,high_limit=v.high_limit,low_limit=v.low_limit)
              for v in rows[rows.date==START].itertuples()}
@@ -636,12 +642,39 @@ def test_same_session_inputs(allocation,repo_root,monkeypatch,tier,request):
     monkeypatch.setattr(pipeline,"fetch_backtest_browser_evidence",lambda *a:dict(browser))
     monkeypatch.setattr(pipeline,"fetch_research_backtest",lambda *a,**k:dict(research))
     # Synthetic transport evidence stays inside the fixture. Never invoke a browser.
-    proof={k:prepared[k] for k in ("study","run","source","baseline","scenario","token")}
+    from scripts.joinquant_sync import trial, research_cloud
+    from scripts.research import deployment
+    from types import SimpleNamespace
+    obj = trial.Trial(plan.parent)
+    obj.name, obj.token, obj.shared = target["name"], prepared["token"], True
+    obj.form, obj.path = prepared["form"], prepared["token"]+".jsonl"
+    obj.save("submit-intent.json",dict(strategy=obj.name,
+        binding=trial.fingerprint([obj.name,obj.token,prepared["account"]])))
+    target.update(created_at="2026-12-30 05:42:49", aliases=[prepared["token"][4:]])
+    page = SimpleNamespace(locator=lambda _:SimpleNamespace(first=SimpleNamespace(inner_text=lambda:"row")))
+    monkeypatch.setattr(trial,"discover_history_targets",lambda *a:[dict(target)])
+    monkeypatch.setattr(trial,"read_backtest_source",lambda *a:(browser["code"],None))
+    monkeypatch.setattr(research_cloud,"fetch_research_backtest",lambda *a,**kw:dict(research,export_path="offline"))
+    monkeypatch.setattr(trial.Trial,"account",lambda *a,**kw:0)
+    receipt = target["detail_url"]
     sha=digest(browser["code"].strip())
-    proof.update(offline=False,ordinal="1",target=target["name"],receipt=target["detail_url"],executed_sha256=sha,
-                 receipt_binding=digest(json.dumps([target["detail_url"],proof["token"],sha])))
-    path=root/"fixture-proof.json"
-    path.write_bytes(json.dumps(proof).encode())
+    if tier == 1:
+        obj.save("receipt.json",dict(url=receipt,binding=digest(json.dumps([receipt,obj.token,sha]))))
+    with monkeypatch.context() as patch:
+        patch.setattr(trial,"discover_history_targets",lambda *a:[dict(target),dict(target,page_ordinal="2")])
+        with pytest.raises(ValueError, match="unconfirmed_history"):
+            obj.history(page,"collect")
+    obj.history(page,"status")
+    target.update(detail_url=receipt.split("=")[0]+"="+"a"*32,aliases=["a"*32])
+    obj.history(page,"collect")
+    path=plan.with_name("execution.json")
+    proof=json.loads(path.read_bytes())
+    assert proof["receipt"] == (receipt if tier == 1 else target["detail_url"])
+    assert proof["history"]["created_at"] == target["created_at"]
+    target.update(detail_url=receipt.split("=")[0]+"="+"b"*32,aliases=["b"*32])
+    obj.history(page,"collect")
+    with pytest.raises(ValueError):
+        deployment.archive_target(proof,dict(target,created_at="other"),browser["code"])
     with pytest.raises(pipeline.IntegrityError):
         pipeline.sync_selected_backtest(None,root,target["name"],"1")
     assert not folder.exists()
@@ -650,7 +683,8 @@ def test_same_session_inputs(allocation,repo_root,monkeypatch,tier,request):
     from scripts.research.deployment import archive_target
     with pytest.raises(ValueError):
         archive_target(fake,offline,browser["code"])
-    result=pipeline.sync_selected_backtest(None,root,target["name"],"1",execution=path)
+    result=pipeline.sync_selected_backtest(None,root,target["name"],proof["receipt"],execution=path)
+    assert pipeline.sync_selected_backtest(None,root,target["name"],"1",execution=path)["status"]=="unchanged"
     assert result["strategy_id"]=="strategy-004" and result["backtest_id"]==folder.name
     command(root,"verify","--object",folder)
 
