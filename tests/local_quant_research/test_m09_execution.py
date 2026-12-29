@@ -312,6 +312,11 @@ def test_same_market(market, repo_root, monkeypatch,ceiling):
             assert len(x) == len(y), key
             for i, (v, w) in enumerate(zip(x, y, strict=True)):
                 compare(v, w, key+"."+str(i))
+        elif ".solution.exact." in key or key.endswith(".solution.exact_budget"):
+            # Text encodes rational amounts. Different input price tails
+            # may shift an endpoint by one float, never a lot or closure.
+            from fractions import Fraction
+            assert abs(Fraction(x)-Fraction(y)) < Fraction(1,10**8), key
         elif isinstance(y, float):
             assert x == pytest.approx(y, rel=0, abs=1e-9 if abs(y)<1 else 1e-6), key
         else:

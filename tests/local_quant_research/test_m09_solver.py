@@ -65,6 +65,12 @@ def test_independent_integer_model(repo_root, monkeypatch, cap):
     orders, _, ok = host.app["m09"].attempt(b,[[p,p,0,2,0] for p in prices],510)
     expected = independent_lots(cap)
     assert ok == (expected is not None)
+    # At the next lower tier only the 50 lot needs buying. One sale
+    # and one replacement are necessary and sufficient on all six caps.
+    plan = {}
+    host.app["m09"].TargetModel(b,[[p,p,0,2,0] for p in prices],510).solve(plan)
+    assert plan["solution"]["net_lots"] == [1,int(ok),0,0,0,0]
+    assert plan["orders"][0]["qty"] == -100*(expected or 1)
     if ok:
         assert orders[0]["qty"] == -100*expected
         for order in orders:
@@ -169,6 +175,8 @@ def test_budget_is_not_monotone(repo_root, monkeypatch, budget):
     highest = max(x for x in range(budget+1) if affordable(x) is not None)
     assert highest == {1250:1142,1500:1500,2500:2285}[budget]
     assert plan["original_budget"] == budget
+    assert plan["solution"]["net_lots"][1:4] == affordable(highest)
+    assert plan["solution"]["lower"] <= plan["budget"] <= plan["solution"]["upper"]
     check_local_and_platform_orders(host,day,repo_root,monkeypatch)
     assert highest <= plan["budget"] < highest+1
     if highest == budget:
@@ -351,3 +359,12 @@ def test_local_shortfall(repo_root,monkeypatch,action,recover):
         host.call(row["day"],"15:30")
         for field in ("orders","rejected","account","plan"):
             assert host.g.last_row[field] == row[field], (row["day"],field)
+
+def test_integer_plan_exact_cash(repo_root,monkeypatch):
+    h,day=opening(repo_root,monkeypatch,[1.1]*6,[1.,0,0,0,0,0],1100,0,Own=1100)
+    h.call(day,"open")
+    assert [x["qty"] for x in h.g.plan["orders"]]==[1000]
+    m = h.app["m09"]
+    assert m.lot_change(1099.99999999999,1.,1.1,0,100)==900
+    assert m.lot_change(1100.,1.,1.1,2000,100)==-1000
+    assert m.lot_change(1100.00000000001,1.,1.1,2000,100)==-900

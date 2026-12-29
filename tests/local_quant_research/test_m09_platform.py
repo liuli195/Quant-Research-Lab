@@ -349,7 +349,9 @@ def check_budget(case, plan):
     import math
 
     def lots(amount):
-        return [int((amount*w/p-q)/100) for w,p,q in
+        from decimal import Decimal
+        # Exact decimal inputs, independent of binary multiply/divide order.
+        return [int((Decimal(str(amount))*Decimal(str(w))/Decimal(str(p))-q)/100) for w,p,q in
                 zip(case["target"],case["prices"],case["positions"][1],strict=True)]
 
     chosen = plan["budget"]
@@ -407,7 +409,7 @@ def test_bill_precedes_partial_same_security_repayment(repo_root, monkeypatch,ma
         bars[0][:2] = [9.80,9.80]
         book.open(prices)
         book.weights = [5880/6880,1000/6880,0,0,0,0]
-    orders,_,ok = m.attempt(book,bars,6880 if mandatory else 7856)
+    orders,_,ok = m.attempt(book,bars,None,targets=[1,0,-int(mandatory),0,0,0])
     assert ok and [x["qty"] for x in orders] == [-100,-100,100,100]+([] if mandatory else [100])
     for order in orders:
         book.fill(order)
@@ -428,7 +430,7 @@ def test_bill_can_be_cleared_without_full_same_symbol_repayment(repo_root, monke
     book.open(prices)
     bars = [[p,p,False,p*1.1,p*.9] for p in prices]
     book.weights = [181800/203800,20000/203800,2000/203800,0,0,0]
-    orders,_,ok = m.attempt(book,bars,203800)
+    orders,_,ok = m.attempt(book,bars,None,targets=[1,0,0,0,0,0])
     assert ok and [x["qty"] for x in orders] == [-100,-200,100,100,200]
     for order in orders:
         book.fill(order)
@@ -446,7 +448,11 @@ def test_lot_rounding(repo_root, monkeypatch):
     book.open([1.1]*6)
     orders = []
     m09.purchases(book, [1.1]*6, [1000]+[0]*5, orders)
-    assert [x["qty"] for x in orders] == [900]
+    assert [x["qty"] for x in orders] == [1000]
+    book.cash = [0.,1099.999999]
+    orders=[]
+    m09.purchases(book,[1.1]*6,[1000]+[0]*5,orders)
+    assert orders[0]["qty"]==900
 
 
 def test_archived_openings_local(repo_root, monkeypatch):
@@ -507,7 +513,7 @@ def test_conversion_at_credit_boundary(repo_root, monkeypatch, bill):
         book.interest[1] = book.due[1] = bill
         book.open([10.]*6)
         book.weights = [1/7,1/7,5/7,0,0,0]
-        orders,_,ok = m.attempt(book,bars,7000)
+        orders,_,ok = m.attempt(book,bars,None,targets=[1,1,0,0,0,0])
         assert ok == feasible
         if ok:
             assert [(o["j"],o["qty"]) for o in orders] == [(2,-200),(0,100),(1,100),(2,200)]
@@ -529,7 +535,7 @@ def test_conversion_tie_and_infeasible(repo_root, monkeypatch):
         b.cash[1] = 100.
         b.open([10.]*6)
         b.weights = [1/7,3/7,3/7,0,0,0]
-        orders,_,ok = m.attempt(b,bars,7000)
+        orders,_,ok = m.attempt(b,bars,None,targets=[1,0,0,0,0,0])
         assert ok == bool(cap)
         if ok:
             assert orders[0]["j"] == 1 and orders[0]["qty"] == -100
@@ -940,3 +946,36 @@ def test_end_checks_observed_calendar_after_closure(repo_root,monkeypatch):
     h.call("2026-01-05","15:30")
     h.context.portfolio=NS(total_value=800000,cash=0.)
     h.app["on_strategy_end"](h.context)
+
+def test_conversion_snapshot_model(repo_root,monkeypatch):
+    import json,time
+    from pathlib import Path
+    cases = json.loads((Path(__file__).parent/"fixtures/m09_conversion_days.json").read_text())
+    for c in cases:
+        host=Host(repo_root,monkeypatch)
+        m=host.app["m09"]
+        b=host.g.book
+        day=c["day"]
+        b.calendar=tuple(pd.bdate_range(c["previous"],periods=200).strftime("%Y-%m-%d"))
+        b.last=dt.date.fromisoformat(c["previous"])
+        b.pos,b.loans,b.cash=c["positions"],c["contracts"],c["cash"]
+        b.interest,b.paid,b.due=c["interest"],c["paid"],c["due"]
+        b.ceiling=c["cap"]
+        start=time.perf_counter()
+        if c["stage"]=="preview":
+            plan=m.preview(b,dict(day=c["previous"]),c["prices"],day,c["target"],[1.]*6)
+        else:
+            host.g.previous_day,host.g.next_day,host.g.weekly=c["previous"],day,c["target"]
+            host.frame=pd.DataFrame([dict(time=pd.Timestamp(day),code=s,open=p,paused=0,
+                high_limit=p*1.1,low_limit=p*.9) for s,p in zip(host.codes,c["prices"])])
+            host.call(day,"open")
+            plan=host.g.plan
+        elapsed=time.perf_counter()-start
+        print(c["stage"],day,elapsed,plan["solution"])
+        assert plan["budget"]==pytest.approx(c["budget"],abs=1e-6)
+        assert [[o["j"],o["qty"],o["method"]] for o in plan["orders"]]==c["orders"]
+        assert plan["opening"]["cash"] == pytest.approx(c["opening_cash"])
+        assert plan["opening"]["debt"] == pytest.approx(c["opening_debt"])
+        assert plan["unspent"] == "funding" and all(x["owner"]==1 for x in plan["orders"])
+        assert [o["fee"] for o in plan["orders"]] == pytest.approx(c["fees"])
+        assert plan["solution"]["settlements"]<100 and elapsed<2
