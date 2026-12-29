@@ -613,17 +613,12 @@ def test_primary_and_followup_programs_use_the_same_runtime_entry() -> None:
 
 
 def test_shared_cash_partial_crosses_commission_floor():
-    from scripts.research.local_quant_research import vectorbt_runtime as runtime
+    from scripts.research.local_quant_research.contracts import CashOrder, execute_shared_cash
 
-    def order(ctx):
-        if ctx.call_idx:
-            return -1, runtime.nb.NoOrder
-        return 0, runtime.shared_cash_order(ctx, 0, 500., 10., .002, 5., 0.)
+    def order(day, index):
+        return None if index else CashOrder(0, 500., 10., .002, 5., 0.)
 
-    portfolio = runtime.vbt.Portfolio.from_order_func(
-        np.array([[10.]]), order, flexible=True, group_by=True,
-        cash_sharing=True, init_cash=1005., use_numba=False,
-    )
-    records = portfolio.orders.records_arr
-    assert records["size"].tolist() == [100.]
-    assert records["fees"].tolist() == [5.]
+    fills = []
+    execute_shared_cash(np.array([[10.]]), 1005., 1, order,
+                        lambda *args: fills.append(args), lambda *args: None)
+    assert fills == [(0, 100., 10., 5., None)]

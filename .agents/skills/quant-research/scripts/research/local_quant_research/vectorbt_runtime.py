@@ -13,6 +13,7 @@ from vectorbt.portfolio import nb
 from vectorbt.portfolio.enums import Direction, OrderSide, OrderStatus, TradeStatus
 
 from .contracts import (
+    CashAdjustment,
     FILL_ACCEPTED,
     FILL_IGNORED,
     FILL_REJECTED,
@@ -418,7 +419,40 @@ def _order_func_nb(c, orders):
     )
 
 
-def shared_cash_order(ctx, col, size, price, commission, minimum, extra_rate):
+def run_shared_cash(closes, initial, max_orders, next_order, on_fill, on_close):
+    """Keep flexible order contexts and the settlement column inside the engine."""
+    settlement = closes.shape[1]
+
+    def order(ctx):
+        leg = next_order(ctx.i, ctx.call_idx)
+        if leg is None:
+            return -1, nb.NoOrder
+        if isinstance(leg, CashAdjustment):
+            return settlement, nb.order_nb(
+                size=1., price=1., fixed_fees=-1.-leg.amount,
+                allow_partial=False, raise_reject=True,
+            )
+        return leg.column, _shared_cash_order(ctx, *leg)
+
+    def fill(ctx):
+        if ctx.col == settlement:
+            return
+        result = ctx.order_result
+        rejected = None if result.status == OrderStatus.Filled else int(result.status_info)
+        on_fill(ctx.i, result.size, result.price, result.fees, rejected)
+
+    def close(ctx):
+        on_close(ctx.i, ctx.last_position[:-1].copy(), ctx.last_cash[0], ctx.last_value[0])
+
+    vbt.Portfolio.from_order_func(
+        np.column_stack((closes, np.zeros(len(closes)))), order, flexible=True,
+        post_order_func_nb=fill, post_segment_func_nb=close, call_post_segment=True,
+        group_by=True, cash_sharing=True, init_cash=initial, use_numba=False,
+        max_orders=max_orders,
+    )
+
+
+def _shared_cash_order(ctx, col, size, price, commission, minimum, extra_rate):
     """Quote a flexible shared-wallet order without persisting a second fill."""
     request = nb.order_nb(
         size=size, price=price, fees=extra_rate + commission, allow_partial=True

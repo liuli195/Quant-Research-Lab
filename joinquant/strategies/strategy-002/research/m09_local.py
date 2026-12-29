@@ -119,7 +119,7 @@ def run(request):
 
 def execute(market, rows, ordinary, limits, cfg):
     """Use vectorbt's flexible order callback for multiple funding legs per symbol."""
-    from scripts.research.local_quant_research.vectorbt_runtime import vbt, nb, OrderStatus, shared_cash_order
+    from scripts.research.local_quant_research.contracts import CashOrder, CashAdjustment, execute_shared_cash
     book = m09.Accounts(ordinary, limits, cfg, market.calendar)
     events = {}
     for j, rec, ex, pay, amount in market.claims:
@@ -133,11 +133,10 @@ def execute(market, rows, ordinary, limits, cfg):
 
     submitted = None
 
-    def order(c):
+    def order(i, call_idx):
         nonlocal submitted
-        i = c.i
         row = rows[i]
-        if not c.call_idx:
+        if not call_idx:
             split = units[i]/units[i-1] if i else np.ones(cfg.n)
             row["previous_paid"] = book.paid[1]
             book.begin(row["day"], split)
@@ -145,7 +144,7 @@ def execute(market, rows, ordinary, limits, cfg):
             row["orders"] = []
             row["rejected"] = []
         orders = row["plan"]["orders"]
-        index = c.call_idx+len(row.get("skipped",[]))
+        index = call_idx+len(row.get("skipped",[]))
         while (index < len(orders) and row["rejected"]
                and not m09.independent_sale(book,orders,orders[index])):
             row.setdefault("skipped",[]).append(index)
@@ -156,46 +155,41 @@ def execute(market, rows, ordinary, limits, cfg):
             copy = m09.deepcopy(book)
             delta = sum(x[2] for x in copy.settle(row["day"])) - (copy.paid[1]-row["previous_paid"])
             if abs(delta) > 1e-9:
-                return 2*cfg.n, nb.order_nb(size=1., price=1., fixed_fees=-1.-delta,
-                                             allow_partial=False, raise_reject=True)
+                return CashAdjustment(delta)
         if index >= len(orders):
-            return -1, nb.NoOrder
+            return None
         submitted = leg = orders[index]
         j = leg["j"]
         col = j + cfg.n*leg["owner"]
         extra = m09.extra_rate(j,leg["qty"]<0,cfg)
-        return col,shared_cash_order(c,col,leg["qty"]/units[i,j],leg["price"]*units[i,j],
+        return CashOrder(col,leg["qty"]/units[i,j],leg["price"]*units[i,j],
                                      cfg.Commission,cfg.Minimum,extra)
 
-    def fill(c):
-        row = rows[c.i]
-        if c.col == 2*cfg.n:
-            return
+    def fill(i, size, price, fees, rejection):
+        row = rows[i]
         leg = submitted.copy()
-        result = c.order_result
-        if result.status != OrderStatus.Filled:
+        if rejection is not None:
             row["rejected"].append(leg["symbol"])
-            row["rejection"] = int(result.status_info)
+            row["rejection"] = rejection
             return
-        unit = units[c.i,leg["j"]]
-        qty = int(round(result.size*unit)) * (1 if leg["qty"] > 0 else -1)
+        unit = units[i,leg["j"]]
+        qty = int(round(size*unit)) * (1 if leg["qty"] > 0 else -1)
         if qty != leg["qty"]:
             row["rejected"].append(leg["symbol"])
             row["partial"] = True
-        leg.update(qty=qty,amount=result.size*result.price,price=result.price/unit,fee=result.fees)
+        leg.update(qty=qty,amount=size*price,price=price/unit,fee=fees)
         book.fill(leg)
         row["orders"].append(leg)
 
-    def close(c):
-        i = c.i
-        if not np.allclose(c.last_position[:-1].reshape(2,cfg.n)*units[i], book.pos, atol=.0001, rtol=0):
+    def close(i, positions, cash, value):
+        if not np.allclose(positions.reshape(2,cfg.n)*units[i], book.pos, atol=.0001, rtol=0):
             raise ValueError("position mismatch")
         reserve = cfg.FacilityLimit-book.debt()
         pending = sum(x[2] for x in book.rights if x[0] > rows[i]["day"])
-        ledger = c.last_value[0]-reserve+pending
+        ledger = value-reserve+pending
         m09.reconcile_recovery(book,rows[i]["plan"],rows[i]["rejected"])
         rows[i]["account"] = book.finish(market.bars[i,:,1].tolist(), rows[i], events.get(i, []), ledger)
-        if abs(sum(book.cash)-(c.last_cash[0]-reserve)) > .005:
+        if abs(sum(book.cash)-(cash-reserve)) > .005:
             raise ValueError("cash mismatch")
 
         next_row = rows[i+1] if i+1 < len(rows) else None
@@ -205,11 +199,8 @@ def execute(market, rows, ordinary, limits, cfg):
                               if next_row else None)
 
     # Cash and credit are constrained by the virtual subaccounts before order submission.
-    vbt.Portfolio.from_order_func(
-        np.column_stack((np.tile(market.bars[:,:,1]*units, (1,2)), np.zeros(len(rows)))), order, flexible=True,
-        post_order_func_nb=fill, post_segment_func_nb=close, call_post_segment=True,
-        group_by=True, cash_sharing=True, init_cash=cfg.cash+cfg.FacilityLimit, use_numba=False,
-        max_orders=len(rows)*(cfg.n*5+1))
+    execute_shared_cash(np.tile(market.bars[:,:,1]*units,(1,2)),cfg.cash+cfg.FacilityLimit,
+                        len(rows)*(cfg.n*5+1),order,fill,close)
     return dict(kind="M09-accounts/3", config=cfg.data, parameters=cfg.describe(), daily=rows,
                 summary=summary(rows,cfg,market.calendar))
 
