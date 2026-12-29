@@ -299,6 +299,10 @@ def test_dynamic_actions(tmp_path,monkeypatch):
     h.events["fund"]=[cash]
     h.price[("2024-01-03","511090.XSHG")]=dict(paused=1)
     h.price[("2024-01-04","511090.XSHG")]=dict(pre_close=8.5)
+    entitlement = 1.5*h.g.book.quantity()[1]
+    h.context.portfolio.cash += entitlement
+    h.context.portfolio.available_cash += entitlement
+    h.context.portfolio.total_value += entitlement
     for day in ("2024-01-03","2024-01-04","2024-01-05"):
         if day>"2024-01-03":
             h.future.append(datetime.date.fromisoformat(day))
@@ -307,6 +311,9 @@ def test_dynamic_actions(tmp_path,monkeypatch):
         h.call(day,"15:30")
         if day=="2024-01-03":
             assert h.g.last_row["platform"]["verified"]
+            bridge = h.g.last_row["platform"]["bridge"]
+            assert bridge["timing_gap"] == bridge["platform_dividend"] == entitlement
+            assert bridge["tax_total"] == 0
             assert h.g.last_row["platform"]["mark_difference"]>0
         if day<"2024-01-05":
             assert h.g.last_row["account"]["pending"]>0
@@ -315,6 +322,8 @@ def test_dynamic_actions(tmp_path,monkeypatch):
     assert any(x["amount"]>0 and x["security"]=="511090.XSHG" and x["price"]==8.5 for x in report["positions"])
     assert report["balances"][-1]["cash"]==sum(h.g.book.cash)
     assert h.g.last_row["account"]["pending"]==0
+    assert h.g.last_row["platform"]["verified"]
+    assert h.g.last_row["platform"]["bridge"]["dividend_gap"] == 0
     assert sum(v[-1] for v in h.g.last_row["account"]["dividends"])>0
 
 
@@ -653,3 +662,28 @@ def test_old_rights(tmp_path, monkeypatch):
     bad.price[("2023-07-21","600900.XSHG")].update(high_limit=23.71)
     with pytest.raises(ValueError, match="600900"):
         bad.call("2023-12-29", "15:30")
+
+
+def test_stock_tax_bridge(tmp_path, monkeypatch):
+    import datetime
+    home = setup_project(tmp_path)
+    file = prepare(tmp_path, home, "stock-tax", 1).with_name("strategy.py")
+    h = Platform(home, file, monkeypatch)
+    h.future.append(datetime.date(2024, 1, 3))
+    h.events["stock"].append(dict(id=2, code="600900.XSHG", implementation_pub_date="2023-12-28",
+        a_registration_date="2024-01-02", a_xr_date="2024-01-03", a_bonus_date="2024-01-03", bonus_ratio_rmb=8.))
+    h.call("2023-12-29","15:30")
+    h.call("2024-01-02","open")
+    h.call("2024-01-02","15:30")
+    gross = .8*h.g.book.quantity()[-1]
+    assert gross > 0
+    h.price[("2024-01-03","600900.XSHG")] = dict(pre_close=9.2)
+    h.context.portfolio.cash += gross*.8
+    h.context.portfolio.total_value += gross*.8
+    h.call("2024-01-03","open")
+    h.call("2024-01-03","15:30")
+    h.call("2024-01-03","15:30")
+    p = h.g.last_row["platform"]
+    assert p["verified"] and p["dividend_before_tax"] == gross
+    assert p["bridge"]["tax_total"] == pytest.approx(.2*gross)
+    assert p["bridge"]["timing_gap"] == 0

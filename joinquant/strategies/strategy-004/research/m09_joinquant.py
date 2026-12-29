@@ -360,6 +360,7 @@ def initialize(context):
     g.platform_cash = getattr(getattr(context,"portfolio",None),"cash",None)
     g.first_issue = None
     g.fee_difference = 0.
+    g.platform_rights, g.timing_gap, g.tax_total = {}, 0., 0.
     g.hold_buys = False
     g.published = set()
     g.effective_splits, g.confirmed, g.observed_events = {},set(),{}
@@ -687,7 +688,29 @@ def reported_fill(result, leg, identifier, trades, day, cutoff):
     return matches
 
 
-def platform_ledger(context,day,orders,fills,bars,account):
+def dividend_changes(day, events, codes, quantities, registered, timing, tax, paid):
+    # JoinQuant full backtest only. Capture rights at the registration close,
+    # independently of later sales, cash observations and strategy settlement.
+    pending = registered.copy()
+    gross = withheld = 0.
+    for event in events:
+        if event["ratio"] is not None:
+            continue
+        key = (event["code"], event["ex"])
+        if event["record"] == day:
+            pending[key] = quantities[codes.index(event["code"])] * event["cash"]
+        if event["ex"] == day:
+            amount = pending.pop(key)
+            gross += amount
+            if event["source"] == "stock":
+                withheld += amount * .2
+    timing += gross - paid
+    tax += withheld
+    return pending, dict(platform_dividend=gross-withheld, dividend_tax=withheld,
+                         tax_total=tax, timing_gap=timing, dividend_gap=timing-tax)
+
+
+def platform_ledger(context,day,orders,fills,bars,account,dividends):
     portfolio = getattr(context,"portfolio",None)
     if "get_trades" not in globals() or portfolio is None:
         return dict(verified=False,day=day,cash=getattr(portfolio,"cash",None),
@@ -725,7 +748,7 @@ def platform_ledger(context,day,orders,fills,bars,account):
     paid=sum(v[-1] for v in account["dividends"])
     if g.platform_cash is None:
         issues.append("未取得前日现金")
-    expected_cash=(g.platform_cash or 0.)-sum(t["quantity"]*t["price"] for t in records)-sum(fees.values())+paid
+    expected_cash=(g.platform_cash or 0.)-sum(t["quantity"]*t["price"] for t in records)-sum(fees.values())+dividends["platform_dividend"]
     if abs(cash-expected_cash)>=.005:
         issues.append("现金差异，核对到账日及税费 %s/%s"%(cash,expected_cash))
     strategy_value=sum(q*r[2] for q,r in zip(quantities,g.strategy_quotes))
@@ -735,7 +758,8 @@ def platform_ledger(context,day,orders,fills,bars,account):
     bridge = dict(extra_capital=(PLATFORM_CAPITAL or 0)-g.cfg.Own-g.cfg.Bank,
                   debt=account["debt"],paid_interest=account["paid"][1],fee_difference=fee_gap,
                   strategy_cash=sum(account["cash"]))
-    explained = (bridge["extra_capital"]-bridge["debt"]+bridge["paid_interest"]
+    bridge.update(dividends)
+    explained = (bridge["dividend_gap"]+bridge["extra_capital"]-bridge["debt"]+bridge["paid_interest"]
                  +bridge["fee_difference"]+bridge["strategy_cash"])
     if PLATFORM_CAPITAL is not None and abs(cash-explained)>=.005:
         issues.append("分户现金差异 %s/%s"%(cash,explained))
@@ -798,7 +822,14 @@ def on_close(context):
         evidence = refresh_calendar(book, day)
         account = book.finish(bars[:,2].tolist(), signal, claims)
         g.strategy_quotes = bars.tolist()
-        platform = platform_ledger(context,day,statuses,fills,raw_quotes,account)
+        paid = sum(v[-1] for v in account["dividends"])
+        rights = g.platform_rights
+        dividends = dict(platform_dividend=paid, dividend_gap=0.)
+        if PLATFORM_CAPITAL is not None and context.run_params.type == "full_backtest":
+            rights, dividends = dividend_changes(
+                day, g.observed_events.values(), g.cfg.codes, book.quantity(), rights,
+                g.timing_gap, g.tax_total, paid)
+        platform = platform_ledger(context,day,statuses,fills,raw_quotes,account,dividends)
     except Exception as error:
         g.previous_day,g.previous,g.valid,g.cash_offsets,g.index,g.factor = snapshot
         audit_event("pending_equity",context,dict(day=day,reason=str(error) or type(error).__name__,
@@ -808,6 +839,9 @@ def on_close(context):
     if not platform["verified"]:
         g.first_issue = g.first_issue or platform
         log.warning(day+" "+str(platform["issues"]))
+    g.platform_rights = rights
+    g.timing_gap = dividends.get("timing_gap", 0.)
+    g.tax_total = dividends.get("tax_total", 0.)
     g.platform_cash = platform.get("cash")
     g.fee_difference = platform.get("bridge",{}).get("fee_difference",g.fee_difference)
     g.hold_buys = not platform["verified"]
