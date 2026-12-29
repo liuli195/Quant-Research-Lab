@@ -1824,7 +1824,9 @@ def sync_selected_backtest(
                           or ("history" not in proof and existing["source"]["url"]!=proof["receipt"])
                           or existing["object"]["local_id"]!=local_id):
             raise IntegrityError("conflicting existing project archive")
-        if execution and existing["gate"]["status"] == "pass":
+        if execution:
+            if existing["gate"]["status"] != "pass":
+                raise IntegrityError("incomplete existing project archive; preserve for review")
             from scripts.research.deployment import verify_archived
             try:
                 verify_archived(proof, proof["scenario"], existing, object_dir)

@@ -698,6 +698,12 @@ def test_same_session_inputs(allocation,repo_root,monkeypatch,tier,request):
     (folder/"manifest.json").write_bytes(json.dumps(wrong_time).encode())
     with pytest.raises(pipeline.IntegrityError, match="existing project archive"):
         pipeline.sync_selected_backtest(None,root,target["name"],"1",execution=path)
+    with monkeypatch.context() as patch:
+        partial_doc = dict(wrong_time, gate={"status":"fail"})
+        patch.setattr(pipeline,"_load_existing_for_sync",lambda *_:(partial_doc,False))
+        with pytest.raises(pipeline.IntegrityError, match="existing project archive"):
+            pipeline.sync_selected_backtest(None,root,target["name"],"1",execution=path)
+        assert json.loads((folder/"manifest.json").read_bytes()) == wrong_time
     (folder/"manifest.json").write_bytes(saved_manifest)
     repeat = pipeline.sync_selected_backtest(None,root,target["name"],"1",execution=path)
     assert repeat["status"]=="unchanged"
