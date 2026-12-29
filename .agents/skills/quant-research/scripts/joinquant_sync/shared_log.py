@@ -59,6 +59,15 @@ def bind(writer, history, current, start, owner):
         or "import JQAuditLog as jq_logger" not in current
     ):
         raise ValueError("unbound live audit upgrade")
+    if meta.get("JQ_NATIVE_AUDIT") == "M09/3":
+        path = meta.get("JQ_LIVE_LOG","")
+        if (not re.fullmatch(r"jq93[a-zA-Z0-9]+\.jsonl",path) or "UNSET" in path
+                or path==writer["path"] or writer.get("shared")!=meta
+                or any(declaration(str(v.get("code","")))!=meta for v in history)):
+            raise ValueError("unbound native simulation")
+        native = dict(meta,JQ_FIXED_ROWS=0)
+        return dict(writer,path=path,changed=start[:10],owner=owner,shared=native,
+                    evidence=dict(writer["evidence"],token=PurePosixPath(path).stem))
     versions = [v for v in history if declaration(str(v.get("code", ""))) == meta]
     if versions:
         changed = min(str(v["add_time"]) for v in versions)[:10]
@@ -128,6 +137,14 @@ def check_rows(raw, writer, start):
                 ):
                     raise ValueError("missing first activation")
                 start = day
+    if meta.get("JQ_NATIVE_AUDIT") == "M09/3":
+        if live and json.loads(lines[0]).get("owner")!=writer.get("owner"):
+            raise ValueError("simulation identity mismatch")
+        if json.loads(lines[-1])["event"] == "run_end":
+            try:
+                restore_daily(raw)
+            except (TypeError, KeyError, IndexError, ZeroDivisionError) as exc:
+                raise ValueError("invalid strategy data") from exc
     return start
 
 
@@ -152,3 +169,68 @@ def stage_library(root, code, writer):
         "owner": writer.get("owner", ""),
     }
     return [dest]
+
+
+def replay(raw, writer, start, end, final_balance=None):
+    """Restore strategy facts, keeping the platform's four original tables separate."""
+    from .archive import validate_attribution
+    token = writer["evidence"]["token"]
+    check_rows(raw, writer, start)
+    validate_attribution(raw.splitlines(), "done", True, expected_token=token,
+                         expected_path=writer["path"], expected_start=start,
+                         expected_end=end, expected_final_balance=final_balance)
+    return restore_daily(raw)
+
+
+def restore_daily(raw):
+    rows = [json.loads(x) for x in raw.splitlines()]
+    first, last = rows[0], rows[-1]
+    if first.get("schema") != "M09/3" or last["event"] != "run_end" or not raw.endswith(b"\n"):
+        raise ValueError("incomplete daily log")
+    cfg = json.loads(first["config_json"])
+    codes = cfg["universe"]
+    initial = cfg["parameters"]["Own"]
+    events, results, balances, positions, orders = [], [], [], [], []
+    opened, stamp = None, ""
+    for batch in rows[1:-1]:
+        if batch["event"] != "day" or not batch["data"].endswith("\n"):
+            raise ValueError("missing daily batch")
+        for line in batch["data"].splitlines():
+            item = json.loads(line)
+            day = item["simulated"][:10]
+            if (item["sequence"] != len(events) or item["simulated"] < stamp
+                    or batch["current_dt"][:10] != day or item["version"] != first["schema"]):
+                raise ValueError("invalid business sequence or date")
+            stamp = item["simulated"]
+            events.append(item)
+            event, body = item["event"], item["payload"]
+            if event == "prepare" and len(events)==1 or event == "notice" and len(events)>1:
+                continue
+            if event == "open" and opened is None and len(events)>1:
+                opened = day
+                continue
+            if event != "close" or opened != day or body["day"] != day:
+                raise ValueError("missing opening or closing record")
+            opened = None
+            account = body["account"]
+            cash = sum(account["cash"])
+            marked = cash + account["pending"]
+            for owner, quantities in enumerate(account["positions"]):
+                for code, qty, quote in zip(codes, quantities, body["quotes"], strict=True):
+                    if qty:
+                        marked += qty*quote[2]
+                        positions.append(dict(time=day, security=code, pindex=owner,
+                                              amount=qty, price=quote[2], side="long"))
+            if abs(marked-account["assets"])>.01:
+                raise ValueError("position value mismatch")
+            net = account["equity"]/initial
+            results.append(dict(time=day, returns=net-1))
+            balances.append(dict(time=day,total_value=account["assets"],net_value=net,
+                                 equity=account["equity"],cash=cash,debt=account["debt"]))
+            for fill in body["orders"]:
+                orders.append(dict(fill,time=day,pindex=fill["owner"],security=fill["symbol"]))
+    if (not events or events[0]["event"]!="prepare" or opened or len(events)!=last["event_count"]
+            or [x["time"] for x in results] != last["days"]
+            or last["days"] != sorted(set(last["days"]))):
+        raise ValueError("incomplete daily coverage")
+    return dict(results=results,balances=balances,positions=positions,orders=orders,events=events)

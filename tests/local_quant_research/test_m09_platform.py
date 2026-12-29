@@ -13,6 +13,8 @@ class Host:
     def __init__(self, repo_root, monkeypatch):
         root = repo_root / "joinquant/strategies/strategy-002/research"
         monkeypatch.syspath_prepend(str(root))
+        monkeypatch.syspath_prepend(str(repo_root/"joinquant/libraries"))
+        self.files = {}
         self.orders = {}
         self.logs = []
         self.callbacks = {}
@@ -27,6 +29,15 @@ class Host:
                         set_order_cost=lambda *a, **kw: None, OrderCost=dict,
                         set_slippage=lambda *a, **kw: None, PriceRelatedSlippage=float)
         self.app = runpy.run_path(str(root/"m09_joinquant.py"), init_globals=self.api)
+        import uuid
+        key = "jq93"+uuid.uuid4().hex
+        self.files = {key+".jsonl":"",key+"live.jsonl":""}
+        def write(path,text,append):
+            assert append
+            self.files[path] += text
+        self.app["initialize"].__globals__.update(JQ_AUTO_AUDIT_PATH=key+".jsonl",
+            JQ_LIVE_LOG=key+"live.jsonl", JQ_LIVE_OWNER="offline", read_file=self.files.__getitem__,
+            write_file=write)
         self.app["DIVIDENDS"].clear()  # synthetic feed, no issuer actions
         self.codes = self.app["m09"].SYMBOLS
         self.frame = pd.DataFrame([dict(time=d, code=s, open=10., close=10., pre_close=10.,
@@ -61,6 +72,8 @@ class Host:
     def call(self, day, time):
         self.context.current_dt = dt.datetime.combine(pd.Timestamp(day).date(),
             dt.time(9,30) if time == "open" else dt.time(15,30))
+        if not self.g.audit_count:
+            self.callbacks[time].__globals__["JQ_ORIGINAL_START"] = day
         self.callbacks[time](self.context)
 
 
@@ -139,6 +152,7 @@ def test_rejected_sale(repo_root, monkeypatch):
 @pytest.mark.parametrize("live", [True, False])
 def test_notice(repo_root, monkeypatch, live):
     h = Host(repo_root, monkeypatch)
+    h.context.run_params.type = "sim_trade" if live else "backtest"
     h.prepare("2025-12-30")
     sent = []
     api = h.callbacks["open"].__globals__
@@ -350,3 +364,68 @@ def test_once_per_order_day(repo_root, monkeypatch):
         calls.clear()
         h.call(day, "15:30")
         assert len(calls) == int(day == "2025-12-30")
+
+
+def test_archive_replay(repo_root, monkeypatch):
+    import json
+    from scripts.joinquant_sync.archive import detect_attribution_writer
+    h = Host(repo_root, monkeypatch)
+    h.context.run_params.type = "backtest"
+    h.prepare("2025-12-30")
+    for day in ("2025-12-30","2025-12-31"):
+        h.call(day,"open")
+        h.call(day,"15:30")
+    h.context.portfolio = NS(total_value=100., cash=12.)
+    h.app["on_strategy_end"](h.context)
+    from scripts.joinquant_sync.shared_log import replay
+    raw = h.files[h.g.audit_path].encode()
+    code = (repo_root/"joinquant/strategies/strategy-002/research/m09_joinquant.py").read_text(encoding="utf8")
+    writer = detect_attribution_writer(code.replace("jq93UNSET.jsonl",h.g.audit_path))
+    tables = replay(raw, writer, "2025-12-29", day, dict(total_value=100.,cash=12.))
+    assert len(tables["balances"]) == len(tables["results"]) == 2
+    assert len(tables["orders"]) == len(h.orders)
+    assert sum(x["amount"] for x in tables["positions"] if x["time"]==day)==sum(h.g.book.quantity())
+    assert tables["balances"][-1]["equity"] == h.g.last_row["account"]["equity"]
+    assert any(x["event"]=="notice" for x in tables["events"])
+    lines = raw.splitlines(keepends=True)
+    for bad in (lines[:-1],lines[:1]+lines[2:],lines[:2]+lines[1:],lines[::-1]):
+        with pytest.raises((ValueError,RuntimeError)):
+            replay(b"".join(bad),writer,"2025-12-29",day,None)
+
+
+def test_archive_limits(repo_root,monkeypatch):
+    import json
+    from scripts.joinquant_sync import shared_log
+    from scripts.joinquant_sync.archive import detect_simulation_attribution_writer
+    first = Host(repo_root,monkeypatch)
+    first.prepare("2025-12-30")
+    api = first.callbacks["open"].__globals__
+    source = (repo_root/"joinquant/strategies/strategy-002/research/m09_joinquant.py").read_text(encoding="utf8")
+    for name in ("JQ_AUTO_AUDIT_PATH","JQ_LIVE_LOG","JQ_LIVE_OWNER","JQ_ORIGINAL_START"):
+        import re
+        source = re.sub("^"+name+" = .*",name+" = "+repr(api[name]),source,flags=re.M)
+    writer = detect_simulation_attribution_writer([dict(code=source,add_time="2025-12-29")],
+        current_code=source, start_date="2025-12-29",owner="offline")
+    assert shared_log.check_rows(first.files[first.g.audit_path].encode(),writer,"2025-12-29")=="2025-12-29"
+    h = Host(repo_root,monkeypatch)
+    h.context.run_params.type = "backtest"
+    h.prepare("2025-12-30")
+    assert h.g.audit_path != first.g.audit_path
+    h.call("2025-12-30","open")
+    for i in range(1001):
+        h.app["audit_event"]("notice",h.context,dict(index=i,text="abc"*120))
+    h.call("2025-12-30","15:30")
+    h.context.portfolio = NS(total_value=100.,cash=0.)
+    h.app["on_strategy_end"](h.context)
+    raw = h.files[h.g.audit_path].encode()
+    assert len(raw.splitlines())>4
+    assert len(shared_log.restore_daily(raw)["events"])>1000
+    bad = [json.loads(x) for x in raw.splitlines()]
+    bad[2]["data"] = bad[2]["data"].split("\n",1)[1]
+    with pytest.raises(ValueError):
+        shared_log.restore_daily("".join(json.dumps(x)+"\n" for x in bad).encode())
+    old = h.files[h.g.audit_path]
+    h.app["initialize"](h.context)
+    with pytest.raises(ValueError):
+        h.prepare("2025-12-30")
+    assert h.files[h.g.audit_path] == old

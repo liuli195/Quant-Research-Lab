@@ -212,6 +212,20 @@ def query_rows(
 ) -> list[dict[str, object]]:
     if limit < 1 or limit > 10_000:
         raise QueryError("limit must be between 1 and 10000")
+    if dataset in {"audit_results","audit_balances","audit_positions","audit_orders","audit_events"}:
+        import gzip
+        from .shared_log import restore_daily
+        manifest = verify_existing_manifest(manifest_path.parent)
+        record = manifest["datasets"]["attribution_log"]
+        if record.get("status") != "complete" or manifest["gate"]["status"] != "pass":
+            raise QueryError("missing verified audit")
+        item, = [x for x in record["files"] if x["format"] == "jsonl.gz"]
+        path = _safe_file(manifest_path,item["path"])
+        with gzip.open(path,"rb") as stream:
+            raw = stream.read()
+        if hashlib.sha256(raw).hexdigest() != record["evidence"]["sha256"]:
+            raise QueryError("changed audit")
+        return restore_daily(raw)[dataset[6:]][:limit]
     import duckdb
 
     connection = duckdb.connect(":memory:")

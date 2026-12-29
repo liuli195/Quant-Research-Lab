@@ -290,6 +290,10 @@ def test_catalog(allocation,repo_root,monkeypatch):
             assert len(selected["universe"])=={"five":5,"seven":7,"reverse":6,"default":6}[name]
         api = host.callbacks["open"].__globals__
         api["SCENARIO"] = selected
+        import uuid
+        api["JQ_AUTO_AUDIT_PATH"] = "jq93"+uuid.uuid4().hex+".jsonl"
+        host.files[api["JQ_AUTO_AUDIT_PATH"]] = ""
+        host.context.run_params.type = "backtest"
         host.app["initialize"](host.context)
         assert host.g.cfg.data == selected
         assert host.g.book.cfg is host.g.cfg and host.g.index.cfg is host.g.cfg

@@ -37,7 +37,7 @@ def initialize(context):
         set_slippage(PriceRelatedSlippage(2*cfg.Slippage), type=asset)
     g.forecast = None
     g.sequence, g.sent, g.outbox = 0, set(), {}
-    g.audit_path = "m09-%s.jsonl" % getattr(context.run_params, "start_date", "offline")
+    g.audit_count, g.pending_bytes, g.pending, g.sessions = 0, 0, [], []
     g.book = m09.Accounts(None, LIMITS, cfg)
     g.index = m09.Index(cfg)
     g.valid = []
@@ -126,10 +126,11 @@ def prepare(context, day):
     if g.forecast:
         message = dict(g.forecast["notice"], action=g.forecast["reason"])
         g.forecast["plan_id"] = queue("plan", day, g.next_day, message)
-    g.closed = day
-    audit("prepare", context, dict(config=g.cfg.data, preview=g.forecast,
+    g.prepared = g.closed = day
+    audit_event("prepare", context, dict(config=g.cfg.data, preview=g.forecast,
                                    warning="请核对分红拆分资料覆盖及平台可用资金"))
     deliver(context)
+    flush(context)
 
 
 def on_open(context):
@@ -161,7 +162,7 @@ def on_open(context):
     shortfall = False
     platform_cash = getattr(getattr(context,"portfolio",None),"available_cash",None)
     g.shortage = False
-    audit("open", context, dict(day=day, opening=bars, plan=plan))
+    audit_event("open", context, dict(day=day, opening=bars, plan=plan))
     for leg in plan["orders"]:
         if leg["qty"] > 0:
             required = leg["amount"] + leg["fee"]
@@ -216,6 +217,7 @@ def on_close(context):
     day = str(context.current_dt.date())
     if g.closed == day:
         deliver(context)
+        flush(context)
         return
     if g.previous_day is None:
         prepare(context, day)
@@ -244,7 +246,9 @@ def on_close(context):
     forecast = m09.preview(book, signal, bars[:,2].tolist(), g.next_day, g.weekly, splits(g.next_day))
     g.last_row.update(preview=forecast, volatility=vol, portfolio_vol=risk,
                       scheduled=applied, quotes=bars.tolist(), requests=g.requests)
+    g.sessions.append(day)
     publish(context, g.last_row, statuses)
+    flush(context)
 
 
 # Off unless explicitly enabled at the simulation stage. No credentials in source.
@@ -255,15 +259,80 @@ except ImportError:
     FeishuRelayTools = None
 
 
-def audit(event, context, payload):
+# Provision distinct, empty files before starting a run. Never truncate them.
+JQ_AUTO_AUDIT_PATH = "jq93UNSET.jsonl"
+JQ_LIVE_LOG = "jq93LIVEUNSET.jsonl"
+JQ_LOG_RELEASE = "2.0.0"
+JQ_LIBRARY_SHA = "eab83c6e652ca5dc47a26afd91fdd4c64078d36663fa5b4ef1e89fbbebdf3dd2"
+JQ_NATIVE_AUDIT = "M09/3"
+JQ_LIVE_OWNER = ""
+JQ_ORIGINAL_START = ""
+import JQAuditLog as jq_logger
+
+
+def _append(context, event, **fields):
+    path = g.audit_path
+    fields.update(current_dt=str(context.current_dt), log_release=JQ_LOG_RELEASE,
+                  library_sha256=JQ_LIBRARY_SHA)
+    g.audit_count = jq_logger.append_event(read_file, write_file, path, path[:-6],
+                                         g.audit_count, event, fields, g.live)
+
+
+def _start(context):
     import json
-    record = dict(event=event, simulated=str(context.current_dt), version="M09/2",
+    g.live = context.run_params.type == "sim_trade"
+    g.audit_path = JQ_LIVE_LOG if g.live else JQ_AUTO_AUDIT_PATH
+    if ("UNSET" in g.audit_path or JQ_LIVE_LOG == JQ_AUTO_AUDIT_PATH or
+            jq_logger.VERSION != JQ_LOG_RELEASE):
+        raise ValueError("missing isolated audit file or incompatible library")
+    if g.live and (not JQ_LIVE_OWNER or JQ_ORIGINAL_START != str(context.current_dt.date())):
+        raise ValueError("missing simulation ownership")
+    _append(context, "run_start", log_activation=True, schema=JQ_NATIVE_AUDIT,
+            owner=JQ_LIVE_OWNER if g.live else "", config_json=json.dumps(g.cfg.data,allow_nan=False))
+
+
+def flush(context):
+    if g.pending:
+        _append(context, "day", data="".join(g.pending))
+        g.pending = []
+        g.pending_bytes = 0
+
+
+def _json_number(value):
+    if isinstance(value, np.generic):
+        return value.item()
+    raise TypeError("invalid audit value")
+
+
+def audit_event(event, context, payload):
+    import json
+    if not g.audit_count:
+        _start(context)
+    record = dict(event=event, simulated=str(context.current_dt), version=JQ_NATIVE_AUDIT,
                   sequence=g.sequence, payload=payload)
-    text = json.dumps(record, ensure_ascii=False, allow_nan=False, default=str)
-    if context.run_params.type == "sim_trade" and "write_file" in globals():
-        write_file(g.audit_path, text+"\n", append=True)
-    log.info(text)
+    text = json.dumps(record, ensure_ascii=False, allow_nan=False, default=_json_number)
+    line = text+"\n"
+    size = len(line.encode("utf8"))
+    if g.pending_bytes + size > 256*1024:
+        flush(context)
+    g.pending.append(line)
+    g.pending_bytes += size
+    if g.live:
+        flush(context)
+    if g.live:
+        log.info(text)
     g.sequence += 1
+
+
+def on_strategy_end(context):
+    if not g.audit_count or g.closed != str(context.current_dt.date()):
+        raise ValueError("missing final close")
+    flush(context)
+    start = bisect_right(g.calendar,g.prepared)
+    if g.sessions != g.calendar[start:bisect_right(g.calendar,g.closed)]:
+        raise ValueError("missing trading day")
+    _append(context,"run_end",total_value=float(context.portfolio.total_value),
+            cash=float(context.portfolio.cash), event_count=g.sequence, days=g.sessions)
 
 
 def queue(phase, signal, trade, payload):
@@ -289,7 +358,7 @@ def deliver(context):
         if status != "failed":
             g.sent.add(key)
             del g.outbox[key]
-        audit("notice", context, dict(batch=key, status=status, content=payload))
+        audit_event("notice", context, dict(batch=key, status=status, content=payload))
 
 
 def publish(context, row, statuses):
@@ -344,5 +413,5 @@ def publish(context, row, statuses):
         queue("receipt", prior["signal_date"] if prior else day, day,
               dict(text="\n".join(lines), orders=row["orders"], action=row["plan"]["reason"],
                    plan_id=prior["plan_id"] if prior else None))
-    audit("close", context, row)
+    audit_event("close", context, row)
     deliver(context)
