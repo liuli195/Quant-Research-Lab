@@ -430,11 +430,12 @@ def test_archive_limits(repo_root,monkeypatch):
         h.prepare("2025-12-30")
     assert h.files[h.g.audit_path] == old
 
-def test_replay_partial(repo_root,monkeypatch,tmp_path):
+@pytest.mark.parametrize("live",[False,True])
+def test_replay_partial(repo_root,monkeypatch,tmp_path,live):
     import json
     from scripts.joinquant_sync import shared_log, archive, sync_pipeline, query
     h=Host(repo_root,monkeypatch)
-    h.context.run_params.type="full_backtest"
+    h.context.run_params.type="sim_trade" if live else "full_backtest"
     h.prepare("2025-12-30")
     day="2025-12-30"
     h.call(day,"open")
@@ -448,7 +449,8 @@ def test_replay_partial(repo_root,monkeypatch,tmp_path):
     with pytest.raises(ValueError):
         shared_log.restore_daily(raw.replace(b'\\"sequence\\": 0',b'\\"sequence\\": 9'),active=True)
     h.context.portfolio=NS(total_value=100.,cash=12.)
-    h.app["on_strategy_end"](h.context)
+    if not live:
+        h.app["on_strategy_end"](h.context)
     raw=h.files[h.g.audit_path].encode()
     code=(repo_root/"joinquant/strategies/strategy-002/research/m09_joinquant.py").read_text(encoding="utf8").replace("jq93UNSET.jsonl",h.g.audit_path)
     start="2025-12-29"
@@ -459,6 +461,21 @@ def test_replay_partial(repo_root,monkeypatch,tmp_path):
         orders=[],positions=[],records=[],risk=dict(alpha=0.),period_risks={})
     bundle.update(metadata=dict(schema_version=1,extraction_method="joinquant_research_get_backtest",incremental_after={},transfer_modes=dict.fromkeys(bundle,"full")))
     research=dict(bundle=bundle,raw=json.dumps(bundle).encode(),attribution=raw)
+    if live:
+        import re
+        api=h.callbacks["open"].__globals__
+        for name in ("JQ_AUTO_AUDIT_PATH","JQ_LIVE_LOG","JQ_LIVE_OWNER","JQ_ORIGINAL_START"):
+            code=re.sub("^"+name+" = .*",name+" = "+repr(api[name]),code,flags=re.M)
+        versions=[dict(code=code,add_time=start,history_ordinal=1,source_backtest_id="offline")]
+        writer=archive.detect_simulation_attribution_writer(versions,current_code=code,start_date=start,owner="offline")
+        browser.update(code=code,code_versions=[code],params=dict(start_date=start,end_date=day),
+                       source_backtest="offline",code_history_versions=versions,source_raw=code.encode(),
+                       code_history_pages=[dict(data=dict(list=[dict(addTime=start,sourceBacktestId="offline")]))])
+        target.update(status="active",local_id="1")
+        dest=tmp_path/"object"
+        sync_pipeline.commit_simulation_evidence(dest,tmp_path/"stage",target,browser,research,writer)
+        assert query.query_rows(dest/"manifest.json","audit_orders")==rows
+        return
     manifest,_=sync_pipeline._build_backtest_batch(tmp_path,target,browser,research,archive.detect_attribution_writer(code))
     (tmp_path/"params.json").write_bytes((tmp_path/manifest["code"]["params"]["path"]).read_bytes())
     path=tmp_path/"manifest.json"
@@ -529,3 +546,79 @@ def test_history_delivery(repo_root,monkeypatch,switch,expected,mode):
     assert "未完成" in records[-1]["content"]["text"]
     if expected:
         assert sent[0]["batch_id"]==sent[1]["batch_id"]
+
+def test_offline_profile(repo_root,monkeypatch):
+    h=Host(repo_root,monkeypatch)
+    h.context.run_params.type="full_backtest"
+    profile=OfflineProfile(h)
+    profile.start("2025-12-30")
+    profile.day("2025-12-30")
+    h.context.portfolio=NS(total_value=100.,cash=12.)
+    report,tables=profile.finish()
+    assert report["writes"]==4 and report["bytes"]>report["max_batch"]>0
+    assert report["total"]>=report["write_seconds"]>0 and report["verify"]>0
+    assert report["relay"]==0 and len(tables["results"])==1
+
+class OfflineProfile:
+    """Measure only callbacks. Assertion and replay time are outside the run."""
+    def __init__(self,h):
+        from time import perf_counter
+        self.now=perf_counter
+        self.h=h
+        self.days=[]
+        self.stats=dict(writes=0,bytes=0,max_batch=0,write_seconds=0.,platform=0.,relay=0.)
+        api=h.callbacks["open"].__globals__
+        def timed(fn,field):
+            def wrapped(*args,**kwargs):
+                before=self.now()
+                result=fn(*args,**kwargs)
+                self.stats[field]+=self.now()-before
+                if field=="write_seconds":
+                    size=len(args[1].encode("utf8"))
+                    self.stats["writes"]+=1
+                    self.stats["bytes"]+=size
+                    self.stats["max_batch"]=max(self.stats["max_batch"],size)
+                return result
+            return wrapped
+        for name in ("get_price","get_current_data","order","get_orders","read_file","write_file"):
+            api[name]=timed(api[name],"write_seconds" if name=="write_file" else "platform")
+        if api.get("BACKTEST_NOTIFY")=="all":
+            api["FeishuRelayTools"]=NS(report_signal_plan=timed(api["FeishuRelayTools"].report_signal_plan,"relay"))
+
+    def start(self,day):
+        start=self.now()
+        self.h.prepare(day)
+        self.stats["prepare"]=self.now()-start
+
+    def day(self,day):
+        start=self.now()
+        for time in ("open","15:30","15:40"):
+            self.h.call(day,time)
+        elapsed=self.now()-start
+        row=self.h.g.last_row
+        kind=("complex" if row["plan"]["reason"] in ("maturity","invest") else
+              "weekly" if row["scheduled"] is not None else "daily")
+        self.days.append((day,kind,elapsed))
+
+    def finish(self):
+        from scripts.research.local_quant_research.performance import PerformanceSample
+        from scripts.joinquant_sync.shared_log import restore_daily
+        import hashlib
+        h=self.h
+        start=self.now()
+        h.app["on_strategy_end"](h.context)
+        s=self.stats
+        s["end"]=self.now()-start
+        s["total"]=s["prepare"]+s["end"]+sum(x[2] for x in self.days)
+        s["without_relay"]=s["total"]-s["relay"]
+        start=self.now()
+        raw=h.files[h.g.audit_path].encode()
+        assert len(raw)==s["bytes"]
+        tables=restore_daily(raw)
+        s["sample"]=PerformanceSample("offline",s["total"],hashlib.sha256(raw).hexdigest()).to_document()
+        s["verify"]=self.now()-start
+        for kind,limit in (("daily",.005),("weekly",.03),("complex",.5)):
+            values=[(sec,day) for day,k,sec in self.days if k==kind]
+            s[kind]=dict(days=len(values),peak=max(values,default=None),
+                         over=[d for sec,d in values if sec>limit])
+        return s,tables

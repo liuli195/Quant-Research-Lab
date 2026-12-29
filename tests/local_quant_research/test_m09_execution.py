@@ -140,8 +140,15 @@ def test_same_market(market, repo_root, monkeypatch,ceiling):
         return result
 
     host.callbacks["open"].__globals__["order"] = simulated
-    rows = run(root, source, "--m09","--scenario",selected,end="2026-05-29")["daily"]
+    from time import perf_counter
+    start=perf_counter()
+    cli(root,LOCAL,"guard-run","--snapshot",source,"--start",START,"--until","2026-05-29",
+        "--m09","--scenario",selected,"--out",root/"--m09.json")
+    elapsed=perf_counter()-start
+    rows=cli(root,LOCAL,"guard-read","--source",root/"--m09.json")["daily"]
+    start=perf_counter()
     assert cli(root,LOCAL,"guard-verify","--source",root/"--m09.json")["verified"]
+    verify=perf_counter()-start
     assert (max(row["account"]["debt"] for row in rows)>700000)==(ceiling>700000)
     def compare(x, y, key):
         if isinstance(y, dict):
@@ -159,10 +166,13 @@ def test_same_market(market, repo_root, monkeypatch,ceiling):
 
     delivered = []
     api = host.callbacks["open"].__globals__
-    api["NOTIFY"] = True
+    api["BACKTEST_NOTIFY"]="all"
+    host.context.run_params.type="full_backtest"
     from types import SimpleNamespace
     api["FeishuRelayTools"] = SimpleNamespace(report_signal_plan=lambda msg: delivered.append(msg) or True)
-    host.prepare(START)
+    from test_m09_platform import OfflineProfile
+    profile=OfflineProfile(host)
+    profile.start(START)
     previous_day = host.g.closed
     previous_id = host.g.forecast["plan_id"]
     first = rows[0]["initial"]
@@ -171,9 +181,10 @@ def test_same_market(market, repo_root, monkeypatch,ceiling):
         host.logs.clear()
         delivered.clear()
         day = row["day"]
-        host.call(day,"open")
-        host.call(day,"15:30")
-        logs = [json.loads(text) for text in host.logs]
+        offset=len(host.files[host.g.audit_path])
+        profile.day(day)
+        logs=[json.loads(line) for batch in host.files[host.g.audit_path][offset:].splitlines()
+              for line in json.loads(batch)["data"].splitlines()]
         assert [x["event"] for x in logs[:2]] == ["open", "close"], day
         actual = logs[1]["payload"]
         compare(logs[0]["payload"]["plan"], row["plan"], day+".opening")
@@ -200,7 +211,8 @@ def test_same_market(market, repo_root, monkeypatch,ceiling):
                 previous_id = msg["batch_id"]
                 assert day in previous_id and msg["trade_date"] in previous_id, day
                 for k,v in row["preview"]["notice"].items():
-                    compare(msg[k], v, day+".sent."+k)
+                    value=msg[k].split("\n",1)[1] if k=="text" else msg[k]
+                    compare(value, v, day+".sent."+k)
         for field in ("day","traded","orders","target","weights","value","ma40","ma100","account","plan"):
             compare(actual[field], row[field], day+"."+field)
         if day != rows[-1]["day"]:
@@ -208,3 +220,17 @@ def test_same_market(market, repo_root, monkeypatch,ceiling):
     assert any(row["account"]["action"] == "restore" for row in rows)
     assert any(row["account"]["dividends"] for row in rows)
     assert host.g.closed == rows[-1]["day"]
+    # Platform settlement fixture is separate from the strategy account.
+    host.context.portfolio=SimpleNamespace(total_value=100.,cash=12.)
+    stats,tables=profile.finish()
+    print(json.dumps(dict(limit=ceiling,local=elapsed,verify=verify,offline=stats)))
+    for row,balance,result in zip(rows,tables["balances"],tables["results"],strict=True):
+        account=row["account"]
+        compare(balance["equity"],account["equity"],row["day"])
+        compare(result["returns"],account["equity"]/host.g.cfg.Own-1,row["day"])
+        compare(balance["cash"],sum(account["cash"]),row["day"])
+    assert [(p["time"],p["pindex"],p["security"],p["amount"]) for p in tables["positions"]]==[
+        (r["day"],i,c,n) for r in rows for i,qs in enumerate(r["account"]["positions"])
+        for c,n in zip(host.g.cfg.codes,qs,strict=True) if n]
+    assert [(p["time"],p["pindex"],p["security"],p["qty"]) for p in tables["orders"]]==[
+        (r["day"],o["owner"],o["symbol"],o["qty"]) for r in rows for o in r["orders"]]
