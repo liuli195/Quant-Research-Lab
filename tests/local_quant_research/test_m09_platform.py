@@ -816,7 +816,12 @@ class OfflineProfile:
         deferred=self.h.g.book.deferred
         start=self.now()
         for time in ("open","15:30","15:40"):
+            moment = self.now()
             self.h.call(day,time)
+            seconds = self.now()-moment
+            key = "peak_"+time
+            if seconds > self.stats.get(key,(0.,))[0]:
+                self.stats[key] = (seconds,day)
         elapsed=self.now()-start
         row=self.h.g.last_row
         kind=self.kind(row["plan"]["reason"],deferred,row["scheduled"] is not None)

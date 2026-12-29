@@ -196,7 +196,7 @@ class _Execution:
         if qty != leg["qty"]:
             row["rejected"].append(leg["symbol"])
             row["partial"] = True
-        leg.update(qty=qty,amount=size*price,price=price/unit,fee=fees)
+        leg.update(qty=qty,amount=m09.trade_amount(qty,price/unit),price=price/unit,fee=fees)
         self.book.fill(leg)
         row["orders"].append(leg)
 

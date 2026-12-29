@@ -101,8 +101,12 @@ def charge(j, value, sell, cfg=DEFAULT):
     return max(cfg.Minimum, value * cfg.Commission) + value * extra
 
 
+def trade_amount(qty, price):
+    return float(Decimal(str(price))*int(abs(qty)))
+
+
 def ticket(owner, j, qty, price, method, cfg=DEFAULT):
-    value = abs(qty) * price
+    value = trade_amount(qty,price)
     return dict(owner=owner, j=j, symbol=cfg.codes[j], qty=qty, method=method,
                 price=price, amount=value, fee=charge(j, value, qty < 0, cfg))
 
@@ -354,7 +358,7 @@ class Accounts:
                 amount_due = min(net, self.due[1]-self.paid[1])
                 self.paid[1] += amount_due
                 net = self.repay(j, net-amount_due, ordinary=order["method"] == "sell")
-            self.cash[owner] += net
+            self.cash[owner] = float(Decimal(str(self.cash[owner]))+Decimal(str(net)))
             remaining = self.pos[CREDIT][j]
             for loan in self.loans:
                 if loan[0] == j:
@@ -364,10 +368,10 @@ class Accounts:
             if not self.cfg.items[j]["finance"] or owner != CREDIT:
                 raise ValueError("ineligible loan")
             self.loans.append([j, amount, qty, self.maturity(), 0., self.last.isoformat()])
-            self.cash[owner] -= fee
+            self.cash[owner] = float(Decimal(str(self.cash[owner]))-Decimal(str(fee)))
             before += amount
         else:
-            self.cash[owner] -= amount + fee
+            self.cash[owner] = float(Decimal(str(self.cash[owner]))-Decimal(str(amount))-Decimal(str(fee)))
         if min(self.cash) < -.005 or self.pos[owner][j] < 0 or self.debt() > self.cfg.FacilityLimit+.005:
             raise ValueError("invalid settlement")
         self.pay()
