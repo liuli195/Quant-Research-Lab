@@ -56,6 +56,14 @@ def check(code):
                     if len(node.args) <= offset:
                         raise ValueError("missing log destination")
                     dest = node.args[offset]
+                    if isinstance(dest, ast.Name):
+                        for stmt in methods[name].body:
+                            if stmt.lineno >= node.lineno:
+                                break
+                            if isinstance(stmt, ast.Assign) and any(
+                                    isinstance(x, ast.Name) and x.id == node.args[offset].id
+                                    for x in stmt.targets):
+                                dest = stmt.value
                     if isinstance(dest, ast.Constant) and dest.value != path:
                         raise ValueError("wrong log destination")
                     sink = call

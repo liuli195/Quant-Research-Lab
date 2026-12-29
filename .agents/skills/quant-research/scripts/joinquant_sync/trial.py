@@ -63,10 +63,12 @@ def run(args, profile):
     except Exception as exc:
         reason = str(exc).splitlines()[0][:160] if str(exc) else type(exc).__name__
         if args.operation == "prepare":
-            key = ("notice" if "notification" in reason else
-                   "audit" if "audit" in reason else "inputs")
-            action = dict(notice="核对通知禁用声明", audit="核对独立日志路径",
-                          inputs="核对来源、研究归属和场景")[key]
+            key, action = {
+                "unknown notification dependency": ("notice", "核对通知禁用声明"),
+                "cannot isolate audit output": ("audit", "核对独立日志路径"),
+                "missing_account": ("account", "填写账号显示名"),
+                "existing_run": ("run", "使用新的独立编号"),
+            }.get(reason, ("inputs", "核对来源、研究归属和场景"))
             print(json.dumps(dict(stopped="prepare", error=type(exc).__name__,
                                   reason=reason, next=action, checks={key: dict(
                                       status="failed", evidence=reason, next=action)}),
@@ -93,12 +95,12 @@ class Trial:
     def execute(self, args, profile):
         op = args.operation
         if op == "prepare":
-            if (
-                not args.study.strip()
-                or not args.account.strip()
-                or (self.out / "plan.json").exists()
-            ):
-                raise ValueError("invalid_or_existing_run")
+            if not args.study.strip():
+                raise ValueError("missing_study")
+            if not args.account.strip():
+                raise ValueError("missing_account")
+            if (self.out / "plan.json").exists():
+                raise ValueError("existing_run")
             token = "bt-" + uuid.uuid4().hex
             form, original, condition = rehearsal.build_form(
                 args.archive, args.scenario, token, allow_window=True
