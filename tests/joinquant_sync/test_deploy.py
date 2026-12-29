@@ -631,6 +631,11 @@ def test_old_rights(tmp_path, monkeypatch):
     paused.price[("2023-06-13","511090.XSHG")] = dict(paused=1, pre_close=100.597)
     with pytest.raises(ValueError, match="511090"):
         paused.call("2023-12-29", "15:30")
+    for value in (0, None):
+        bad = Platform(home, file, monkeypatch)
+        bad.events["stock"].append(dict(h.events["stock"][2], transfer_ratio=value))
+        with pytest.raises(ValueError, match="600900.*送转"):
+            bad.call("2023-12-29", "15:30")
     for change in (dict(id=123), dict(transfer_ratio=.4), dict(plan_progress="取消")):
         bad = Platform(home, file, monkeypatch)
         bad.events["stock"].append(dict(h.events["stock"][1], **change))
@@ -638,7 +643,8 @@ def test_old_rights(tmp_path, monkeypatch):
             bad.call("2023-12-29", "15:30")
     for change in (dict(id=123), dict(pay_date="2023-06-14"), dict(process_id=405003),
                    dict(ex_date=None), dict(split_ratio=2)):
-        bad = Platform(home, file, monkeypatch)
+        bad = Platform(home, file, monkeypatch, days=h.days)
+        bad.price.update(h.price)
         bad.events["fund"] = [dict(h.events["fund"][0], **change)]
         with pytest.raises(ValueError, match="511090"):
             bad.call("2023-12-29", "15:30")

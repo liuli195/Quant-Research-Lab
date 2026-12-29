@@ -185,8 +185,8 @@ def native_events(day,only=None):
                     raise ValueError(code+" 撤销日期缺失")
                 transfer = field(row,"transfer_ratio")
                 shares = field(row,"dividend_ratio")
-                if transfer or shares:
-                    old = OLD_TRANSFERS.get(str(field(row,"id")))
+                old = OLD_TRANSFERS.get(str(field(row,"id")))
+                if old or transfer or shares:
                     if (code == "600900.XSHG" and not shares and not cancelled
                             and field(row,"plan_progress") == "实施方案" and pay and pay < START
                             and old == (released,rec,ex,pay,transfer,field(row,"bonus_ratio_rmb"))):
