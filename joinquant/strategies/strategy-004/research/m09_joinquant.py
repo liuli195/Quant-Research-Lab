@@ -120,23 +120,138 @@ def known_sessions(day, opening):
     return [max(eligible,key=lambda v:v["known_at"])] if eligible else []
 
 
-# Verified snapshot 1306b008c, (security code, register, ex, payment, per share).
-# Extend before a later distribution. Never infer cash from a price gap.
-DIVIDENDS = [
-    ("511090.XSHG","2024-04-23","2024-04-24","2024-04-29",1.5),
-    ("511090.XSHG","2024-08-20","2024-08-21","2024-08-26",1.5),
-    ("511090.XSHG","2024-10-25","2024-10-28","2024-10-31",1.5),
-    ("511090.XSHG","2025-04-18","2025-04-21","2025-04-24",1.5),
-    ("511090.XSHG","2025-11-28","2025-12-01","2025-12-04",1.5),
-    ("600900.XSHG","2023-07-20","2023-07-21","2023-07-21",.8533),
-    ("600900.XSHG","2024-07-18","2024-07-19","2024-07-19",.82),
-    ("600900.XSHG","2025-01-23","2025-01-24","2025-01-24",.21),
-    ("600900.XSHG","2025-07-17","2025-07-18","2025-07-18",.733),
-    ("600900.XSHG","2026-02-11","2026-02-12","2026-02-12",.21),
-    ("600900.XSHG","2026-07-16","2026-07-17","2026-07-17",.79),
-]
-SPLIT_ANNOUNCEMENTS = {}  # published effective date -> {code: (announcement date, ratio)}
-SPLITS = {}  # ex date -> {security code: share multiplier}
+# Compatibility inputs for old offline fixtures. Production rebuilds these from
+# the native tables before every decision, including after a process restart.
+DIVIDENDS = []
+SPLIT_ANNOUNCEMENTS = {}
+SPLITS = {}
+
+
+def field(row, name):
+    value = row.get(name)
+    return None if pd.isna(value) else value
+
+
+def native_events(day):
+    from jqdata import finance, query
+    for stock in (False, True):
+        codes = {s if stock else s.split(".")[0]:s for s,a in zip(g.cfg.codes,g.cfg.items)
+                 if (a["kind"]=="stock")==stock}
+        if not codes:
+            continue
+        table = finance.STK_XR_XD if stock else finance.FUND_DIVIDEND
+        pub = "implementation_pub_date" if stock else "pub_date"
+        date_field = getattr(table,pub)
+        data = finance.run_query(query(table).filter(table.code.in_(list(codes)),
+                                 date_field < day, date_field >= "2000-01-01").limit(3000))
+        if len(data)>=3000:
+            raise ValueError("权益查询不完整，请分段核实 "+str(list(codes)))
+        for row in data.to_dict("records"):
+            code = codes[str(row["code"])]
+            def stamp(name):
+                x = field(row,name)
+                return pd.Timestamp(x).date().isoformat() if x is not None else None
+            released = stamp(pub)
+            if not released:
+                raise ValueError(code+" 缺少权益公告时间")
+            if released>=day:
+                continue
+            cancelled = stamp("bonus_cancel_pub_date" if stock else "dividend_cancel_date")
+            if cancelled and cancelled<day:
+                continue
+            if stock:
+                rec, ex, pay = map(stamp,("a_registration_date","a_xr_date","a_bonus_date"))
+                if not ex and not rec and field(row,"note_of_no_dividend"):
+                    continue
+                if (field(row,"transfer_ratio") or field(row,"dividend_ratio")
+                        or ("取消" in str(field(row,"plan_progress")) and not cancelled)):
+                    raise ValueError(code+" 请核实送转或撤销记录")
+                amount = float(field(row,"bonus_ratio_rmb") or 0)/10
+                ratio = None
+            else:
+                status = field(row,"process_id")
+                if status is None or (int(status)==405003 and not cancelled):
+                    raise ValueError(code+" 缺少权益状态或撤销日期")
+                rec = stamp("record_date")
+                ex = stamp("ex_date") or stamp("otc_ex_date")
+                pay = stamp("pay_date") or stamp("fund_paid_date")
+                event = field(row,"event_id")
+                if event not in (404001,404002,404003,404004,404005):
+                    raise ValueError(code+" 未知权益类型")
+                amount = float(field(row,"proportion") or 0)
+                ratio = None if event==404001 else float(field(row,"split_ratio") or 0)
+                if ratio is not None:
+                    ex = ex or rec
+            if ex and ex<START:
+                continue
+            value = amount if ratio is None else ratio
+            if (not ex or not np.isfinite(value) or value<=0 or not field(row,"id")
+                    or (ratio is None and (not rec or not pay or not released<rec<ex<=pay))):
+                raise ValueError(code+" 权益时间或单位未核实，请核对公告后重试")
+            yield dict(code=code,record=rec,ex=ex,pay=pay,known=released,
+                       cash=amount if ratio is None else 0,ratio=ratio,id=str(row["id"]))
+
+
+def update_events(day):
+    global DIVIDENDS, SPLIT_ANNOUNCEMENTS, SPLITS
+    rows = list(native_events(day))
+    cash, forecasts, observed = [], {}, {}
+    for event in rows:
+        code, ex, rec = event["code"], event["ex"], event["record"]
+        key = (code, ex, event["ratio"] is None)
+        if key in observed:
+            raise ValueError(code+" 重复权益，请核对 "+ex)
+        observed[key] = event
+        if event["ratio"] is None:
+            cash.append((code,rec,ex,event["pay"],event["cash"]))
+        else:
+            forecasts.setdefault(ex,{})[code] = (event["known"],event["ratio"])
+    if getattr(g,"prepared",None):
+        previous = g.observed_events
+        for key in set(previous)|set(observed):
+            old,new = previous.get(key),observed.get(key)
+            for item in (old,new):
+                if (item and old!=new and (item["record"] if key[2] else key[1])<=g.closed):
+                    raise ValueError(key[0]+" 既有权益发生修订，请核实分户与登记日后重放")
+    if not getattr(g,"prepared",None):
+        g.confirmed, g.effective_splits = set(), {}
+    g.observed_events = observed
+    DIVIDENDS, SPLIT_ANNOUNCEMENTS, SPLITS = cash, forecasts, g.effective_splits
+    return rows
+
+
+def confirm_splits(day, current=None, bars=None, positions=None):
+    # A schedule is only a forecast. A real position switch or an observed
+    # ex-reference confirms the first effective session, never a price drop.
+    for ex,events in SPLIT_ANNOUNCEMENTS.items():
+        if day<ex:
+            continue
+        for code,(released,ratio) in events.items():
+            if (ex,code) in g.confirmed:
+                continue
+            j = g.cfg.codes.index(code)
+            if current is not None:
+                quote = current[code]
+                held = g.book.quantity()[j]
+                if not held:
+                    continue
+                position = positions.get(code)
+                actual = getattr(position,"total_amount",None)
+                expected = sum(int(round(p[j]*ratio)) for p in g.book.pos)
+                if actual==held and (quote.paused or expected!=held):
+                    continue
+                if actual!=expected or expected==held:
+                    raise ValueError(code+" 拆合份额无法核对，请复核平台持仓")
+            else:
+                if g.previous is None:
+                    continue
+                ref = bars[j,0]
+                if abs(g.previous[j]-ref)<=.0005001:
+                    continue
+                if abs(g.previous[j]/ratio-ref)>.0005001 or (getattr(g,"prepared",None) and g.open_holdings[j]):
+                    raise ValueError(code+" 拆合换价未核实 "+day)
+            SPLITS.setdefault(day,{})[code] = ratio
+            g.confirmed.add((ex,code))
 
 
 def observed_sessions():
@@ -170,6 +285,7 @@ def initialize(context):
     g.calendar = observed_sessions()
     g.activation = None
     g.published = set()
+    g.effective_splits, g.confirmed, g.observed_events = {},set(),{}
     run_daily(deliver, time="15:40", reference_security="000300.XSHG")
     run_daily(on_open, time="open", reference_security="000300.XSHG")
     run_daily(on_close, time="15:30", reference_security="000300.XSHG")
@@ -268,7 +384,9 @@ def prepare(context, day):
     g.previous_day = g.previous = None
     g.valid = []
     g.index = m09.Index(g.cfg)
+    events = update_events(day)
     for d, bars in zip(days, prices(days)):
+        confirm_splits(d,bars=bars)
         observe(d, bars)
     if len(g.valid) < g.cfg.warm:
         raise ValueError("共同有效历史不足，请补齐停牌前历史并重新准备")
@@ -281,7 +399,7 @@ def prepare(context, day):
         message = dict(g.forecast["notice"], action=g.forecast["reason"])
         g.forecast["plan_id"] = queue("plan", day, g.next_day, message)
     g.prepared = g.closed = day
-    audit_event("prepare", context, dict(config=g.cfg.data, preview=g.forecast, calendar=evidence,
+    audit_event("prepare", context, dict(config=g.cfg.data, equity_events=events, preview=g.forecast, calendar=evidence,
                                    warning="请核对分红拆分资料覆盖及平台可用资金"))
     deliver(context)
     flush(context)
@@ -306,7 +424,10 @@ def on_open(context):
             g.weekly, g.vol, g.risk = m09.allocation(g.valid, g.cfg)
         else:
             g.weekly = None
+    events = update_events(day)
     current = get_current_data()
+    g.open_holdings = g.book.quantity()
+    confirm_splits(day,current=current,positions=getattr(getattr(context,"portfolio",None),"positions",{}))
     bars = []
     for symbol in g.cfg.codes:
         quote = current[symbol]
@@ -327,7 +448,7 @@ def on_open(context):
     shortfall = False
     platform_cash = getattr(getattr(context,"portfolio",None),"available_cash",None)
     g.shortage = False
-    audit_event("open", context, dict(day=day, opening=bars, plan=plan, calendar=getattr(book,"evidence",None)))
+    audit_event("open", context, dict(day=day, equity_events=events, splits=splits(day), opening=bars, plan=plan, calendar=getattr(book,"evidence",None)))
     for leg in plan["orders"]:
         if shortfall and not m09.independent_sale(available,plan["orders"],leg):
             g.requests.append((leg, None))
@@ -398,6 +519,7 @@ def on_close(context):
     for leg in fills:
         book.fill(leg)
     m09.reconcile_recovery(book,g.plan,rejected)
+    confirm_splits(day,bars=bars)
     signal = observe(day, bars)
     claims = [(g.cfg.codes.index(j), ex, pay, amount) for j, rec, ex, pay, amount in DIVIDENDS
               if rec == day and j in g.cfg.codes]
@@ -411,7 +533,7 @@ def on_close(context):
     g.last_row = dict(signal, platform_shortage=g.shortage, account=account, orders=fills, rejected=rejected, plan=g.plan)
     g.book, g.closed = book, day
     forecast = m09.preview(book, signal, bars[:,2].tolist(), g.next_day, g.weekly, m09.announced_splits(g.cfg.codes,g.next_day,day,SPLIT_ANNOUNCEMENTS))
-    g.last_row.update(preview=forecast, calendar=evidence, volatility=vol, portfolio_vol=risk,
+    g.last_row.update(equity_events=list(g.observed_events.values()),splits=splits(day),preview=forecast, calendar=evidence, volatility=vol, portfolio_vol=risk,
                       scheduled=applied, quotes=bars.tolist(), requests=g.requests)
     outcomes = []
     for leg, identifier in g.requests:

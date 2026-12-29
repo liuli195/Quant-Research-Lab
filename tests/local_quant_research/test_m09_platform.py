@@ -38,7 +38,7 @@ class Host:
         self.app["initialize"].__globals__.update(JQ_AUTO_AUDIT_PATH=key+".jsonl",
             JQ_LIVE_LOG=key+"live.jsonl", JQ_LIVE_OWNER="offline", read_file=self.files.__getitem__,
             write_file=write)
-        self.app["DIVIDENDS"].clear()  # synthetic feed, no issuer actions
+        self.app["initialize"].__globals__["update_events"] = lambda day: []  # legacy injected events
         self.codes = self.app["m09"].SYMBOLS
         self.frame = pd.DataFrame([dict(time=d, code=s, open=10., close=10., pre_close=10.,
                                         paused=0, high_limit=11., low_limit=9.)

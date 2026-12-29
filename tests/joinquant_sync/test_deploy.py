@@ -3,6 +3,7 @@ import json
 import os
 import subprocess
 import sys
+import pytest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -176,6 +177,23 @@ class Platform:
         self.context = NS(run_params=NS(type="full_backtest"),
                           portfolio=NS(cash=2150000.,available_cash=2150000.,total_value=2150000.,positions={}))
         self.log = ""
+        self.events={"fund":[],"stock":[dict(id=1,code="600900.XSHG",implementation_pub_date="2023-07-12",
+            a_registration_date="2023-07-20",a_xr_date="2023-07-21",a_bonus_date="2023-07-21",bonus_ratio_rmb=8.533)]}
+        class Column:
+            def in_(self,values): return list(values)
+            def __lt__(self,day): return str(day)
+            def __ge__(self,day): return str(day)
+        class Query:
+            def __init__(self,table): self.table=table
+            def filter(self,*criteria): self.criteria=criteria;return self
+            def limit(self,n): return self
+        def read(q):
+            codes,cutoff,start=q.criteria
+            assert cutoff<=str(self.context.current_dt.date()) and codes and start
+            return pd.DataFrame(self.events[q.table.kind])
+        fund=NS(kind="fund",code=Column(),pub_date=Column())
+        stock=NS(kind="stock",code=Column(),implementation_pub_date=Column())
+        monkeypatch.setitem(sys.modules,"jqdata",NS(query=Query,finance=NS(FUND_DIVIDEND=fund,STK_XR_XD=stock,run_query=read)))
         self.price = {("2023-07-21","600900.XSHG"):dict(pre_close=9.15)}
         self.api = dict(g=self.g,set_option=lambda *a:None,run_daily=lambda f,time,**k:self.callbacks.update({time:f}),
             get_all_trade_days=lambda:self.days+self.future,
@@ -194,7 +212,7 @@ class Platform:
     def order(self,symbol,qty):
         from types import SimpleNamespace as NS
         i = len(self.orders)+1
-        self.orders[i] = NS(order_id=i,security=symbol,filled=abs(qty),price=10.,amount=abs(qty),status="filled")
+        self.orders[i] = NS(order_id=i,security=symbol,filled=abs(qty),price=10.,amount=abs(qty),signed=qty,status="filled")
         return self.orders[i]
 
     def prices(self,codes,start_date,end_date,**kw):
@@ -236,3 +254,76 @@ def test_dynamic_sessions(tmp_path,monkeypatch):
     prior=Platform(home,prepare(tmp_path,home,"prior",1).with_name("strategy.py"),monkeypatch,"2023-12-26")
     prior.call("2023-12-26","15:30")
     assert prior.g.next_day is None and not prior.orders
+
+
+def test_dynamic_actions(tmp_path,monkeypatch):
+    import pytest
+    home=setup_project(tmp_path)
+    file=prepare(tmp_path,home,"actions",1).with_name("strategy.py")
+    h=Platform(home,file,monkeypatch)
+    cash=dict(id=2,code="511090",event_id=404001,pub_date="2023-12-28",process_id=405002,
+              record_date="2024-01-02",ex_date="2024-01-03",pay_date="2024-01-05",proportion=1.5)
+    h.events["fund"]=[cash,dict(cash,id=3,dividend_cancel_date="2023-12-28"),dict(cash,id=4,pub_date="2024-01-02")]
+    h.call("2023-12-29","15:30")
+    assert "511090.XSHG" in h.log
+    h.call("2024-01-02","open")
+    h.call("2024-01-02","15:30")
+    assert sum(r[-1] for _,r in h.g.book.registered)==1.5*h.g.book.quantity()[1]>0
+    assert "equity_events" in h.log
+    h.events["fund"]=[cash,dict(cash,id=5)]
+    import datetime
+    h.future.append(datetime.date(2024,1,3))
+    with pytest.raises(ValueError,match="511090"):
+        h.call("2024-01-03","open")
+    h.events["fund"]=[cash]
+    h.price[("2024-01-03","511090.XSHG")]=dict(pre_close=8.5)
+    for day in ("2024-01-03","2024-01-04","2024-01-05"):
+        if day>"2024-01-03":
+            h.future.append(datetime.date.fromisoformat(day))
+        h.call(day,"open")
+        h.call(day,"15:30")
+        if day<"2024-01-05":
+            assert h.g.last_row["account"]["pending"]>0
+    assert h.g.last_row["account"]["pending"]==0
+    assert sum(v[-1] for v in h.g.last_row["account"]["dividends"])>0
+
+
+@pytest.mark.parametrize("ratio",[5.,.5])
+def test_native_split(tmp_path,monkeypatch,ratio):
+    import datetime
+    from types import SimpleNamespace as NS
+    home=setup_project(tmp_path)
+    file=prepare(tmp_path,home,"split",1).with_name("strategy.py")
+    h=Platform(home,file,monkeypatch)
+    symbol="513100.XSHG"
+    h.events["fund"]=[dict(id=3,code="513100",pub_date="2023-12-28",event_id=404002,
+                           process_id=405002,ex_date="2024-01-03",split_ratio=ratio)]
+    h.call("2023-12-29","15:30")
+    h.call("2024-01-02","open")
+    h.call("2024-01-02","15:30")
+    qty=h.g.book.quantity()[3]
+    assert qty>0
+    count=len(h.orders)
+    for d,multiple in ((3,1),(4,ratio)):
+        day="2024-01-0"+str(d)
+        h.future.append(datetime.date(2024,1,d))
+        h.context.portfolio.positions[symbol]=NS(total_amount=qty*multiple)
+        h.price[(day,symbol)]=dict(open=10/multiple,pre_close=10/multiple,close=10/multiple,paused=int(d==3))
+        old=h.api["get_current_data"]()
+        old[symbol].day_open=10/multiple
+        old[symbol].paused=d==3
+        h.callbacks["open"].__globals__["get_current_data"]=lambda:old
+        h.call(day,"open")
+        h.call(day,"15:30")
+        assert h.g.book.quantity()[3]==qty*multiple
+        assert len(h.orders)==count and h.g.book.guard.action!="exit"
+
+
+def test_archive_switch():
+    import pandas as pd
+    data=ROOT/"joinquant/strategies/strategy-002/backtests/12/data"
+    def rows(name):
+        frame=pd.read_parquet(data/(name+".parquet"))
+        return frame[(frame.security=="513100.XSHG") & frame.time.astype(str).str[:10].isin(["2022-01-13","2022-01-14"])]
+    assert list(rows("positions").sort_values("time").amount)==[24200,121000]
+    assert rows("orders").empty

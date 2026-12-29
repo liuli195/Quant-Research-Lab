@@ -580,5 +580,5 @@ def test_same_session_inputs(allocation,repo_root,monkeypatch):
     for field in ("signal_date","trade_date","orders"):
         assert first["initial"][field]==host.g.forecast[field]
     assert first["plan"]["orders"]==host.g.plan["orders"]
-    assert [(v["symbol"],v["qty"]) for v in first["orders"]]==[
-        (o.security,o.amount) for o in host.orders.values()]
+    assert first["orders"] and [(v["symbol"],v["qty"]) for v in first["orders"]]==[
+        (o.security,o.signed) for o in host.orders.values()]
