@@ -39,4 +39,4 @@ def test_readiness(tmp_path):
         cli(tmp_path, "backtest", "check", "--source", bad, status=2)
     failed = cli(tmp_path, "backtest", "prepare", "--run", "bad", "--archive",
                  tmp_path/"missing", "--study", "a", "--account", "b", status=2)
-    assert failed["next"]
+    assert failed["next"] == failed["checks"]["inputs"]["next"]

@@ -58,15 +58,25 @@ def run(args, profile):
             raise ValueError("prepare_required")
         with object_lock(out):
             job = Trial(out)
-            job.execute(args, profile)
+            return job.execute(args, profile) or 0
         return 0
     except Exception as exc:
+        reason = str(exc).splitlines()[0][:160] if str(exc) else type(exc).__name__
+        if args.operation == "prepare":
+            key = ("notice" if "notification" in reason else
+                   "audit" if "audit" in reason else "inputs")
+            action = dict(notice="核对通知禁用声明", audit="核对独立日志路径",
+                          inputs="核对来源、研究归属和场景")[key]
+            print(json.dumps(dict(stopped="prepare", error=type(exc).__name__,
+                                  reason=reason, next=action, checks={key: dict(
+                                      status="failed", evidence=reason, next=action)}),
+                             ensure_ascii=False))
+            return 2
         print(
             json.dumps(
                 dict(
                     stopped=args.operation,
-                    next=("核对来源、场景、独立日志路径和通知关闭证据后重新准备"
-                          if args.operation == "prepare" else "核对输入与记录，不重复提交"),
+                    next="核对输入与记录，不重复提交",
                     error=type(exc).__name__,
                     reason=str(exc).splitlines()[0][:160] if str(exc) else "",
                 ),
@@ -102,7 +112,7 @@ class Trial:
             if readiness.blocked(checks):
                 print(json.dumps(dict(stopped=op, checks=checks, next="按失败项修复后重新准备"),
                                  ensure_ascii=False))
-                raise SystemExit(2)
+                return 2
             checks["inputs"].update(status="verified", evidence=[base["project_id"], condition])
             checks["notice"].update(status="verified", evidence="准备副本已禁用飞书导入")
             self.save(
