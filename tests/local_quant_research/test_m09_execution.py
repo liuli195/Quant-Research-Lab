@@ -96,6 +96,11 @@ def test_limits(market):
     assert 0 < rows[0]["account"]["debt"] <= 290000
     assert not any(o["method"] == "finance" and o["j"] == 5 for r in rows for o in r["orders"])
     assert any(r["account"]["dividends"] for r in rows)
+    out = root/"--m09.json"
+    alter(out, lambda data: data.update(kind="M09-accounts/2"))
+    legacy = cli(root, LOCAL, "guard-read", "--source", out)
+    assert legacy["legacy"] and not legacy["verified"]
+    assert "unexpected" in cli(root, LOCAL, "guard-verify", "--source", out, ok=False)
 
 
 @pytest.mark.parametrize("allocation", ["curve_stock"], indirect=True)
@@ -145,7 +150,31 @@ def test_same_market(market, repo_root, monkeypatch,ceiling):
     cli(root,LOCAL,"guard-run","--snapshot",source,"--start",START,"--until","2026-05-29",
         "--m09","--scenario",selected,"--out",root/"--m09.json")
     elapsed=perf_counter()-start
-    rows=cli(root,LOCAL,"guard-read","--source",root/"--m09.json")["daily"]
+    report=cli(root,LOCAL,"guard-read","--source",root/"--m09.json")
+    rows=report["daily"]
+    assert report["kind"]=="M09-accounts/3"
+    metrics=report["summary"]
+    assert metrics["net_return"]==pytest.approx(rows[-1]["account"]["performance_value"]-1)
+    from datetime import date
+    import math
+    import statistics
+    days = (date.fromisoformat(rows[-1]["day"]) - date.fromisoformat(START)).days + 1
+    nav = [1.] + [r["account"]["performance_value"] for r in rows]
+    changes = [v/u-1 for u,v in zip(nav,nav[1:])]
+    assert metrics["annualized"] == pytest.approx(nav[-1]**(365/days)-1)
+    assert metrics["annualized"] != metrics["own_annualized"]
+    assert metrics["annual"]["2026"]["partial"]
+    assert math.prod(1+y["net_return"] for y in metrics["annual"].values()) == pytest.approx(nav[-1])
+    risk = statistics.stdev(changes)*math.sqrt(252)
+    mean = statistics.mean(changes)*252
+    assert metrics["annualized_volatility"] == pytest.approx(risk)
+    assert metrics["sharpe"] == pytest.approx(mean/risk)
+    assert metrics["sortino"] == pytest.approx(mean/math.sqrt(statistics.mean(min(x,0)**2 for x in changes)*252))
+    loss = max(1-value/max(nav[:i+1]) for i,value in enumerate(nav))
+    assert metrics["max_drawdown"] == pytest.approx(loss)
+    assert metrics["calmar"] == pytest.approx(metrics["annualized"]/loss)
+    assert metrics["volatility_days"]==252 and metrics["risk_free_rate"]==0
+    assert metrics["sharpe"] is not None and "alpha" not in metrics
     start=perf_counter()
     assert cli(root,LOCAL,"guard-verify","--source",root/"--m09.json")["verified"]
     verify=perf_counter()-start
@@ -227,7 +256,7 @@ def test_same_market(market, repo_root, monkeypatch,ceiling):
     for row,balance,result in zip(rows,tables["balances"],tables["results"],strict=True):
         account=row["account"]
         compare(balance["equity"],account["equity"],row["day"])
-        compare(result["returns"],account["equity"]/host.g.cfg.Own-1,row["day"])
+        compare(result["returns"],account["performance_value"]-1,row["day"])
         compare(balance["cash"],sum(account["cash"]),row["day"])
     assert [(p["time"],p["pindex"],p["security"],p["amount"]) for p in tables["positions"]]==[
         (r["day"],i,c,n) for r in rows for i,qs in enumerate(r["account"]["positions"])

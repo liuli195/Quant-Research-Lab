@@ -105,6 +105,8 @@ class Accounts:
     def __init__(self, ordinary=None, limits=None, cfg=DEFAULT, calendar=()):
         self.calendar = tuple(calendar)
         self.nav = 1.
+        self.performance = 1.
+        self.previous_interest = 0.
         self.base = cfg.cash
         self.direct = 0.
         self.locked = [0.]*cfg.n
@@ -311,7 +313,9 @@ class Accounts:
 
     def open(self, prices):
         self.open_prices = prices
+        self.previous_nav = self.nav
         self.mark(prices)
+        self.open_assets = self.base
         if self.collect:
             self.due[1] = self.interest[1]
             for loan in self.loans:
@@ -349,6 +353,13 @@ class Accounts:
         self.base = assets
         accrued = [self.interest[0]+self.cfg.Bank*self.cfg.BankRate/self.cfg.BankDays,
                    self.interest[1]]
+        # Charge only new accruals before opening flows. Actual payment is a
+        # balance transfer; the protection index already neutralizes it.
+        cost = sum(accrued) - self.previous_interest
+        if not 0 <= cost < self.open_assets:
+            raise ValueError("invalid performance interest or opening assets")
+        self.performance *= (self.nav / self.previous_nav) * (1 - cost / self.open_assets)
+        self.previous_interest = sum(accrued)
         equity = assets - self.cfg.Bank - self.debt() - sum(accrued) + self.paid[1]
         if equity <= 0:
             raise ValueError("own capital exhausted: "+signal["day"])
@@ -358,7 +369,8 @@ class Accounts:
         alert = None if not self.frozen else ("risk" if ratio <= self.cfg.Danger else "warning")
         if self.maturing() > .005:
             alert = "overdue" if any(x[3] <= signal["day"] for x in self.loans) else "maturity"
-        return dict(dividends=settled, pending=sum(x[2] for x in self.rights), cash=self.cash[:],
+        return dict(performance_value=self.performance, opening_assets=self.open_assets,
+                    dividends=settled, pending=sum(x[2] for x in self.rights), cash=self.cash[:],
                     positions=deepcopy(self.pos), assets=assets, equity=equity,
                     debt=self.debt(), interest=accrued, paid=self.paid[:], due=self.due[:],
                     contracts=deepcopy(self.loans), calendar_incomplete=self.calendar_gap(), maturity_gap=self.maturing(), direct=self.direct,

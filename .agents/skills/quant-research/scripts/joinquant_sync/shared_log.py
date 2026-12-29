@@ -3,6 +3,7 @@
 import ast
 import hashlib
 import json
+import math
 import re
 from pathlib import Path, PurePosixPath
 
@@ -59,7 +60,7 @@ def bind(writer, history, current, start, owner):
         or "import JQAuditLog as jq_logger" not in current
     ):
         raise ValueError("unbound live audit upgrade")
-    if meta.get("JQ_NATIVE_AUDIT") == "M09/3":
+    if meta.get("JQ_NATIVE_AUDIT") in ("M09/3", "M09/4"):
         path = meta.get("JQ_LIVE_LOG","")
         if (not re.fullmatch(r"jq93[a-zA-Z0-9]+\.jsonl",path) or "UNSET" in path
                 or path==writer["path"] or writer.get("shared")!=meta
@@ -137,7 +138,9 @@ def check_rows(raw, writer, start):
                 ):
                     raise ValueError("missing first activation")
                 start = day
-    if meta.get("JQ_NATIVE_AUDIT") == "M09/3":
+    if meta.get("JQ_NATIVE_AUDIT") in ("M09/3", "M09/4"):
+        if json.loads(lines[0]).get("schema") != meta["JQ_NATIVE_AUDIT"]:
+            raise ValueError("wrong native audit version")
         if live and json.loads(lines[0]).get("owner")!=writer.get("owner"):
             raise ValueError("simulation identity mismatch")
         try:
@@ -185,13 +188,15 @@ def restore_daily(raw, active=False):
     rows = [json.loads(x) for x in raw.splitlines()]
     first, last = rows[0], rows[-1]
     running = active and last["event"] != "run_end"
-    if first.get("schema") != "M09/3" or (not running and last["event"] != "run_end") or not raw.endswith(b"\n"):
+    if first.get("schema") not in ("M09/3", "M09/4") or (not running and last["event"] != "run_end") or not raw.endswith(b"\n"):
         raise ValueError("incomplete daily log")
     cfg = json.loads(first["config_json"])
     codes = cfg["universe"]
     initial = cfg["parameters"]["Own"]
     events, results, balances, positions, orders = [], [], [], [], []
     opened, stamp = None, ""
+    previous_nav = net = 1.
+    previous_cost = 0.
     for batch in rows[1:] if running else rows[1:-1]:
         if batch["event"] != "day" or not batch["data"].endswith("\n"):
             raise ValueError("missing daily batch")
@@ -223,7 +228,23 @@ def restore_daily(raw, active=False):
                                               amount=qty, price=quote[2], side="long"))
             if abs(marked-account["assets"])>.01:
                 raise ValueError("position value mismatch")
-            net = account["equity"]/initial
+            if first["schema"] == "M09/3":
+                net = account["equity"]/initial
+            else:
+                required = ("opening_assets", "protection_value", "performance_value", "interest")
+                if not all(key in account for key in required) or len(account["interest"]) != 2:
+                    raise ValueError("missing performance evidence")
+                opening = account["opening_assets"]
+                nav = account["protection_value"]
+                total_cost = sum(account["interest"])
+                cost = total_cost - previous_cost
+                if not (math.isfinite(opening) and 0 <= cost < opening and nav > 0):
+                    raise ValueError("invalid performance inputs")
+                expected = net * (nav / previous_nav) * (1 - cost / opening)
+                net = account["performance_value"]
+                if not (math.isfinite(net) and net > 0 and math.isclose(net, expected, rel_tol=1e-12)):
+                    raise ValueError("performance value mismatch")
+                previous_nav, previous_cost = nav, total_cost
             results.append(dict(time=day, returns=net-1))
             balances.append(dict(time=day,total_value=account["assets"],net_value=net,
                                  equity=account["equity"],cash=cash,debt=account["debt"]))

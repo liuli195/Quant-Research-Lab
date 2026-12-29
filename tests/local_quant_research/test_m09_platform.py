@@ -77,6 +77,37 @@ class Host:
         self.callbacks[time](self.context)
 
 
+def test_net_performance_archive():
+    import json
+    from scripts.joinquant_sync.shared_log import restore_daily
+
+    # 100 -> 102, interest 1, draw 50, then +2%. Flat day only settles debt.
+    def read(version, first_value):
+        cfg = dict(universe=["x"], parameters=dict(Own=100))
+        lines = [dict(event="run_start", schema=version, config_json=json.dumps(cfg))]
+        for i, day in enumerate(("2025-12-31", "2026-01-05")):
+            def event(seq, kind, payload):
+                return json.dumps(dict(event=kind, sequence=seq, version=version,
+                                       simulated=day, payload=payload))+"\n"
+            cash = 104.04 if i else 155.04
+            book = dict(assets=cash, equity=104.04, debt=0 if i else 50, cash=[cash],
+                        interest=[0,1], positions=[[0]], pending=0, opening_assets=155.04 if i else 102,
+                        protection_value=1.0404)
+            if first_value is not None:
+                book["performance_value"] = 1.0302 if i else first_value
+            close = dict(account=book, day=day, quotes=[[0,0,0]], requests=[], outcomes=[], orders=[])
+            data = "" if i else event(0,"prepare",{})
+            data += event(1+2*i,"open",{}) + event(2+2*i,"close",close)
+            lines.append(dict(event="day", current_dt=day, data=data))
+        return restore_daily(("\n".join(map(json.dumps, lines))+"\n").encode(), active=True)
+
+    assert [d["returns"] for d in read("M09/4",1.0302)["results"]] == pytest.approx([.0302,.0302])
+    assert read("M09/3",None)["results"][0]["returns"] == pytest.approx(.0404)
+    for bad in (1.04, None):
+        with pytest.raises(ValueError):
+            read("M09/4",bad)
+
+
 def test_delayed_week(repo_root, monkeypatch):
     host = Host(repo_root, monkeypatch)
     host.prepare("2025-12-30")

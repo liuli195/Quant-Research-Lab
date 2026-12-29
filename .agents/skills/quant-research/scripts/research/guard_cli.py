@@ -282,9 +282,9 @@ def replay_single(data):
 
 def inspect(args):
     data = verified(args.source)
-    if data.get("kind") == "M09-accounts/1" and args.action == "guard-read":
+    if data.get("kind") in ("M09-accounts/1", "M09-accounts/2") and args.action == "guard-read":
         return dict(data, legacy=True, verified=False)
-    if data.get("kind") in ("M09-index/1", "M09-signals/1", "M09-accounts/2"):
+    if data.get("kind") in ("M09-index/1", "M09-signals/1", "M09-accounts/3"):
         if digest(replay_single(data)) != digest(data):
             raise ValueError("index replay mismatch")
         return data if args.action == "guard-read" else {"verified": True, "summary": data["summary"]}

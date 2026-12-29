@@ -196,25 +196,45 @@ def execute(market, rows, ordinary, limits, cfg):
         post_order_func_nb=fill, post_segment_func_nb=close, call_post_segment=True,
         group_by=True, cash_sharing=True, init_cash=cfg.cash+cfg.FacilityLimit, use_numba=False,
         max_orders=len(rows)*(cfg.n*5+1))
-    return dict(kind="M09-accounts/2", config=cfg.data, parameters=cfg.describe(), daily=rows,
-                summary=summary(rows,cfg))
+    return dict(kind="M09-accounts/3", config=cfg.data, parameters=cfg.describe(), daily=rows,
+                summary=summary(rows,cfg,market.calendar))
 
 
-def summary(rows,cfg):
+def summary(rows, cfg, calendar):
     from collections import Counter
     from datetime import date
 
+    from scripts.quant_analysis.unified_analysis import calculate_return_metrics
+
     daily = [r["account"] for r in rows]
+    values = np.array([1.] + [d["performance_value"] for d in daily])
+    metrics = calculate_return_metrics(values[1:] / values[:-1] - 1)
+    drawdown = -metrics["max_drawdown"]
     equity = np.array([cfg.Own]+[d["equity"] for d in daily])
     nav = np.array([1.]+[d["protection_value"] for d in daily])
     debt = [d["debt"] for d in daily]
     span = (date.fromisoformat(rows[-1]["day"])-date.fromisoformat(rows[0]["day"])).days+1
+    annualized = float(values[-1] ** (365/span)-1) if span >= 365 else None
     annual = {}
-    for row,d in zip(rows,daily):
-        annual[row["day"][:4]] = dict(day=row["day"],equity=d["equity"],preserved=bool(d["equity"]>=cfg.Own))
+    start = calendar.index(rows[0]["day"])
+    after = start + len(rows)
+    partial = {calendar[start-1][:4]} if start else {rows[0]["day"][:4]}
+    partial.add(calendar[after][:4] if after < len(calendar) else rows[-1]["day"][:4])
+    for i, (row,d) in enumerate(zip(rows,daily)):
+        year = row["day"][:4]
+        if year not in annual:
+            year_base = values[i]
+        annual[year] = dict(day=row["day"], equity=d["equity"], preserved=bool(d["equity"]>=cfg.Own),
+                            net_return=d["performance_value"]/year_base-1,
+                            partial=year in partial)
     return dict(days=len(rows),start=rows[0]["day"],end=rows[-1]["day"],equity=float(equity[-1]),
-                net_return=float(equity[-1]/cfg.Own-1),
-                annualized=float((equity[-1]/cfg.Own)**(365/span)-1) if span>=365 else None,
+                net_profit=float(equity[-1]-cfg.Own), net_return=float(values[-1]-1), annualized=annualized,
+                max_drawdown=drawdown, volatility_days=252, risk_free_rate=0.,
+                annualized_volatility=metrics["annualized_volatility"] if len(rows)>1 else None,
+                sharpe=metrics["sharpe"], sortino=metrics["sortino"] if len(rows)>1 else None,
+                calmar=annualized/drawdown if annualized is not None and drawdown else None,
+                own_net_return=float(equity[-1]/cfg.Own-1),
+                own_annualized=float((equity[-1]/cfg.Own)**(365/span)-1) if span>=365 else None,
                 equity_drawdown=float(max(1-equity/np.maximum.accumulate(equity))),
                 nav_drawdown=float(max(1-nav/np.maximum.accumulate(nav))),annual=annual,
                 financing_peak=max(debt),financing_average=sum(debt)/len(debt),
@@ -222,5 +242,5 @@ def summary(rows,cfg):
                 fees=sum(o["fee"] for r in rows for o in r["orders"]),
                 alerts=dict(Counter(d["alert"] for d in daily if d["alert"])),
                 unused=dict(Counter(r["plan"]["unspent"] for r in rows if "unspent" in r["plan"])),
-                exits=sum(d["action"]=="exit" and (not i or daily[i-1]["action"]!="exit")
+                exit_signals=sum(d["action"]=="exit" and (not i or daily[i-1]["action"]!="exit")
                           for i,d in enumerate(daily)))
