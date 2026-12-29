@@ -537,6 +537,12 @@ def test_partial_and_retry(tmp_path,monkeypatch,fill):
     assert sum(h.g.book.quantity())==fill
     assert h.g.last_row["rejected"]
     assert len(h.orders)==int(bool(fill))
+    outcomes = h.g.last_row["outcomes"]
+    if not fill:
+        assert outcomes[0]["reason"] == "order_returned_none"
+    else:
+        assert outcomes[0]["filled"] == fill
+    assert outcomes[1]["reason"] == "prior_shortfall"
 
 
 def test_split_exit_notice(tmp_path,monkeypatch):

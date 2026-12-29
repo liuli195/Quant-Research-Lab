@@ -293,6 +293,31 @@ def compare_deployment(args):
     rows=shared_log.restore_daily(raw)
     if json.loads(json.loads(raw.splitlines()[0])["config_json"])!=scenario:
         raise ValueError("audit config differs")
+    import duckdb
+    from collections import defaultdict
+    platform = defaultdict(lambda:defaultdict(list))
+    with duckdb.connect(":memory:") as db:
+        views = query.open_views(manifest,db,manifest=doc)
+        for table in ("orders","positions","balances","results"):
+            if table not in views:
+                continue
+            cursor = db.execute("SELECT * FROM "+table)
+            keys = [col[0] for col in cursor.description]
+            for values in cursor.fetchall():
+                record = dict(zip(keys,values))
+                platform[str(record["time"])[:10]][table].append(record)
+    report = compare_records(local, rows, platform, json.loads(proof["source"])["settings"]["capital"])
+    result=dict(offline=offline,run=proof["run"],token=token,rows=info["rows"],
+                source=dict(local=str(args.local),cloud=str(folder),audit=info["sha256"]),
+                seconds=time.perf_counter()-start, **report["summary"])
+    save(args.out,dict(result, differences=report["differences"], normalized=report["normalized"],
+                       unconfirmed=report["unconfirmed"]))
+    return {"comparison":result,"out":str(args.out)}
+
+
+def compare_records(local, rows, platform, capital):
+    """Compare observations only. Provenance is checked separately by compare_deployment."""
+    scenario = local["config"]
     cloud=[e["payload"] for e in rows["events"] if e["event"]=="close"]
     differences=[]
     def compare(day,key,x,y):
@@ -346,28 +371,24 @@ def compare_deployment(args):
                     "volatility","portfolio_vol","ma"+str(scenario["parameters"]["FastWindow"]),
                     "ma"+str(scenario["parameters"]["SlowWindow"])):
             compare(day,key,left[day].get(key),right[day].get(key))
-    import duckdb
-    from collections import defaultdict
-    platform = defaultdict(lambda:defaultdict(list))
-    with duckdb.connect(":memory:") as db:
-        views = query.open_views(manifest,db,manifest=doc)
-        for table in ("orders","positions","balances","results"):
-            if table not in views:
-                continue
-            cursor = db.execute("SELECT * FROM "+table)
-            keys = [col[0] for col in cursor.description]
-            for values in cursor.fetchall():
-                record = dict(zip(keys,values))
-                platform[str(record["time"])[:10]][table].append(record)
     codes=scenario["universe"]
-    capital=json.loads(proof["source"])["settings"]["capital"]
+    normalized, unconfirmed = [], []
+    def displayed(day, key, value, table):
+        if value != table and round(value, 2) == table:
+            normalized.append(dict(day=day, field=key, strategy_log=value, platform_table=table))
+            return table
+        return value
+
+    for day in sorted(set(right) - set(platform)):
+        compare(day,"platform.present",True,False)
     for day,data in sorted(platform.items()):
         event=right.get(day)
         native=event["platform"] if event else dict(cash=float(capital),total_value=float(capital),
                                                     quantities=[0]*len(codes),fees={})
         balance,=data["balances"]
         for name in ("total_value","cash"):
-            compare(day,"platform."+name,native[name],balance[name])
+            key = "platform."+name
+            compare(day,key,displayed(day,key,native[name],balance[name]),balance[name])
         compare(day,"platform.returns",round(native["total_value"]/float(capital)-1,6),
                 round(data["results"][0]["returns"],6))
         def ordered(records):
@@ -379,20 +400,34 @@ def compare_deployment(args):
         compare(day,"platform.positions",ordered(expected),ordered(positions))
         expected=[]
         if event:
-            for (leg,oid),outcome in zip(event["requests"],event["outcomes"],strict=True):
+            for index, ((leg,oid),outcome) in enumerate(zip(event["requests"],event["outcomes"],strict=True)):
+                if oid is None:
+                    unconfirmed.append(dict(day=day, index=index, leg=leg, outcome=outcome))
+                    continue
                 if oid is not None:
                     fills=[t for t in native["trades"] if t["order"]==oid]
                     value=sum(abs(t["quantity"])*t["price"] for t in fills)
                     expected.append(dict(security=leg["symbol"],action="open" if leg["qty"]>0 else "close",
                                          amount=abs(leg["qty"]),filled=outcome["filled"],pindex=0,side="long",
+                                         match_time=max((t["time"] for t in fills),default=None),
                                          status=outcome["status"],commission=native["fees"][str(oid)],
                                          price=value/outcome["filled"] if outcome["filled"] else None))
         actual=[{name:o[name] for name in ("security","action","amount","filled","pindex","side",
-                                            "status","commission","price")} for o in data["orders"]]
+                                            "match_time","status","commission","price")} for o in data["orders"]]
         for order in actual:
             if not order["filled"]:
                 order["price"]=None
-        compare(day,"platform.orders",ordered(expected),ordered(actual))
+                order["match_time"]=None
+        expected, actual = ordered(expected), ordered(actual)
+        for index,(log,table) in enumerate(zip(expected,actual)):
+            prefix = "platform.orders["+str(index)+"]"
+            if (log["status"] == "held" and table["status"] == "done"
+                    and log["amount"] == log["filled"] > 0 and log["match_time"]
+                    and all(log[k] == table[k] for k in ("match_time","security","action","amount","filled","side","pindex"))):
+                normalized.append(dict(day=day,field=prefix+".status",strategy_log="held",platform_table="done"))
+                log["status"] = "done"
+            log["commission"] = displayed(day,prefix+".commission",log["commission"],table["commission"])
+        compare(day,"platform.orders",expected,actual)
     differences.sort(key=lambda x:x["day"])
     def stats(series):
         peak,dd=1.,0.
@@ -405,12 +440,12 @@ def compare_deployment(args):
                                         preserved=a["equity"]>=scenario["parameters"]["Own"])
         return dict(annual=annual,drawdown=dd,**{k:a[k] for k in (
             "performance_value","gross_annualized","net_annualized","protection_value","equity")})
-    result=dict(offline=offline,run=proof["run"],token=token,rows=info["rows"],
-                source=dict(local=str(args.local),cloud=str(folder),audit=info["sha256"]),
-                first=next(iter(differences),None),count=len(differences),strategy=stats(cloud),
-                local=stats(local["daily"]),seconds=time.perf_counter()-start)
-    save(args.out,dict(result,differences=differences))
-    return {"comparison":result,"out":str(args.out)}
+    summary = dict(first=next(iter(differences),None), count=len(differences), strategy=stats(cloud),
+                   local=stats(local["daily"]), completed=True, unconfirmed_orders=len(unconfirmed),
+                   platform_verified=not any(d["field"].startswith("platform.") for d in differences),
+                   consistent=not differences and not unconfirmed,
+                   jq_fill_precision=local["request"].get("jq_fill_precision",False))
+    return dict(summary=summary,differences=differences,normalized=normalized,unconfirmed=unconfirmed)
 
 
 def evidence_failure(args,error):

@@ -114,6 +114,8 @@ def funding_amount(scheme):
 
 
 def run(args):
+    if args.jq_fill_precision and args.m09 != "accounts":
+        raise ValueError("成交精度对照只适用于004分户账")
     if args.calendar is not None and args.m09 != "accounts":
         raise ValueError("calendar needs M09 accounts")
     if args.scenario is not None and (args.m09 != "accounts" or args.ordinary is not None or args.limits is not None):
@@ -137,6 +139,8 @@ def run(args):
             if args.calendar is not None:
                 from .delivery import read
                 request["releases"] = read(args.calendar)
+            if args.jq_fill_precision:
+                request["jq_fill_precision"] = True
             request["ordinary"] = args.ordinary
             request["limits"] = {} if args.limits is None else args.limits
         result = diagnostic(request)
@@ -335,6 +339,7 @@ def register_guard(commands):
     source = cmd.add_mutually_exclusive_group(required=True)
     source.add_argument("--broker", type=int)
     source.add_argument("--m09", dest="m09", action="store_const", const="accounts")
+    cmd.add_argument("--jq-fill-precision", action="store_true", help="实验用，基金成交三位、股票两位，半档暂按取偶")
     cmd.add_argument("--scenario", type=Path)
     cmd.add_argument("--calendar", type=Path)
     cmd.add_argument("--ordinary", type=int)

@@ -131,6 +131,8 @@ def run(request):
         fields.update(("ordinary", "limits"))
     if accounts and "releases" in request:
         fields.add("releases")
+    if accounts and request.get("jq_fill_precision") is True:
+        fields.add("jq_fill_precision")
     if accounts and "scenario" in request:
         fields.add("scenario")
     if set(request) != fields or request["m09"] not in ("signals", "accounts"):
@@ -138,6 +140,7 @@ def run(request):
     if accounts:
         cfg = m09.Settings(request.get("scenario"))
         market, rows = selected_market(request, cfg)
+        market.jq_fill_precision = request.get("jq_fill_precision", False)
         return execute(market, rows, request["ordinary"], request["limits"], cfg)
     import guard_engine
     market = guard_engine.history(request["snapshot"], request["start"], request["until"])
@@ -188,8 +191,18 @@ class _Execution:
             row["rejected"] = []
         orders = row["plan"]["orders"]
         index = call_idx+len(row.get("skipped",[]))
-        while (index < len(orders) and row["rejected"]
-               and not m09.independent_sale(book,orders,orders[index])):
+        while index < len(orders):
+            leg = orders[index]
+            if row["rejected"] and not m09.independent_sale(book, orders, leg):
+                issue = "prior_shortfall"
+            elif leg["qty"] > 0 and cfg.data["project_id"] == "strategy-004":
+                issue = m09.funding_issue(book, market.bars[i,:,0], leg)
+            else:
+                issue = None
+            if not issue:
+                break
+            row.setdefault("unsubmitted", []).append(dict(index=index, reason=issue,
+                cash=book.cash[leg["owner"]], fee=leg["fee"]))
             row.setdefault("skipped",[]).append(index)
             row["rejected"].append(orders[index]["symbol"])
             index += 1
@@ -205,7 +218,13 @@ class _Execution:
         j = leg["j"]
         col = j + cfg.n*leg["owner"]
         extra = m09.extra_rate(j,leg["qty"]<0,cfg)
-        return CashOrder(col,leg["qty"]/units[i,j],leg["price"]*units[i,j],
+        price = leg["price"]
+        if getattr(market, "jq_fill_precision", False):
+            # Experimental. No half-tick observations in the 294 historical fills.
+            from decimal import Decimal, ROUND_HALF_EVEN
+            tick = Decimal(".01" if cfg.items[j]["kind"] == "stock" else ".001")
+            price = float(Decimal(str(price)).quantize(tick, rounding=ROUND_HALF_EVEN))
+        return CashOrder(col,leg["qty"]/units[i,j],price*units[i,j],
                                      cfg.Commission,cfg.Minimum,extra)
 
     def fill(self, i, size, price, fees, rejection):

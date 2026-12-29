@@ -609,18 +609,16 @@ def on_open(context):
     shortfall = bool(g.equity_block or (strict and g.hold_buys))
     platform_cash = getattr(getattr(context,"portfolio",None),"available_cash",None)
     g.shortage = False
+    g.no_order_reason = {}
     audit_event("open", context, dict(day=day, equity_block=g.equity_block, equity_events=events, splits=splits(day), opening=bars, plan=plan, calendar=getattr(book,"evidence",None)))
     for leg in plan["orders"]:
         if shortfall and not m09.independent_sale(available,plan["orders"],leg):
+            g.no_order_reason[len(g.requests)] = "risk_block" if g.equity_block or (strict and g.hold_buys) else "prior_shortfall"
             g.requests.append((leg, None))
             continue
         if leg["qty"] > 0:
             required = m09.cash_change(leg["amount"],leg["fee"])
-            if leg["method"] == "finance":
-                limit = min(available.capacity(prices_now), available.available_for(leg["j"]))
-                funded = m09.purchase_fits(available, prices_now, (), dict(leg), limit, 0)
-            else:
-                funded = available.cash[leg["owner"]] >= required
+            issue = m09.funding_issue(available, prices_now, leg)
             if strict:
                 actual = getattr(context.portfolio,"available_cash",None)
                 if actual is None or platform_cash is None or not np.isfinite([actual,platform_cash]).all():
@@ -630,11 +628,14 @@ def on_open(context):
             if platform_cash is not None and required > platform_cash:
                 g.shortage = True
                 shortfall = True
-            if shortfall or not funded:
+            if shortfall or issue:
+                g.no_order_reason[len(g.requests)] = issue or "platform_cash"
                 shortfall = True
                 g.requests.append((leg, None))
                 continue
         result = order(leg["symbol"], leg["qty"])
+        if result is None:
+            g.no_order_reason[len(g.requests)] = "order_returned_none"
         g.requests.append((leg, result.order_id if result is not None else None))
         if result is not None and "get_trades" in globals():
             try:
@@ -866,7 +867,7 @@ def on_close(context):
         size = int(abs(result.filled)) if result else 0
         outcomes.append(dict(order_id=identifier, requested=abs(leg["qty"]), filled=size,
                              status=str(getattr(result,"status","unconfirmed")),
-                             reason=str(getattr(result,"message","")) if result else "no order id"))
+                             reason=str(getattr(result,"message","")) if result else getattr(g,"no_order_reason",{}).get(len(outcomes),"no order id")))
     g.last_row["outcomes"] = outcomes
     g.sessions.append(day)
     publish(context, g.last_row, statuses)

@@ -572,6 +572,18 @@ def affordable_lots(value, budget, cash, j, cfg, finance=False, slip=0.):
     return max(0, int(min(bounds)+1e-8))
 
 
+def funding_issue(book, prices, leg):
+    """Recheck the next planned buy against actual preceding settlements."""
+    if leg["method"] == "finance":
+        limit = min(book.capacity(prices), book.available_for(leg["j"]))
+        if purchase_fits(book, prices, (), dict(leg), limit, 0):
+            return None
+        return "finance_fee" if book.cash[leg["owner"]] < leg["fee"] else "credit_limit"
+    if book.cash[leg["owner"]] < cash_change(leg["amount"], leg["fee"]):
+        return "cash"
+    return None
+
+
 def purchase_fits(book, prices, needed, order, limit, reserve):
     j,qty = order["j"],order["qty"]
     cash = book.cash[order["owner"]]

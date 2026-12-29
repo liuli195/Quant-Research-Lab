@@ -592,6 +592,11 @@ def test_same_session_inputs(allocation,repo_root,monkeypatch,tier,request):
     host.callbacks["open"].__globals__["get_current_data"]=lambda:current
     host.call("2023-12-29","15:30")
     host.call(START,"open")
+    for order in host.orders.values():
+        order.status = "held"
+    host.orders[1].commission += .004
+    host.context.portfolio.cash -= .004
+    host.context.portfolio.total_value -= .004
     path=root/"release.json"
     path.write_bytes(json.dumps(host.app["PUBLICATIONS"]).encode())
     out=root/"session.json"
@@ -602,6 +607,15 @@ def test_same_session_inputs(allocation,repo_root,monkeypatch,tier,request):
     first=command(root,"guard-read","--source",out,entry=entry)["daily"][0]
     for field in ("signal_date","trade_date","orders"):
         assert first["initial"][field]==host.g.forecast[field]
+    rounded = root/"ticks.json"
+    command(root,"guard-run","--snapshot",snap,"--start",START,"--until",START,
+        "--m09","--calendar",path,"--scenario",root/"matching.json","--jq-fill-precision",
+        "--out",rounded,entry=entry)
+    assert command(root,"guard-verify","--source",rounded,entry=entry)["verified"]
+    trial_day = json.loads(rounded.read_bytes())["daily"][0]
+    assert trial_day["plan"] == first["plan"]
+    assert all(o["price"]==round(o["price"], 2 if o["symbol"]=="600900.XSHG" else 3)
+               for o in trial_day["orders"])
     assert first["plan"]["orders"]==host.g.plan["orders"]
     assert first["orders"] and [(v["symbol"],v["qty"]) for v in first["orders"]]==[
         (o.security,o.signed) for o in host.orders.values()]
@@ -629,6 +643,12 @@ def test_same_session_inputs(allocation,repo_root,monkeypatch,tier,request):
     assert copy in Path(pipeline.__file__).parents
     from scripts.research.deployment import digest
     target,browser,research=archive_and_query(repo_root,folder,host,host.log.encode(),["2023-12-29",START],prepared=prepared)
+    for order in research["bundle"]["orders"]:
+        order.update(status="done", commission=round(order["commission"], 2), match_time=START+" 09:30:00")
+    for key in ("total_value","cash"):
+        balance = research["bundle"]["balances"][-1]
+        balance[key] = round(balance[key], 2)
+    research["raw"]=json.dumps(research["bundle"]).encode()
     target.update(name="004-offline",aliases=["offline"])
     target["detail_url"]=target["detail_url"].replace("=offline","="+prepared["token"][4:36])
     browser.update(normal_log=b'{"offset":0,"text":"line"}\n',normal_log_rows=1,
@@ -699,11 +719,12 @@ def test_same_session_inputs(allocation,repo_root,monkeypatch,tier,request):
     with pytest.raises(pipeline.IntegrityError, match="existing project archive"):
         pipeline.sync_selected_backtest(None,root,target["name"],"1",execution=path)
     with monkeypatch.context() as patch:
-        partial_doc = dict(wrong_time, gate={"status":"fail"})
+        partial_doc = dict(json.loads(saved_manifest), gate={"status":"fail"})
+        (folder/"manifest.json").write_bytes(json.dumps(partial_doc).encode())
         patch.setattr(pipeline,"_load_existing_for_sync",lambda *_:(partial_doc,False))
-        with pytest.raises(pipeline.IntegrityError, match="existing project archive"):
+        with pytest.raises(pipeline.IntegrityError, match="incomplete existing project archive"):
             pipeline.sync_selected_backtest(None,root,target["name"],"1",execution=path)
-        assert json.loads((folder/"manifest.json").read_bytes()) == wrong_time
+        assert json.loads((folder/"manifest.json").read_bytes()) == partial_doc
     (folder/"manifest.json").write_bytes(saved_manifest)
     repeat = pipeline.sync_selected_backtest(None,root,target["name"],"1",execution=path)
     assert repeat["status"]=="unchanged"
@@ -733,6 +754,9 @@ def test_same_session_inputs(allocation,repo_root,monkeypatch,tier,request):
 
     assert report["comparison"]["first"]["day"]==START
     assert report["comparison"]["offline"]
+    assert report["comparison"]["platform_verified"] == (tier == 1)
+    assert not report["comparison"]["consistent"]
+    assert any(x["field"] == "platform.cash" for x in json.loads((root/"difference").read_bytes())["normalized"])
     differences=json.loads((root/"difference").read_bytes())["differences"]
     assert [v["field"].split(".")[-1] for v in differences if v["field"].startswith("platform.")]==([] if tier==1 else ["price"])
     assert report["comparison"]["first"]["field"].startswith("orders")
