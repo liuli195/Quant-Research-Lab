@@ -259,6 +259,7 @@ def test_maturity_orders(repo_root, monkeypatch):
         host.call(day, "open")
         elapsed = time.perf_counter()-start
         print(day, case["cap"], elapsed)
+        assert all(x["owner"]==1 for x in host.g.plan["orders"])
         assert [[x["j"], x["qty"], x["method"]] for x in host.g.plan["orders"]] == case["orders"]
         assert host.g.plan["budget"] == pytest.approx(case["budget"], abs=.01)
         assert elapsed < 2  # broad regression guard, not the production target
@@ -274,3 +275,63 @@ def test_lot_rounding(repo_root, monkeypatch):
     orders = []
     m09.purchases(book, [1.1]*6, [1000]+[0]*5, orders)
     assert [x["qty"] for x in orders] == [900]
+
+
+def test_archived_openings_local(repo_root, monkeypatch):
+    """Seed both ledgers before one opening. No historical market access."""
+    import json
+    from pathlib import Path
+    from copy import deepcopy
+    import numpy as np
+    monkeypatch.syspath_prepend(str(repo_root/"joinquant/strategies/strategy-002/guard"))
+    monkeypatch.syspath_prepend(str(repo_root/"joinquant/strategies/strategy-002/research"))
+    from scripts.research.local_quant_research.vectorbt_runtime import vbt
+    import m09_local
+    import m09
+    original = vbt.Portfolio.from_order_func
+    accounts = m09.Accounts
+    for case in json.loads((Path(__file__).parent / "fixtures/m09_slow_days.json").read_text()):
+        day, prices = case["day"], case["prices"]
+        calendar = tuple(pd.bdate_range(day, periods=280).strftime("%Y-%m-%d"))
+        market = NS(calendar=calendar, claims=[], start=0, units=np.ones((1,6)),
+                    prior=prices, first_split=[1.]*6,
+                    bars=np.array([[[p,p,0,p*1.1,p*.9] for p in prices]]))
+        def seed(ordinary, limits, cfg, dates):
+            book = accounts(ordinary, limits, cfg, dates)
+            book.cash = [0.,0.]
+            book.pos, book.loans = deepcopy(case["positions"]), deepcopy(case["contracts"])
+            book.interest, book.paid, book.due = case["interest"], case["paid"], case["due"]
+            return book
+        def balances(c):
+            c.last_position[:12] = np.ravel(case["positions"])
+            c.last_cash[0] = case["cap"]-sum(x[1] for x in case["contracts"])
+            return ()
+        def seeded(*args, **kwargs):
+            return original(*args, pre_sim_func_nb=balances, fill_pos_record=False, **kwargs)
+        monkeypatch.setattr(m09, "Accounts", seed)
+        monkeypatch.setattr(vbt.Portfolio, "from_order_func", seeded)
+        monkeypatch.setattr(m09_local, "selected_market",
+                            lambda *_: (market,[dict(day=day,scheduled=case["target"])]))
+        data = m09_local.run(dict(m09="accounts",snapshot="isolated",start=day,until=day,
+                              scenario={"parameters":{"FacilityLimit":case["cap"]}},ordinary=None,limits={}))
+        row = data["daily"][0]
+        assert all(x["owner"]==1 for x in row["orders"])
+        assert [[x["j"],x["qty"],x["method"]] for x in row["orders"]] == case["orders"]
+        assert row["plan"]["budget"] == pytest.approx(case["budget"],abs=.01)
+
+
+def test_conversion_tie_and_infeasible(repo_root, monkeypatch):
+    host = Host(repo_root, monkeypatch)
+    m = host.app["m09"]
+    bars = [[10.,10.,False,11.,9.]]*6
+    for cap in (0, 100000):
+        b = m.Accounts(limits={"broker":cap})
+        b.begin("2025-01-02", [])
+        b.pos[1][1:3] = [300,300]
+        b.cash[1] = 100.
+        b.open([10.]*6)
+        b.weights = [1/7,3/7,3/7,0,0,0]
+        orders,_,ok = m.attempt(b,bars,7000)
+        assert ok == bool(cap)
+        if ok:
+            assert orders[0]["j"] == 1 and orders[0]["qty"] == -100
