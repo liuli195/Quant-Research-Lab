@@ -34,3 +34,9 @@ def test_readiness(tmp_path):
     bad.write_text(source[:start]+"    pass"+source[source.index("\n", start):], "utf8")
     check = cli(tmp_path, "backtest", "check", "--source", bad, status=2)
     assert "append" in check["checks"]["audit"]["evidence"]
+    for wrong in ['write_file("other",', 'x = lambda: write_file(path,']:
+        bad.write_text(source.replace("write_file(path,", wrong), "utf8")
+        cli(tmp_path, "backtest", "check", "--source", bad, status=2)
+    failed = cli(tmp_path, "backtest", "prepare", "--run", "bad", "--archive",
+                 tmp_path/"missing", "--study", "a", "--account", "b", status=2)
+    assert failed["next"]

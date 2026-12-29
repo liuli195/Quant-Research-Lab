@@ -65,6 +65,8 @@ def run(args, profile):
             json.dumps(
                 dict(
                     stopped=args.operation,
+                    next=("核对来源、场景、独立日志路径和通知关闭证据后重新准备"
+                          if args.operation == "prepare" else "核对输入与记录，不重复提交"),
                     error=type(exc).__name__,
                     reason=str(exc).splitlines()[0][:160] if str(exc) else "",
                 ),
@@ -98,8 +100,9 @@ class Trial:
                 raise ValueError("baseline_project_mismatch")
             checks = readiness.check(form["code"])
             if readiness.blocked(checks):
-                self.log(checks=checks)
-                raise ValueError("readiness_failed")
+                print(json.dumps(dict(stopped=op, checks=checks, next="按失败项修复后重新准备"),
+                                 ensure_ascii=False))
+                raise SystemExit(2)
             checks["inputs"].update(status="verified", evidence=[base["project_id"], condition])
             checks["notice"].update(status="verified", evidence="准备副本已禁用飞书导入")
             self.save(

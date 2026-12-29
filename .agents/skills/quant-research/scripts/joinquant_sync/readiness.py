@@ -4,6 +4,17 @@ import ast
 from .archive import detect_attribution_writer
 
 
+def direct_calls(func):
+    nodes = list(func.body)
+    while nodes:
+        node = nodes.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+            continue
+        if isinstance(node, ast.Call):
+            yield node
+        nodes.extend(ast.iter_child_nodes(node))
+
+
 def check(code):
     rows = {}
 
@@ -31,7 +42,7 @@ def check(code):
             if name in seen or name not in methods:
                 continue
             seen.add(name)
-            for node in ast.walk(methods[name]):
+            for node in direct_calls(methods[name]):
                 if not isinstance(node, ast.Call):
                     continue
                 call = ast.unparse(node.func)
@@ -41,10 +52,16 @@ def check(code):
                         k.arg == "append" and isinstance(k.value, ast.Constant)
                         and k.value.value is True for k in node.keywords))
                         or (call == "jq_logger.append_event" and writer.get("shared"))):
+                    offset = 2 if call == "jq_logger.append_event" else 0
+                    if len(node.args) <= offset:
+                        raise ValueError("missing log destination")
+                    dest = node.args[offset]
+                    if isinstance(dest, ast.Constant) and dest.value != path:
+                        raise ValueError("wrong log destination")
                     sink = call
         why = ("missing isolated path" if not path or "UNSET" in path else
                "missing append from audit_event" if not sink else None)
-        mark("audit", "failed" if why else "verified", why or [path, sink],
+        mark("audit", "failed" if why else "pending", why or [path, sink],
              "核对日志追加路径及完整回放")
     except (ValueError, RuntimeError) as exc:
         writer = {}
