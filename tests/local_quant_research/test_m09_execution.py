@@ -380,7 +380,7 @@ def test_same_market(market, repo_root, monkeypatch,ceiling):
         # synthetic announcement is only available that same day.
         for ex, events in host.app["SPLIT_ANNOUNCEMENTS"].items():
             for code in events:
-                if code in host.app["SPLITS"].get(day, {}):
+                if events[code][0] == day and code in host.app["SPLITS"].get(day, {}):
                     host.g.confirmed.add((ex, code))
         profile.day(day)
         logs=[json.loads(line) for batch in host.files[host.g.audit_path][offset:].splitlines()

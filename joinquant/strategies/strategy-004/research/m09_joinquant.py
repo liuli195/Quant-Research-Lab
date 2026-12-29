@@ -133,6 +133,16 @@ def field(row, name):
     return None if pd.isna(value) else value
 
 
+# Verified pre-window unit conversions in the archived FUND_DIVIDEND batches.
+# Last date is the first confirmed post-conversion quote, including IPOs.
+OLD_UNITS = {
+    "99335": ("511090.XSHG","2023-05-29","2023-05-30","2023-05-31",.01,"2023-06-13"),
+    "76583": ("512890.XSHG","2021-10-21","2021-10-22","2021-10-25",2.,"2021-10-25"),
+    "79074": ("513100.XSHG","2022-01-12","2022-01-13","2022-01-14",5.,"2022-01-14"),
+    "12195": ("518880.XSHG","2013-07-24","2013-07-25","2013-07-26",.377613556,"2013-07-29"),
+}
+
+
 def native_events(day,only=None):
     from jqdata import finance, query
     for stock in (False, True):
@@ -164,12 +174,20 @@ def native_events(day,only=None):
                 continue
             if stock:
                 rec, ex, pay = map(stamp,("a_registration_date","a_xr_date","a_bonus_date"))
-                if (rec and pay and released <= rec <= (ex or pay) <= pay < START):
-                    continue
+                if "取消" in str(field(row,"plan_progress")) and not cancelled:
+                    raise ValueError(code+" 撤销日期缺失")
+                if rec and pay and released <= rec <= pay < START:
+                    if ex and rec <= ex <= pay:
+                        continue
+                    # Historical bonus share records lack an XR date. Their
+                    # registration and distribution both precede this window.
+                    if (not ex and code == "600900.XSHG" and rec[:4] == pay[:4]
+                            and rec[:4] in ("2005","2010") and
+                            (field(row,"transfer_ratio") or field(row,"dividend_ratio"))):
+                        continue
                 if not ex and not rec and field(row,"note_of_no_dividend"):
                     continue
-                if (field(row,"transfer_ratio") or field(row,"dividend_ratio")
-                        or ("取消" in str(field(row,"plan_progress")) and not cancelled)):
+                if field(row,"transfer_ratio") or field(row,"dividend_ratio"):
                     raise ValueError(code+" 请核实送转或撤销记录")
                 amount = float(field(row,"bonus_ratio_rmb") or 0)/10
                 ratio = None
@@ -177,21 +195,25 @@ def native_events(day,only=None):
                 rec = stamp("record_date")
                 ex = stamp("ex_date") or stamp("otc_ex_date")
                 pay = stamp("pay_date") or stamp("fund_paid_date")
-                if rec and ex and pay and released <= rec <= ex <= pay < START:
-                    continue
                 status = field(row,"process_id")
+                old = OLD_UNITS.get(str(field(row,"id")))
+                if (old and old[:-1] == (code, rec, ex, released, field(row,"split_ratio"))
+                        and old[-1] <= START and not pay and not cancelled
+                        and field(row,"event_id") in (404002,404003,404004,404005)
+                        and (status is None or int(status) == 405002)):
+                    continue
                 if status is None or (int(status)==405003 and not cancelled):
                     raise ValueError(code+" 缺少权益状态或撤销日期")
                 event = field(row,"event_id")
                 if event not in (404001,404002,404003,404004,404005):
                     raise ValueError(code+" 未知权益类型")
+                if event == 404001 and rec and ex and pay and released < rec < ex <= pay < START:
+                    continue
                 amount = float(field(row,"proportion") or 0)
                 ratio = None if event==404001 else float(field(row,"split_ratio") or 0)
                 if ratio is not None:
                     ex = ex or rec
             if ex and ex < START:
-                if ratio is not None and released < ex and (not rec or rec <= ex) and (not pay or pay < START):
-                    continue
                 raise ValueError(code+" 权益跨越预热边界，请核实")
             value = amount if ratio is None else ratio
             if (not ex or not np.isfinite(value) or value<=0 or not field(row,"id")
@@ -339,8 +361,10 @@ def same_week(a, b):
 
 
 def prices(days):
+    columns = ["pre_close","open","close","paused"]
+    check_ex = "600900.XSHG" in g.cfg.codes and "2023-07-21" in days and PLATFORM_CAPITAL is not None
     data = get_price(list(g.cfg.codes), start_date=days[0], end_date=days[-1],
-                     frequency="daily", fields=["pre_close","open","close","paused"],
+                     frequency="daily", fields=columns + (["high_limit","low_limit"] if check_ex else []),
                      skip_paused=False, fq=None, panel=False)
     if len(days) == 1 and list(data["code"]) == list(g.cfg.codes):
         # Do not trust ordering or dates returned by the data provider.
@@ -352,6 +376,11 @@ def prices(days):
     data = data.copy()
     data["time"] = pd.to_datetime(data.time).dt.strftime("%Y-%m-%d")
     frame = data.set_index(["time","code"]).reindex(pd.MultiIndex.from_product([days, g.cfg.codes]))
+    if check_ex:
+        stock = frame.xs("600900.XSHG", level=1)
+        if (stock.loc["2023-07-20","close"] != 22.4 or
+                list(stock.loc["2023-07-21",["pre_close","high_limit","low_limit"]]) != [21.58,23.74,19.42]):
+            raise ValueError("600900.XSHG 2023-07-21 除息参考价或涨跌停价不符")
     raw = np.asarray(frame[["pre_close","open","close","paused"]],dtype=float).reshape(len(days),g.cfg.n,4)
     if not np.isfinite(raw).all() or raw[:,:,:3].min() <= 0:
         raise ValueError("incomplete M09 close")
