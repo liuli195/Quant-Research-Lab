@@ -114,3 +114,37 @@ def test_zipped_summary():
                 official_summary_csv(stream.getvalue())
     with pytest.raises(TargetDiscoveryError):
         official_summary_csv(b"PKbroken")
+
+
+def test_replay_partial_recovery_and_withheld_buy(store):
+    """A plan for two lots, one partially filled, the other never submitted."""
+    from joinquant_sync.shared_log import restore_daily
+
+    day = "2026-01-06"
+    schema = "M09/4"
+    config = dict(universe=["a","b"],parameters={"Own":10000})
+    header = dict(schema=schema,config_json=json.dumps(config))
+    first,second = [dict(owner=1,symbol=s,qty=500,method="collateral") for s in ("a","b")]
+    close = dict(day=day,quotes=[[10]*3,[10]*3],
+                 account=dict(cash=[0,8995],positions=[[0,0],[100,0]],pending=0,
+                              assets=9995,opening_assets=10000,equity=9995,debt=0,
+                              protection_value=.9995,performance_value=.9995,interest=[0,0]),
+                 requests=[[first,1],[second,None]],
+                 outcomes=[dict(order_id=1,requested=500,filled=100),
+                           dict(order_id=None,requested=500,filled=0)],
+                 orders=[dict(first,qty=100,price=10,amount=1000,fee=5)])
+    payload = "".join(json.dumps(dict(event=name,version=schema,sequence=i,simulated=day,
+                                      payload=close if name=="close" else {}))+"\n"
+                      for i,name in enumerate(("prepare","open","close")))
+    for index,(name,body) in enumerate([
+            ("run_start",header),("day",dict(current_dt=day,data=payload)),
+            ("run_end",dict(event_count=3,days=[day]))]):
+        audit.append_event(store.__getitem__,
+                           lambda path,line,append: store.__setitem__(path,store[path]+line),
+                           "a.jsonl","a",index,name,body,True)
+    restored = restore_daily(store["a.jsonl"].encode())
+    assert [(o["security"],o["requested"],o["qty"],o["fee"]) for o in restored["orders"]] == [
+        ("a",500,100,5),("b",500,0,0)]
+    assert [p["amount"] for p in restored["positions"]] == [100]
+    assert restored["balances"][0]["cash"] == 8995
+    assert restored["results"][0]["returns"] == pytest.approx(-.0005)

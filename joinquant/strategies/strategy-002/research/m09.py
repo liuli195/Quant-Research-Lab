@@ -547,9 +547,9 @@ def plan_sales_for_cash(account, book, bars, needed, orders):
     # then the eligible lots in purchase order (including replacements).
     # Either this prefix fits, or less than one more lot is left.
     if (room != 0 and cfg.Margin >= 1 and nominal > cash and
-            (book.cash[0] or any(not o for j,o in possible))):
+            (book.cash[ORDINARY] or any(o == ORDINARY for j,o in possible))):
         h = min(cfg.haircuts[j] for j,q in enumerate(cash_only) if q)
-        residual = book.cash[0]
+        residual = book.cash[ORDINARY]
         prefix = set()
         for j in purchase_order(book):
             if cfg.haircuts[j] < h:
@@ -560,7 +560,7 @@ def plan_sales_for_cash(account, book, bars, needed, orders):
         # Outside the prefix assume even the entire holding could be
         # sold. A lower haircut or leftover cash can benefit only this
         # residual: extra unused cash raises borrowing by the same amount.
-        improvement = book.cash[0]
+        improvement = book.cash[ORDINARY]
         for j,o in possible:
             if o == ORDINARY:
                 value = prices[j]*book.pos[o][j]
@@ -580,13 +580,13 @@ def plan_sales_for_cash(account, book, bars, needed, orders):
         # purchase, but never both on the same lot. Price their combined
         # relief at r, then add the possible excess once per security.
         # Surplus cash costs at least as much in funding as it can save.
-        mixed = bool(book.cash[0] or any(not o for j,o in group))
+        mixed = bool(book.cash[ORDINARY] or any(o == ORDINARY for j,o in group))
         relief = discounts if mixed else rates
         result = []
         for r in set(relief) | {0.}:
-            limit = room-loss+r*book.cash[0]+sum(
+            limit = room-loss+r*book.cash[ORDINARY]+sum(
                 p*q*(1+slip)*max(0.,rate-r) for p,q,rate in zip(prices,needed,relief))
-            coeff = [(1+slip)*max(0.,relief[j]-r)+(0. if o else max(0.,r-discounts[j]))
+            coeff = [(1+slip)*max(0.,relief[j]-r)+(0. if o == CREDIT else max(0.,r-discounts[j]))
                      for j,o in group]
             result.append((cfg.Margin-r,limit,coeff,r if mixed else 1.))
         if mixed:

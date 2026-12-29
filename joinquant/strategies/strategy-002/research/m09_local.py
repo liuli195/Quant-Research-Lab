@@ -131,7 +131,10 @@ def execute(market, rows, ordinary, limits, cfg):
     rows[0]["initial"] = m09.preview(book, dict(day=prior), market.prior, rows[0]["day"],
                                      rows[0]["scheduled"], market.first_split)
 
+    submitted = None
+
     def order(c):
+        nonlocal submitted
         i = c.i
         row = rows[i]
         if not c.call_idx:
@@ -149,15 +152,16 @@ def execute(market, rows, ordinary, limits, cfg):
             row["rejected"].append(orders[index]["symbol"])
             index += 1
         if index == len(orders):
-            # The last, zero-value column books only net cash distributions and interest.
+            # The zero-value column also corrects the engine's fixed fee on partial fills.
             copy = m09.deepcopy(book)
             delta = sum(x[2] for x in copy.settle(row["day"])) - (copy.paid[1]-row["previous_paid"])
+            delta += row.get("fee_adjustment",0.)
             if abs(delta) > 1e-9:
                 return 2*cfg.n, nb.order_nb(size=1., price=1., fixed_fees=-1.-delta,
                                              allow_partial=False, raise_reject=True)
         if index >= len(orders):
             return -1, nb.NoOrder
-        leg = orders[index]
+        submitted = leg = orders[index]
         j = leg["j"]
         return j + cfg.n*leg["owner"], nb.order_nb(
             size=leg["qty"]/units[i,j], price=leg["price"]*units[i,j],
@@ -167,7 +171,7 @@ def execute(market, rows, ordinary, limits, cfg):
         row = rows[c.i]
         if c.col == 2*cfg.n:
             return
-        leg = row["plan"]["orders"][c.call_idx+len(row.get("skipped",[]))].copy()
+        leg = submitted.copy()
         result = c.order_result
         if result.status != OrderStatus.Filled:
             row["rejected"].append(leg["symbol"])
@@ -178,7 +182,10 @@ def execute(market, rows, ordinary, limits, cfg):
         if qty != leg["qty"]:
             row["rejected"].append(leg["symbol"])
             row["partial"] = True
-        leg.update(qty=qty, amount=result.size*result.price, price=result.price/unit, fee=result.fees)
+            leg = m09.ticket(leg["owner"],leg["j"],qty,result.price/unit,leg["method"],cfg)
+            row["fee_adjustment"] = row.get("fee_adjustment",0.) + result.fees-leg["fee"]
+        else:
+            leg.update(amount=result.size*result.price, price=result.price/unit, fee=result.fees)
         book.fill(leg)
         row["orders"].append(leg)
 

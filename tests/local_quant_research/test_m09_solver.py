@@ -258,9 +258,9 @@ def test_repeat_recovery(repo_root,monkeypatch,action):
         assert host.g.book.guard.peak == peak
 
 
-@pytest.mark.parametrize("reject",[True,False])
+@pytest.mark.parametrize("action",["reject","partial","late"])
 @pytest.mark.parametrize("recover",[True,False])
-def test_local_shortfall(repo_root,monkeypatch,reject,recover):
+def test_local_shortfall(repo_root,monkeypatch,action,recover):
     import numpy as np
     from types import SimpleNamespace
     from scripts.research.local_quant_research.vectorbt_runtime import nb
@@ -284,15 +284,22 @@ def test_local_shortfall(repo_root,monkeypatch,reject,recover):
     monkeypatch.setattr(m,"Accounts",Seed)
     original = nb.order_nb
     changed = False
+    withheld = False
     def interrupt(**kwargs):
-        nonlocal changed
+        # The daily engine receives final fills only. A delayed first
+        # order fills by close, dependent purchases have zero execution.
+        nonlocal changed,withheld
+        if action == "late" and changed and not withheld and kwargs["size"] > 1:
+            kwargs["size"] = 0
+            withheld = True
         if not changed and kwargs["size"] == (500 if recover else -500):
             changed = True
-            kwargs["size"] = 0 if reject else kwargs["size"]/5
+            if action != "late":
+                kwargs["size"] = 0 if action=="reject" else kwargs["size"]/5
         return original(**kwargs)
     monkeypatch.setattr(nb,"order_nb",interrupt)
-    scenario = dict(parameters=dict(Own=10000,Bank=0,FacilityLimit=0,Commission=0,
-                                    Minimum=0,Slippage=0))
+    scenario = dict(parameters=dict(Own=10100,Bank=0,FacilityLimit=0,Commission=.002,
+                                    Minimum=5,Slippage=0))
     actual = m09_local.run(dict(m09="accounts",snapshot="isolated",start=dates[1],until=dates[-1],
                            scenario=scenario,ordinary=None,limits={}))["daily"]
     assert changed
@@ -310,20 +317,29 @@ def test_local_shortfall(repo_root,monkeypatch,reject,recover):
     host.app["initialize"](host.context)
     host.prepare(dates[1])
     interrupted = False
+    pending = []
     def platform_order(symbol,qty):
         nonlocal interrupted
         if not interrupted and qty == (500 if recover else -500):
             interrupted = True
-            if reject:
+            if action=="reject":
                 return None
             result = host.order(symbol,qty)
-            result.filled = 100
+            if action == "late":
+                pending.append(result)
+                result.filled = 0
+            else:
+                result.filled = 100
             return result
         return host.order(symbol,qty)
     api["order"] = platform_order
     for row in actual:
         host.g.weekly = row["scheduled"]
         host.call(row["day"],"open")
+        if pending:
+            late = pending.pop()
+            assert all(leg["qty"]<0 or oid in (None,late.order_id) for leg,oid in host.g.requests)
+            late.filled = late.amount
         host.call(row["day"],"15:30")
         for field in ("orders","rejected","account","plan"):
             assert host.g.last_row[field] == row[field], (row["day"],field)
