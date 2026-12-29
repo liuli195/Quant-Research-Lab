@@ -299,8 +299,8 @@ def test_dynamic_actions(tmp_path,monkeypatch):
     assert sum(v[-1] for v in h.g.last_row["account"]["dividends"])>0
 
 
-@pytest.mark.parametrize("ratio",[5.,.5])
-def test_native_split(tmp_path,monkeypatch,ratio):
+@pytest.mark.parametrize("ratio,ex",[(5.,3),(.5,4)])
+def test_native_split(tmp_path,monkeypatch,ratio,ex):
     import datetime
     from types import SimpleNamespace as NS
     home=setup_project(tmp_path)
@@ -308,7 +308,7 @@ def test_native_split(tmp_path,monkeypatch,ratio):
     h=Platform(home,file,monkeypatch)
     symbol="513100.XSHG"
     h.events["fund"]=[dict(id=3,code="513100",pub_date="2023-12-28",event_id=404002,
-                           process_id=405002,ex_date="2024-01-03",split_ratio=ratio)]
+                           process_id=405002,ex_date="2024-01-0"+str(ex),split_ratio=ratio)]
     h.call("2023-12-29","15:30")
     h.call("2024-01-02","open")
     h.call("2024-01-02","15:30")
@@ -329,8 +329,9 @@ def test_native_split(tmp_path,monkeypatch,ratio):
             original=h.events["fund"]
             for changed in ([],[dict(original[0],split_ratio=4)]):
                 h.events["fund"]=changed
-                with pytest.raises(ValueError,match="重放"):
-                    h.call(day,"15:30")
+                for _ in range(2):
+                    with pytest.raises(ValueError,match="513100.*重放"):
+                        h.call(day,"15:30")
             h.events["fund"]=original
         h.call(day,"15:30")
         assert h.g.book.quantity()[3]==qty*multiple

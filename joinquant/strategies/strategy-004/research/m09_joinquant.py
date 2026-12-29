@@ -597,9 +597,10 @@ def on_close(context):
     try:
         if g.equity_block:
             update_events(day)
-            if any(g.open_events.get(key)!=g.observed_events.get(key) and key[1]<=day
-                   for key in set(g.open_events)|set(g.observed_events)):
-                raise ValueError("开盘已用权益发生变化，请核对重放")
+            changed = sorted(key for key in set(g.open_events)|set(g.observed_events)
+                             if key[1]<=day and g.open_events.get(key)!=g.observed_events.get(key))
+            if changed:
+                raise ValueError(str(changed)+" 开盘已用权益发生变化，请核对重放")
             if any(ex<=day and (ex,s) not in g.confirmed and g.open_holdings[g.cfg.codes.index(s)]
                    and s in g.blocked_codes for ex,row in SPLIT_ANNOUNCEMENTS.items() for s in row):
                 raise ValueError(g.equity_block+" 请复核开盘份额并重放")
