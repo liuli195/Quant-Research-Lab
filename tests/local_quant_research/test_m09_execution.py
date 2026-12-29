@@ -238,6 +238,15 @@ def test_same_market(market, repo_root, monkeypatch,ceiling):
     assert metrics["annual"]["2026"]["partial"]
     assert not metrics["annual"]["2025"]["partial"]
     check_total_path(rows)
+    assert math.prod(1+y["net_return"] for y in metrics["annual"].values()) == pytest.approx(nav[-1])
+    risk = statistics.stdev(changes)*math.sqrt(252)
+    mean = statistics.mean(changes)*252
+    assert metrics["annualized_volatility"] == pytest.approx(risk)
+    assert metrics["sharpe"] == pytest.approx(mean/risk)
+    assert metrics["sortino"] == pytest.approx(mean/math.sqrt(statistics.mean(min(x,0)**2 for x in changes)*252))
+    loss = max(1-value/max(nav[:i+1]) for i,value in enumerate(nav))
+    assert metrics["max_drawdown"] == pytest.approx(loss)
+    assert metrics["calmar"] == pytest.approx(metrics["annualized"]/loss)
     assert metrics["volatility_days"]==252 and metrics["risk_free_rate"]==0
     assert metrics["sharpe"] is not None and "alpha" not in metrics
     start=perf_counter()
