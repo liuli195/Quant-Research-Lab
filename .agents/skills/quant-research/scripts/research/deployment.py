@@ -14,6 +14,24 @@ def digest(text):
     return hashlib.sha256(text.encode("utf8")).hexdigest()
 
 
+def identity(base, scenario, run, study):
+    values = [base, scenario, run, study]
+    return "jq93"+digest(json.dumps(values, sort_keys=True))[:32]
+
+
+def inspect_module(tree, protected):
+    sensitive = re.compile(r"password|api_?key|webhook|token|cookie|credential|secret", re.I)
+    plain = {id(line.targets[0]) for line in tree.body
+             if isinstance(line, ast.Assign) and len(line.targets)==1}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            if sensitive.search(node.id) or (node.id in protected and id(node) not in plain):
+                raise ValueError("unsafe source assignment: "+node.id)
+        if isinstance(node, ast.Constant) and isinstance(node.value,str):
+            if sensitive.fullmatch(node.value) or "open.feishu.cn/open-apis/bot" in node.value:
+                raise ValueError("private source setting")
+
+
 def assemble(source, scenario, token):
     if not re.fullmatch("jq93[a-f0-9]{32}", token):
         raise ValueError("invalid shared token")
@@ -39,6 +57,7 @@ def assemble(source, scenario, token):
     modules = spec["modules"]
     for name in spec["order"]:
         tree = ast.parse(modules[name])
+        inspect_module(tree, config)
         lines = []
         imported = set()
         for item in tree.body:
@@ -145,6 +164,9 @@ def verify_archived(proof, params, doc, raw):
     form = assemble(proof["source"], params, token)
     text = safe(raw, doc["code"]["path"]).read_text("utf8").strip()
     info = read(safe(raw, doc["code"]["params"]["path"]))["research_params"]
+    if (identity(proof["baseline"],params,proof["run"],proof["study"]) != token
+            or proof["receipt"] != doc["source"]["url"]):
+        raise ValueError("mixed execution or receipt")
     if (proof["offline"] is not False or doc["object"]["status"] != "done"
             or params != proof["scenario"] or proof["baseline"]["project_id"] != params["project_id"]
             or text != form["code"].strip() or digest(text) != proof["executed_sha256"]

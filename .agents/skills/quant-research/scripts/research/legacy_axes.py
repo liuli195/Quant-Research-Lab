@@ -4,6 +4,8 @@ def adapter(base):
         from .legacy_m09 import normalize
         return normalize, True
 
+    if base.get("project_id") not in {"strategy-001", "strategy-003"}:
+        raise ValueError("missing expansion declaration: use original baseline")
     def validate(row):
         args = row.get("parameters", {})
         if args.get("MinWeight", 0) > args.get("MaxWeight", 1):

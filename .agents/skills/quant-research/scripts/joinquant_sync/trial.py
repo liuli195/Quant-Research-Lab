@@ -105,8 +105,9 @@ class Trial:
                 raise ValueError("existing_run")
             if args.project:
                 from scripts.research import deployment
-                token = "jq93" + uuid.uuid4().hex
                 original, base, scenario = deployment.prepare(args.project,args.scenario)
+                base["nonce"] = uuid.uuid4().hex
+                token = deployment.identity(base,scenario,args.run,args.study)
                 form = deployment.assemble(original, scenario, token)
                 condition = deployment.condition(scenario)
             else:
@@ -169,7 +170,8 @@ class Trial:
             if file.resolve()!=file or file.read_bytes()!=self.form["code"].encode():
                 raise ValueError("strategy artifact changed")
             deployment.require_library(json.loads(plan["source"])["library"])
-            if (deployment.digest(plan["source"]) != plan["baseline"]["logic_sha256"]
+            if (deployment.identity(plan["baseline"],plan["scenario"],args.run,plan["study"]) != self.token
+                    or deployment.digest(plan["source"]) != plan["baseline"]["logic_sha256"]
                     or deployment.condition(plan["scenario"]) != plan["condition"]
                     or plan["baseline"]["project_id"] != plan["scenario"]["project_id"]
                     or deployment.assemble(plan["source"],plan["scenario"],self.token) != self.form):
@@ -192,7 +194,10 @@ class Trial:
                 and (self.out / "submit-intent.json").exists()
             ):
                 raise ValueError("already_requested_use_status")
-            self.name = read(self.out / "binding.json")["name"]
+            binding = read(self.out / "binding.json")
+            self.name = binding["name"]
+            if self.shared and binding.get("identity") != fingerprint([self.token,self.name]):
+                raise ValueError("mixed target")
             if args.target != self.name:
                 raise ValueError("wrong_target")
         if op == "create" and (self.out / "create-intent.json").exists():
@@ -293,7 +298,7 @@ class Trial:
         if len(tabs) != 1:
             raise ValueError("unconfirmed_created_editor")
         self.save("template.json", editor.read_form(tabs[0]))
-        self.save("binding.json", dict(name=self.name))
+        self.save("binding.json", dict(name=self.name, identity=fingerprint([self.token,self.name])))
         self.log(target=self.name)
 
     def save(self, name, value):
@@ -519,6 +524,8 @@ class Trial:
                       binding=fingerprint([url, self.token, recovered])))
         saved = read(self.out / "receipt.json")
         receipt = saved["url"]
+        if self.shared and receipt != item["detail_url"]:
+            raise ValueError("wrong history receipt")
         proof={key:plan[key] for key in ("study","run","source","baseline","scenario","token")}
         executed=hashlib.sha256(code.replace("\r\n","\n").strip().encode()).hexdigest()
         if saved.get("binding") != fingerprint([receipt, self.token, executed]):

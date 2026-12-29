@@ -100,6 +100,7 @@ def prepare(root, home, run, index):
 
 def test_source_deployment(tmp_path):
     home = setup_project(tmp_path)
+    configs = []
     for i, cap in enumerate((700000,1350000),1):
         run = "trial"+str(i)
         path = prepare(tmp_path,home,run,i)
@@ -107,16 +108,32 @@ def test_source_deployment(tmp_path):
         code = plan["form"]["code"]
         artifact = path.with_name("strategy.py")
         assert artifact.read_text("utf8") == code
+        loaded = subprocess.check_output([sys.executable,"-I","-B","-c",
+            "import sys,runpy,json;sys.path.insert(0,'joinquant/libraries');"
+            "d=runpy.run_path(sys.argv[1]);print(json.dumps(d['Settings'](d['SCENARIO']).data))",
+            str(artifact)], cwd=tmp_path)
+        actual = json.loads(loaded)
+        assert actual == plan["scenario"]
+        actual.pop("scenario_id")
+        assert actual["parameters"].pop("FacilityLimit") == cap
+        configs.append(actual)
         assert "import m09" not in code
         assert plan["scenario"]["parameters"]["FacilityLimit"] == cap
         assert plan["token"]+".jsonl" in code
         assert cli(tmp_path,"backtest","rehearse","--run",run)["offline"]
-        artifact.write_text(code+"# changed")
+        library = tmp_path/"joinquant/libraries/JQAuditLog.py"
+        library.rename(library.with_suffix(".bak"))
+        assert cli(tmp_path,"backtest","rehearse","--run",run,status=2)["reason"]
+        library.with_suffix(".bak").rename(library)
+        artifact.write_bytes((code+"# changed").encode())
         assert cli(tmp_path,"backtest","rehearse","--run",run,status=2)["reason"]
         artifact.write_bytes(code.encode())
         plan["scenario"]["parameters"]["FacilityLimit"] = 99
         path.write_text(json.dumps(plan))
         assert cli(tmp_path,"backtest","rehearse","--run",run,status=2)["reason"]
+
+
+    assert configs[0] == configs[1]
 
 
 def test_baseline_export():
@@ -129,3 +146,19 @@ def test_baseline_export():
     fields = cfg.describe()
     assert spec["fields"] == {"parameters."+n:[d["minimum"],d["maximum"]] for n,d in fields.items()}
     assert spec["units"] == {"parameters."+n:d["unit"] for n,d in fields.items()}
+
+
+def test_missing_rules_and_mixed_plan(tmp_path):
+    home = setup_project(tmp_path)
+    plan = prepare(tmp_path,home,"clean",1)
+    data = json.loads(plan.read_text("utf8"))
+    cli(tmp_path,"study","question","--id","second","--strategy","strategy-004","--text","other",entry=LOCAL)
+    plan.write_bytes(json.dumps(dict(data, study="second")).encode())
+    assert cli(tmp_path,"backtest","rehearse","--run","clean",status=2)["reason"]
+    cli(tmp_path,"expand","--baseline",tmp_path/"clean.json","--axis","parameters.FastWindow=[200]",entry=LOCAL,status=2)
+    src = home/"m09_joinquant.py"
+    original = src.read_text("utf8")
+    for n, line in enumerate(["API_KEY='sample'", "BACKTEST_NOTIFY: str = 'all'"]):
+        src.write_bytes((original+"\n"+line+"\n").encode())
+        assert cli(tmp_path,"backtest","prepare","--run","bad"+str(n),"--project",home/"deployment.json",
+                   "--scenario",tmp_path/"clean.json","--account","offline","--study","compare",status=2)["reason"]
