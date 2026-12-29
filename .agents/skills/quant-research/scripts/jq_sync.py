@@ -88,6 +88,7 @@ def build_parser() -> argparse.ArgumentParser:
     sync.add_argument("--target", required=True)
     sync.add_argument("--repository", default=".")
     sync.add_argument("--profile")
+    sync.add_argument("--execution",type=Path)
     sync.add_argument("--attribution-path", default="")
     sync.add_argument("--stage-only")
 
@@ -244,6 +245,7 @@ def main(argv: list[str] | None = None) -> int:
                     args.strategy,
                     args.target,
                     attribution_path=args.attribution_path,
+                    **({"execution":args.execution} if args.execution else {}),
                 )
         except AuthRequired:
             print(json.dumps({"status": "auth_required"}))
@@ -333,9 +335,14 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "query":
         path = Path(args.object)
         manifest = path / "manifest.json" if path.is_dir() else path
+        try:
+            rows = query_rows(manifest, args.dataset, args.limit, getattr(args, "offset", 0))
+        except IntegrityError as error:
+            print(json.dumps({"status":"integrity_failed","message":str(error)}))
+            return 3
         print(
             json.dumps(
-                query_rows(manifest, args.dataset, args.limit, getattr(args, "offset", 0)),
+                rows,
                 ensure_ascii=False,
                 default=str,
             )

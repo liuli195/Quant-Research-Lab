@@ -14,6 +14,12 @@ def digest(text):
     return hashlib.sha256(text.encode("utf8")).hexdigest()
 
 
+def folder_id(token):
+    if not re.fullmatch("jq93[a-f0-9]{32}",token):
+        raise ValueError("invalid project token")
+    return str(int(token[4:],16))
+
+
 def identity(base, scenario, run, study):
     values = [base, scenario, run, study]
     return "jq93"+digest(json.dumps(values, sort_keys=True))[:32]
@@ -160,6 +166,23 @@ def prepare(path, selected):
     return source, dict(project_id=project,logic_sha256=digest(source)), scenario
 
 
+def archive_target(proof, target, code):
+    token,params = proof["token"],proof["scenario"]
+    base = proof["baseline"]
+    expected = assemble(proof["source"],params,token)
+    if (proof["offline"] is not False or target["name"]!=proof["target"]
+            or not re.fullmatch(r"strategy-[0-9]{3,}",params["project_id"])
+            or base["project_id"]!=params["project_id"] or proof["ordinal"]!=target["page_ordinal"]
+            or proof["receipt"]!=target["detail_url"] or not proof["run"] or not proof["study"]
+            or not proof["receipt"].startswith("https://www.joinquant.com/algorithm/backtest/detail?backtestId=")
+            or identity(base,params,proof["run"],proof["study"])!=token
+            or digest(proof["source"])!=base["logic_sha256"]
+            or digest(code.strip())!=proof["executed_sha256"] or expected["code"].strip()!=code.strip()
+            or proof["receipt_binding"]!=digest(json.dumps([proof["receipt"],token,digest(code.strip())]))):
+        raise ValueError("wrong project execution")
+    return params["project_id"],folder_id(token)
+
+
 def verify_archived(proof, params, doc, raw):
     import gzip
     from .delivery import read, safe
@@ -168,17 +191,10 @@ def verify_archived(proof, params, doc, raw):
     form = assemble(proof["source"], params, token)
     text = safe(raw, doc["code"]["path"]).read_text("utf8").strip()
     info = read(safe(raw, doc["code"]["params"]["path"]))["research_params"]
-    if (identity(proof["baseline"],params,proof["run"],proof["study"]) != token
-            or proof["receipt"] != doc["source"]["url"]):
-        raise ValueError("mixed execution or receipt")
-    if (proof["offline"] is not False or doc["object"]["status"] != "done"
-            or params != proof["scenario"] or proof["baseline"]["project_id"] != params["project_id"]
-            or text != form["code"].strip() or digest(text) != proof["executed_sha256"]
-            or digest(proof["source"]) != proof["baseline"]["logic_sha256"]
-            or info["name"] != proof["target"] or doc["object"]["local_id"] != proof["ordinal"]
-            or not proof["run"] or not proof["study"]
-            or not proof["receipt"].startswith("https://www.joinquant.com/algorithm/backtest/detail?backtestId=")
-            or proof["receipt_binding"] != digest(json.dumps([proof["receipt"],token,digest(text)]))):
+    archive_target(proof,dict(name=info["name"],page_ordinal=doc["source"]["page_ordinal"],
+                              detail_url=doc["source"]["url"]),text)
+    if (doc["object"]["status"]!="done" or doc["object"]["local_id"]!=folder_id(token)
+            or proof["scenario"]!=params):
         raise ValueError("wrong deployment identity")
     for key in ("start_date", "end_date", "frequency", "capital"):
         actual = info["initial_cash" if key == "capital" else key]

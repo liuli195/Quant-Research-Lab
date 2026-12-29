@@ -51,3 +51,9 @@
 使用本地研究入口 expand（参数展开），指定 --baseline 任意路径及一个或多个 --axis。新配置由项目自行提供 project_id（项目名）、universe（资产列表）及 expansion（展开声明）。fields 按点分路径列出数字上下界，整数默认值只接受整数。constraints 必填，每项为左字段、比较符 < 或 <=、右字段或求和字段数组，无约束填空数组。pool 可选，声明允许的资产后才允许增删、替换、任选或指定整组。units 记录单位。旧输入由兼容层处理，禁止新增策略分支。
 
 以 joinquant/strategies/strategy-004/research 为例，读取 baseline.json，指定 --axis 'parameters.FacilityLimit=[700000,1350000]'，分别用 --select case-1 或 case-2 和 --out 新路径保存。先用 study question 登记对应项目，再用 jq_sync.py backtest prepare --project 项目下的deployment.json --scenario 所选文件 --study 研究编号 --account 显示名 --run 独立场次。与 --archive 互斥。读取 .local/backtest-场次/plan.json 和 strategy.py，用 backtest rehearse --run 同一场次断网演练。准备不创建线上文件。获授权后先核对研究空间 JQAuditLog.py 版本，日志须为本场独占的根目录空文件，禁止覆盖。飞书关闭，另行启用前须核对公共通知库及授权。
+
+## 004归档和对账
+
+只有线上操作另行获准、采集产生真实 execution.json（执行凭据）之后，才可在 sync-backtest（单场同步）原命令后加 --execution 本场凭据。核对名称、场次、来源、成品、远端编号和回执。独立策略副本的远端编号可能均为1，按日志标识的十六进制部分转换为十进制作为项目内归档编号，远端编号另存。旧模板继续按原方式同步。
+
+先用 verify --object 核验，再用 query --object 指定场次，--dataset 选择 results、balances、positions、orders（平台收益、余额、持仓、订单），或同名加 audit_ 前缀的策略分户表。audit_events 为原始事件，支持 --offset 和 --limit 分页。分析入口 analyze_quant_robustness.py parity --cloud 归档目录 --local 本地分户结果 --execution 执行凭据 --out 新报告文件。仅断网样例时用 --plan 准备记录代替 --execution，结果标为离线。核对首个差异和全量明细，注意报告中的平台与策略估值、日历来源、持仓、实际费用及策略估算成本分别核对。线上仍需核实平台数据权限、日历公告更新、真实成交及日志完整性、模拟发送时刻、实际运行时长。备份核实与清理各自沿用原权限。

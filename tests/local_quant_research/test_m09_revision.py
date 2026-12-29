@@ -536,17 +536,26 @@ def test_end_at_registration(allocation):
     assert cli(root,LOCAL,"guard-verify","--source",out)["verified"]
 
 
-def test_same_session_inputs(allocation,repo_root,monkeypatch):
+@pytest.mark.parametrize("tier",[1,2])
+def test_same_session_inputs(allocation,repo_root,monkeypatch,tier):
     import pandas as pd
     import shutil
     monkeypatch.syspath_prepend(str(repo_root/"tests/joinquant_sync"))
     from test_deploy import Platform, prepare, cli as command, LOCAL as entry
     root,_=allocation
+    copy=root/"tools"
+    shutil.copytree(repo_root/".agents/skills/quant-research",copy,ignore=shutil.ignore_patterns("__pycache__"))
+    import test_deploy
+    from functools import partial
+    command=partial(command,skill=copy)
+    monkeypatch.setattr(test_deploy,"cli",command)
     home=root/"joinquant/strategies/strategy-004/research"
     shutil.copytree(repo_root/"joinquant/libraries",root/"joinquant/libraries")
     (root/".local").mkdir(exist_ok=True)
     command(root,"study","question","--id","compare","--strategy","strategy-004","--text","compare",entry=entry)
-    file=prepare(root,home,"matching",1).with_name("strategy.py")
+    manifest=home/"deployment.json"
+    manifest.write_bytes(json.dumps(dict(json.loads(manifest.read_bytes()),end_date=START)).encode())
+    file=prepare(root,home,"matching",tier).with_name("strategy.py")
     frame=pd.read_csv(root/"prices.csv")
     for col in ("open","close","pre_close","high","low"):
         frame[col]=10.
@@ -582,3 +591,46 @@ def test_same_session_inputs(allocation,repo_root,monkeypatch):
     assert first["plan"]["orders"]==host.g.plan["orders"]
     assert first["orders"] and [(v["symbol"],v["qty"]) for v in first["orders"]]==[
         (o.security,o.signed) for o in host.orders.values()]
+
+    from test_m09_platform import archive_and_query
+    plan=file.with_name("plan.json")
+    prepared=json.loads(plan.read_bytes())
+    assert command(root,"backtest","rehearse","--run","matching")["offline"]
+    host.call(START,"15:30")
+    host.app["on_strategy_end"](host.context)
+    folder=home.parent/"backtests"/str(int(prepared["token"][4:],16))
+    from scripts.joinquant_sync import sync_pipeline as pipeline
+    from scripts.research.deployment import digest
+    target,browser,research=archive_and_query(repo_root,folder,host,host.log.encode(),["2023-12-29",START],prepared=prepared)
+    target.update(name="004-offline",aliases=["offline"])
+    monkeypatch.setattr(pipeline,"fetch_strategy_default_code",lambda *a:{})
+    monkeypatch.setattr(pipeline,"discover_history_targets",lambda *a:[dict(target)])
+    monkeypatch.setattr(pipeline,"fetch_backtest_browser_evidence",lambda *a:dict(browser))
+    monkeypatch.setattr(pipeline,"fetch_research_backtest",lambda *a,**k:dict(research))
+    # Synthetic transport evidence stays inside the fixture. Never invoke a browser.
+    proof={k:prepared[k] for k in ("study","run","source","baseline","scenario","token")}
+    sha=digest(browser["code"].strip())
+    proof.update(offline=False,ordinal="1",target=target["name"],receipt=target["detail_url"],executed_sha256=sha,
+                 receipt_binding=digest(json.dumps([target["detail_url"],proof["token"],sha])))
+    path=root/"fixture-proof.json"
+    path.write_bytes(json.dumps(proof).encode())
+    with pytest.raises(pipeline.IntegrityError):
+        pipeline.sync_selected_backtest(None,root,target["name"],"1")
+    assert not folder.exists()
+    result=pipeline.sync_selected_backtest(None,root,target["name"],"1",execution=path)
+    assert result["strategy_id"]=="strategy-004" and result["backtest_id"]==folder.name
+    command(root,"verify","--object",folder)
+    assert len(command(root,"query","--object",folder,"--dataset","audit_orders","--offset","1","--limit","1"))==1
+    report=command(root,"parity","--cloud",folder,"--local",out,"--plan",plan,
+                   "--out",root/"difference",entry="analyze_quant_robustness.py")
+    assert report["comparison"]["first"]["day"]==START
+    assert report["comparison"]["offline"]
+    assert not any(v["field"].startswith("platform.") for v in json.loads((root/"difference").read_bytes())["differences"])
+    assert report["comparison"]["first"]["field"].startswith("orders")
+    prepared["study"]="wrong"
+    plan.write_bytes(json.dumps(prepared).encode())
+    command(root,"parity","--cloud",folder,"--local",out,"--plan",plan,
+            "--out",root/"wrong",entry="analyze_quant_robustness.py",status=2)
+    data=next((folder/"raw").glob("attribution-log-*.jsonl.gz"))
+    data.write_bytes(data.read_bytes()[:-7])
+    command(root,"query","--object",folder,"--dataset","audit_events",status=3)

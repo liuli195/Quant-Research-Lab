@@ -44,11 +44,14 @@ def _parser() -> argparse.ArgumentParser:
     from quant_analysis.slices import register
     register(commands)
     parity = commands.add_parser("parity", help="核对正式回测与本地运行，输出差异证据")
+    proof = parity.add_mutually_exclusive_group()
+    proof.add_argument("--plan",type=Path)
+    proof.add_argument("--execution",type=Path)
     for key in ("cloud", "local", "out", "cloud-report", "local-report", "market"):
-        parity.add_argument("--" + key, type=Path, required=True)
+        parity.add_argument("--" + key, type=Path, required=key in {"cloud","local","out"})
     from scripts.research.parity import parity_action
     for side in ("cloud", "local"):
-        parity.add_argument("--" + side + "-sha256", required=True, help="对应分析命令返回的报告摘要")
+        parity.add_argument("--" + side + "-sha256", required=False, help="对应分析命令返回的报告摘要")
     parity.set_defaults(handler=parity_action)
     return parser
 

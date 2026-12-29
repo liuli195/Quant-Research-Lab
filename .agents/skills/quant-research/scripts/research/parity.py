@@ -251,7 +251,136 @@ def order_differences(errors):
     return dict(order_only=order_only, other_differences=len(errors) - len(order_only))
 
 
+def compare_deployment(args):
+    """One frozen execution and one local ledger. Never promote a rehearsal."""
+    import time
+    from scripts.joinquant_sync import backup, shared_log, query
+    from .guard_cli import verified
+    from .deployment import identity, assemble, verify_archived, folder_id
+    start = time.perf_counter()
+    offline = args.plan is not None
+    proof = read(args.plan or args.execution)
+    local = verified(args.local)
+    scenario = proof["scenario"]
+    token = proof["token"]
+    if local.get("kind")!="M09-accounts/4" or scenario!=local["config"]:
+        raise ValueError("wrong local ledger or scenario")
+    if token!=identity(proof["baseline"],scenario,proof["run"],proof["study"]):
+        raise ValueError("wrong run")
+    if (args.out.resolve().is_relative_to(args.cloud.resolve()) or args.out.exists()
+            or args.out.is_symlink()):
+        raise ValueError("output must be new and outside archive")
+    folder=args.cloud
+    if (folder.parent.name!="backtests" or folder.name!=folder_id(token)
+            or folder.parent.parent.name!=scenario["project_id"]):
+        raise ValueError("wrong project or archive number")
+    manifest=folder/"manifest.json"
+    doc=read(manifest)
+    info, raw, _ = backup.inspect(folder)
+    if not offline:
+        verify_archived(proof,scenario,doc,folder)
+    else:
+        from .deployment import digest
+        if (assemble(proof["source"],scenario,token)!=proof["form"]
+                or digest(proof["source"])!=proof["baseline"]["logic_sha256"]
+                or (folder/doc["code"]["path"]).read_text("utf8").strip()!=proof["form"]["code"].strip()):
+            raise ValueError("wrong rehearsal artifact")
+    rows=shared_log.restore_daily(raw)
+    if json.loads(json.loads(raw.splitlines()[0])["config_json"])!=scenario:
+        raise ValueError("audit config differs")
+    cloud=[e["payload"] for e in rows["events"] if e["event"]=="close"]
+    differences=[]
+    def compare(day,key,x,y):
+        if isinstance(x,dict) and isinstance(y,dict):
+            for name in sorted(x.keys()|y.keys()):
+                compare(day,key+"."+name,x.get(name,"<missing>"),y.get(name,"<missing>"))
+        elif isinstance(x,list) and isinstance(y,list):
+            if len(x)!=len(y):
+                compare(day,key+".count",len(x),len(y))
+            for i,(a,b) in enumerate(zip(x,y)):
+                compare(day,key+"["+str(i)+"]",a,b)
+        elif type(x) in (int,float) and type(y) in (int,float) and abs(x-y)<1e-8:
+            return
+        elif x!=y or type(x)!=type(y):
+            differences.append(dict(day=day,field=key,local=x,cloud=y))
+    for row in cloud:
+        if row["platform"]["verified"] is not True:
+            raise ValueError("unverified platform "+row["day"])
+    left={v["day"]:v for v in local["daily"]}
+    right={v["day"]:v for v in cloud}
+    if not left or list(left)!=sorted(left) or len(left)!=len(local["daily"]):
+        raise ValueError("invalid local dates")
+    for day in sorted(left.keys()|right.keys()):
+        if day not in left or day not in right:
+            compare(day,"present",day in left,day in right)
+            continue
+        for key in ("orders","account","plan","scheduled","value","weights","target","traded",
+                    "volatility","portfolio_vol","ma"+str(scenario["parameters"]["FastWindow"]),
+                    "ma"+str(scenario["parameters"]["SlowWindow"])):
+            compare(day,key,left[day].get(key),right[day].get(key))
+    import duckdb
+    from collections import defaultdict
+    platform = defaultdict(lambda:defaultdict(list))
+    with duckdb.connect(":memory:") as db:
+        views = query.open_views(manifest,db,manifest=doc)
+        for table in ("orders","positions","balances","results"):
+            if table not in views:
+                continue
+            cursor = db.execute("SELECT * FROM "+table)
+            keys = [col[0] for col in cursor.description]
+            for values in cursor.fetchall():
+                record = dict(zip(keys,values))
+                platform[str(record["time"])[:10]][table].append(record)
+    codes=scenario["universe"]
+    capital=json.loads(proof["source"])["settings"]["capital"]
+    for day,data in sorted(platform.items()):
+        event=right.get(day)
+        native=event["platform"] if event else dict(cash=float(capital),total_value=float(capital),
+                                                    quantities=[0]*len(codes),fees={})
+        balance,=data["balances"]
+        for name in ("total_value","cash"):
+            compare(day,"platform."+name,native[name],balance[name])
+        compare(day,"platform.returns",round(native["total_value"]/float(capital)-1,6),
+                round(data["results"][0]["returns"],6))
+        expected={s:[q,event["raw_quotes"][i][2]] for i,(s,q) in enumerate(zip(codes,native["quantities"])) if q}
+        positions={row["security"]:[row["amount"],row["price"]] for row in data["positions"] if row["amount"]}
+        compare(day,"platform.positions",expected,positions)
+        expected=[]
+        if event:
+            for (leg,oid),outcome in zip(event["requests"],event["outcomes"],strict=True):
+                if oid is not None:
+                    expected.append([leg["symbol"],"open" if leg["qty"]>0 else "close",abs(leg["qty"]),
+                                     outcome["filled"],native["fees"][str(oid)]])
+        actual=[[o["security"],o["action"],o["amount"],o["filled"],o["commission"]] for o in data["orders"]]
+        compare(day,"platform.orders",sorted(expected),sorted(actual))
+    differences.sort(key=lambda x:x["day"])
+    def stats(series):
+        peak,dd=1.,0.
+        annual={}
+        for row in series:
+            a=row["account"]
+            peak=max(peak,a["performance_value"])
+            dd=max(dd,1-a["performance_value"]/peak)
+            annual[row["day"][:4]]=dict(asof=row["day"],equity=a["equity"],
+                                        preserved=a["equity"]>=scenario["parameters"]["Own"])
+        return dict(annual=annual,drawdown=dd,**{k:a[k] for k in (
+            "performance_value","gross_annualized","net_annualized","protection_value","equity")})
+    result=dict(offline=offline,run=proof["run"],token=token,rows=info["rows"],
+                source=dict(local=str(args.local),cloud=str(folder),audit=info["sha256"]),
+                first=next(iter(differences),None),count=len(differences),strategy=stats(cloud),
+                local=stats(local["daily"]),seconds=time.perf_counter()-start)
+    save(args.out,dict(result,differences=differences))
+    return {"comparison":result,"out":str(args.out)}
+
+
 def parity_action(args):
+    options=[args.cloud_report,args.local_report,args.cloud_sha256,args.local_sha256,args.market]
+    if getattr(args,"plan",None) or getattr(args,"execution",None):
+        if any(options):
+            raise ValueError("choose one comparison mode")
+        return compare_deployment(args)
+    if not all(options):
+        raise ValueError("missing standard comparison inputs")
     from .market_data.storage import publish_directory
 
     import hashlib

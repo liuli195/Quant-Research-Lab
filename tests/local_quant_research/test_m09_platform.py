@@ -677,16 +677,28 @@ def archive_example(repo_root,monkeypatch,tmp_path,live=False,legacy=False,missi
     archive_and_query(repo_root,tmp_path,h,raw,(["2025-12-26"] if delayed else [])+["2025-12-29",day],live,legacy,missing_return)
 
 
-def archive_and_query(repo_root,tmp_path,h,raw,days,live=False,legacy=False,missing_return=False):
+def archive_and_query(repo_root,tmp_path,h,raw,days,live=False,legacy=False,missing_return=False,prepared=None):
     import json
     from scripts.joinquant_sync import shared_log, archive, sync_pipeline, query
     start,day=days[0],days[-1]
     code=(repo_root/"joinquant/strategies/strategy-004/research/m09_joinquant.py").read_text(encoding="utf8").replace("jq93UNSET.jsonl",h.g.audit_path)
+    if prepared:
+        code=prepared["form"]["code"]
     target=dict(status="done",page_ordinal="1",detail_url="https://www.joinquant.com/algorithm/backtest/detail?backtestId=offline",date_range=start+" "+day,fence=dict(before_sha256="a"*64,after_sha256="a"*64),collection_fence=dict(collection_before_sha256="b"*64,collection_after_sha256="b"*64))
     browser=dict(code=code,source_raw=code.encode(),official_summary=("day\n"+"".join(str(i+1)+"\n" for i in range(len(days)))).encode(),normal_log=b"",normal_log_status="complete",normal_log_rows=0,normal_log_raw_pages=[dict(offset=0,response=dict(data=dict(logArr=[])))])
     bundle=dict(params=dict(start_date=start,end_date=day),status="done",results=[dict(time=d,returns=0.) for d in days],
         balances=[dict(time=d,total_value=100.,cash=12.) for d in days],
         orders=[],positions=[],records=[],risk=dict(alpha=0.),period_risks={})
+    if prepared:
+        a=h.context.portfolio
+        bundle["params"].update(name="004-offline",initial_cash=2150000,frequency="day")
+        bundle["balances"]=[dict(time=start,total_value=2150000.,cash=2150000.),
+                            dict(time=day,total_value=a.total_value,cash=a.cash)]
+        bundle["results"][-1]["returns"]=a.total_value/2150000-1
+        bundle["positions"]=[dict(time=day,security=c,pindex=0,side="long",amount=v.total_amount,price=10.)
+                             for c,v in a.positions.items()]
+        bundle["orders"]=[dict(time=day,security=v.security,pindex=0,side="long",entrust_time=day,amount=v.amount,filled=v.filled,price=v.price,
+                               action="open",commission=v.commission) for v in h.orders.values()]
     if missing_return=="date":
         for i,record in enumerate(bundle["balances"]):
             record["time"]=start+" 15:0"+str(i)+":00"
@@ -720,6 +732,8 @@ def archive_and_query(repo_root,tmp_path,h,raw,days,live=False,legacy=False,miss
     fence=sync_pipeline._canonical_sha256(dict(pair,target=sync_pipeline._target_fingerprint(target)))
     target.update(fence=dict.fromkeys(target["fence"],fence),
                   collection_fence=dict.fromkeys(target["collection_fence"],sync_pipeline._canonical_sha256(pair)))
+    if prepared:
+        return target,browser,research
     manifest,_=sync_pipeline._build_backtest_batch(tmp_path,target,browser,research,archive.detect_attribution_writer(code))
     (tmp_path/"params.json").write_bytes((tmp_path/manifest["code"]["params"]["path"]).read_bytes())
     path=tmp_path/"manifest.json"
