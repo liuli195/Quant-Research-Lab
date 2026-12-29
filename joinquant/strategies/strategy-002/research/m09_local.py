@@ -119,7 +119,7 @@ def run(request):
 
 def execute(market, rows, ordinary, limits, cfg):
     """Use vectorbt's flexible order callback for multiple funding legs per symbol."""
-    from scripts.research.local_quant_research.vectorbt_runtime import vbt, nb, OrderStatus
+    from scripts.research.local_quant_research.vectorbt_runtime import vbt, nb, OrderStatus, shared_cash_order
     book = m09.Accounts(ordinary, limits, cfg, market.calendar)
     events = {}
     for j, rec, ex, pay, amount in market.claims:
@@ -164,18 +164,8 @@ def execute(market, rows, ordinary, limits, cfg):
         j = leg["j"]
         col = j + cfg.n*leg["owner"]
         extra = m09.extra_rate(j,leg["qty"]<0,cfg)
-        request = nb.order_nb(size=leg["qty"]/units[i,j],price=leg["price"]*units[i,j],
-                              fees=extra+cfg.Commission,allow_partial=True)
-        # Ask the engine for a non-persistent quote using the same shared
-        # wallet. A minimum commission can only reduce the affordable size.
-        if cfg.Minimum:
-            state = nb.ProcessOrderState(c.last_cash[c.group],c.last_position[col],c.last_debt[col],
-                                         c.last_free_cash[c.group],c.last_val_price[col],
-                                         c.last_value[c.group],-1,-1)
-            _,quote = nb.execute_order_nb(state,request)
-            if quote.status == OrderStatus.Filled and quote.size*quote.price*cfg.Commission < cfg.Minimum:
-                request = request._replace(fees=extra,fixed_fees=cfg.Minimum)
-        return col,request
+        return col,shared_cash_order(c,col,leg["qty"]/units[i,j],leg["price"]*units[i,j],
+                                     cfg.Commission,cfg.Minimum,extra)
 
     def fill(c):
         row = rows[c.i]

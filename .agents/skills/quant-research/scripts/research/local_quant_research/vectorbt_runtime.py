@@ -418,6 +418,26 @@ def _order_func_nb(c, orders):
     )
 
 
+def shared_cash_order(ctx, col, size, price, commission, minimum, extra_rate):
+    """Quote a flexible shared-wallet order without persisting a second fill."""
+    request = nb.order_nb(
+        size=size, price=price, fees=extra_rate + commission, allow_partial=True
+    )
+    if not minimum:
+        return request
+    state = nb.ProcessOrderState(
+        cash=ctx.last_cash[ctx.group], position=ctx.last_position[col],
+        debt=ctx.last_debt[col], free_cash=ctx.last_free_cash[ctx.group],
+        val_price=ctx.last_val_price[col], value=ctx.last_value[ctx.group],
+        oidx=-1, lidx=-1,
+    )
+    _, quote = nb.execute_order_nb(state, request)
+    # The minimum can only reduce the affordable quantity further.
+    if quote.status == OrderStatus.Filled and quote.size * quote.price * commission < minimum:
+        return request._replace(fees=extra_rate, fixed_fees=minimum)
+    return request
+
+
 def _as_numba_callback(callback: object) -> object:
     return callback if hasattr(callback, "py_func") else njit(callback)
 
