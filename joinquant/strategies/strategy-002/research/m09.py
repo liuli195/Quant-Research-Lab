@@ -483,7 +483,7 @@ def plan_sales_for_cash(account, book, bars, needed, orders):
         remaining = cash_only[j]//cfg.lots[j]
         cost = prices[j]*(1+cfg.Slippage)*cfg.lots[j]
         for owner in (ORDINARY,CREDIT):
-            take = min(remaining,int(wallets[owner]/cost))
+            take = min(remaining,int((wallets[owner]+1e-8)/cost))
             remaining -= take
             wallets[owner] -= take*cost
         if remaining:

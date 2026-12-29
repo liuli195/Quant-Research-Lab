@@ -108,16 +108,17 @@ def test_payment_and_lot_oracle(repo_root, monkeypatch):
                 assert (b.debt(),b.cash[1],b.paid[1],b.locked[1]) == (borrowed,cash,bill+10,100)
 
 
-def test_only_fee_missing(repo_root, monkeypatch):
-    host, day = opening(repo_root, monkeypatch, [1.]*6,[.18,.82,0,0,0,0],100,200)
+@pytest.mark.parametrize("price", [1.,1.1])
+def test_only_fee_missing(repo_root, monkeypatch, price):
+    host, day = opening(repo_root, monkeypatch, [price]+[1.]*5,[.2,.68,.12,0,0,0],round(price*100),200)
     host.g.cfg.Minimum = 5.
     host.g.book.pos[1][1] = 400
     host.call(day,"open")
     assert not any(o["qty"] < 0 for o in host.g.plan["orders"])
 
 
-@pytest.mark.parametrize("paused,expected", [(False,2),(True,1)])
-def test_merged_sales(repo_root,monkeypatch,paused,expected):
+@pytest.mark.parametrize("at_upper_limit,expected", [(False,2),(True,1)])
+def test_merged_sales(repo_root,monkeypatch,at_upper_limit,expected):
     host, day = opening(repo_root,monkeypatch,[1.]*6,[.5,.25,.25,0,0,0],0,1000)
     b = host.g.book
     b.cfg.Minimum = 5.
@@ -130,7 +131,7 @@ def test_merged_sales(repo_root,monkeypatch,paused,expected):
     bars = [[1.,1.,0,2.,.1] for _ in range(6)]
     # Sell two lots of each, but proceeds are 390 after fees.
     # A buy at the upper limit cannot be used for a round trip.
-    if paused:
+    if at_upper_limit:
         bars[2][3] = 1.
 
     orders,_,ok = host.app["m09"].attempt(b,bars,800)
