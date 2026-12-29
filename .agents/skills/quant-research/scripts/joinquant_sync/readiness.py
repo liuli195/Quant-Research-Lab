@@ -15,6 +15,11 @@ def direct_calls(func):
         nodes.extend(ast.iter_child_nodes(node))
 
 
+class IgnoreAnnotations(ast.NodeTransformer):
+    def visit_AnnAssign(self, node):
+        return node if node.value is not None else None
+
+
 def check(code):
     rows = {}
 
@@ -23,7 +28,7 @@ def check(code):
 
     try:
         compile(code, "<strategy>", "exec")
-        tree = ast.parse(code)
+        tree = IgnoreAnnotations().visit(ast.parse(code))
     except SyntaxError as error:
         mark("syntax", "failed", str(error), "修复后重新准备")
         return rows
@@ -60,8 +65,6 @@ def check(code):
                         for stmt in methods[name].body:
                             if (stmt.lineno, stmt.col_offset) >= (node.lineno, node.col_offset):
                                 break
-                            if isinstance(stmt, ast.AnnAssign) and stmt.value is None:
-                                continue
                             targets = (stmt.targets if isinstance(stmt, ast.Assign) else
                                        [stmt.target] if isinstance(stmt, ast.AnnAssign) and stmt.value else [])
                             if any(isinstance(x, ast.Name) and x.id == node.args[offset].id
