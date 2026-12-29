@@ -169,8 +169,12 @@ def test_budget_is_not_monotone(repo_root, monkeypatch, budget):
     highest = max(x for x in range(budget+1) if affordable(x) is not None)
     assert highest == {1250:1142,1500:1500,2500:2285}[budget]
     assert plan["original_budget"] == budget
-    check_both(host,day,repo_root,monkeypatch)
+    check_local_and_platform_orders(host,day,repo_root,monkeypatch)
     assert highest <= plan["budget"] < highest+1
+    if highest == budget:
+        assert plan["budget"] == budget
+    if budget == 2500:
+        assert [(o["j"],o["qty"]) for o in plan["orders"]] == [(1,100),(3,100),(2,200)]
     if highest < budget:
         import math
         above = math.nextafter(plan["budget"],math.inf)
@@ -180,7 +184,7 @@ def test_budget_is_not_monotone(repo_root, monkeypatch, budget):
             for j in (1,2,3)] == [100*n for n in affordable(highest)]
 
 
-def check_both(host,day,repo_root,monkeypatch):
+def check_local_and_platform_orders(host,day,repo_root,monkeypatch):
     import numpy as np
     from types import SimpleNamespace
     monkeypatch.syspath_prepend(str(repo_root/"joinquant/strategies/strategy-002/guard"))
@@ -204,7 +208,7 @@ def test_cash_only_target(repo_root,monkeypatch,cash,cap,expected):
     host,day = opening(repo_root,monkeypatch,[1.]*6,[1.,0,0,0,0,0],cash,cap,Own=cash,Margin=.25)
     host.call(day,"open")
     plan = host.g.plan
-    check_both(host,day,repo_root,monkeypatch)
+    check_local_and_platform_orders(host,day,repo_root,monkeypatch)
     assert plan["original_budget"] == 100
     assert sum(leg["qty"] for leg in plan["orders"]) == expected
     if not expected:
