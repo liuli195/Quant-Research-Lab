@@ -282,7 +282,7 @@ class Accounts:
         self.base = self.assets(self.open_prices)
 
     def begin(self, day, splits):
-        today = date.fromisoformat(day)
+        today = date(*map(int,day.split("-")))
         if self.last and today <= self.last:
             raise ValueError("non-increasing day")
         cursor = self.last or today
@@ -540,18 +540,58 @@ def plan_sales_for_cash(account, book, bars, needed, orders):
     discounts = [1-h for h in cfg.haircuts]
     rates = [d/(1+slip) if cfg.items[j]["finance"] else 0.
              for j,d in enumerate(discounts)]
-    thresholds = set([0.] + [r for r in rates if r <= cfg.Margin])
     room = book.capacity(prices,margin_only=True)*cfg.Margin
     loss = sum(p*q*d for p,q,d in zip(prices,needed,discounts))
+    # A sale in the ordinary wallet cannot fund the credit wallet. To
+    # reach a lower haircut the wallet first buys the cash-only lots,
+    # then the eligible lots in purchase order (including replacements).
+    # Either this prefix fits, or less than one more lot is left.
+    if (room != 0 and cfg.Margin >= 1 and nominal > cash and
+            (book.cash[0] or any(not o for j,o in possible))):
+        h = min(cfg.haircuts[j] for j,q in enumerate(cash_only) if q)
+        residual = book.cash[0]
+        prefix = set()
+        for j in purchase_order(book):
+            if cfg.haircuts[j] < h:
+                break
+            prefix.add(j)
+            value = units[j]*(1+slip)
+            residual = max(residual,value+charge(j,value,False,cfg))
+        # Outside the prefix assume even the entire holding could be
+        # sold. A lower haircut or leftover cash can benefit only this
+        # residual: extra unused cash raises borrowing by the same amount.
+        improvement = book.cash[0]
+        for j,o in possible:
+            if o == ORDINARY:
+                value = prices[j]*book.pos[o][j]
+                improvement += max(0.,cfg.haircuts[j]-h)*value
+                if j not in prefix:
+                    residual += value
+        improvement += (h-min(cfg.haircuts))*residual
+        if (cfg.Margin-max(rates))*(nominal*(1+slip)-cash) > room-loss+improvement+.001:
+            return None
+
     def bounds(group):
         # Each row bounds margin required after financing the final purchase.
         # Paying debt locks principal for the day. Never credit its reuse.
-        if (book.cash[ORDINARY] or any(o==ORDINARY for j,o in group)
-                or room <= 0 or cfg.Margin < 1 or nominal <= cash):
+        if room == 0 or cfg.Margin < 1 or nominal <= cash:
             return []
-        return [(cfg.Margin-r, room-loss+sum(p*q*(1+slip)*max(0.,rate-r)
-                                            for p,q,rate in zip(prices,needed,rates)),
-                 [(1+slip)*max(0.,rates[j]-r) for j,o in group]) for r in thresholds]
+        # Ordinary cash and new loans can each spare the discount on a
+        # purchase, but never both on the same lot. Price their combined
+        # relief at r, then add the possible excess once per security.
+        # Surplus cash costs at least as much in funding as it can save.
+        mixed = bool(book.cash[0] or any(not o for j,o in group))
+        relief = discounts if mixed else rates
+        result = []
+        for r in set(relief) | {0.}:
+            limit = room-loss+r*book.cash[0]+sum(
+                p*q*(1+slip)*max(0.,rate-r) for p,q,rate in zip(prices,needed,relief))
+            coeff = [(1+slip)*max(0.,relief[j]-r)+(0. if o else max(0.,r-discounts[j]))
+                     for j,o in group]
+            result.append((cfg.Margin-r,limit,coeff,r if mixed else 1.))
+        if mixed:
+            result.append((cfg.Margin-max(rates),room-loss+improvement,[0.]*len(group),0.))
+        return result
 
     offsets = [sum(discounts[j]*min(x[1],prices[j]*x[2])
                    for x in book.loans if x[0]==j) for j in range(cfg.n)]
@@ -638,9 +678,9 @@ def plan_sales_for_cash(account, book, bars, needed, orders):
             # Repaid loans lose the discount relief on their financed lots.
             offset = sum(offsets[k[0]] for k,x,d in zip(group,amounts,owed)
                          if d and proceeds(k,x) >= d+bill+.001)
-            if any(factor*funding+costs+slip*nominal+offset > limit+sum(
+            if any(factor*funding+fraction*(costs+slip*nominal)+offset > limit+sum(
                     c*v*h for c,v,h in zip(coeff,values,hi))+.001
-                   for factor,limit,coeff in rows):
+                   for factor,limit,coeff,fraction in rows):
                 continue
             if lo != hi:
                 i = max(range(len(group)), key=lambda k: (hi[k]-lo[k])*values[k])
@@ -796,9 +836,24 @@ def plan(account, bars, scheduled):
         plan["unspent"] = ("blocked" if plan["blocked"] else "funding" if plan.get("reduced_by") or plan.get("funding_gap")
                            else "target_or_lot")
     account.deferred = weekly and plan["reason"] == "maturity"
+    if plan["reason"] == "rebalance" and (action == "restore" or account.retry):
+        plan["recovery"] = True
     if plan["reason"] != "maturity":
-        account.retry = bool(plan["blocked"] and (action == "restore" or account.retry))
+        account.retry = bool(plan.get("recovery") and plan["blocked"])
     return plan
+
+
+def independent_sale(book, orders, leg):
+    """After shortfall never submit a round-trip sale or spend pending cash."""
+    j,owner = leg["j"],leg["owner"]
+    return (leg["qty"] < 0 and book.pos[owner][j] >= -leg["qty"]
+            and leg["amount"]+book.cash[owner] >= leg["fee"]
+            and not any(x["j"]==j and x["qty"]>0 for x in orders))
+
+
+def reconcile_recovery(book, plan, rejected):
+    if plan.get("recovery") and rejected:
+        book.retry = True
 
 
 METHODS = {"sell":"卖出", "repay":"卖券还款", "ordinary":"现金买入",

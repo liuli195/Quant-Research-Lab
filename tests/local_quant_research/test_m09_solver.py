@@ -215,3 +215,115 @@ def test_cash_only_target(repo_root,monkeypatch,cash,cap,expected):
         assert plan["unspent"] == "funding" and plan["budget"] < 100
     else:
         assert plan["budget"] == 100 and "reduced_by" not in plan
+
+
+def test_old_runtime_calendar(repo_root,monkeypatch):
+    import datetime
+    host = Host(repo_root,monkeypatch)
+    # Python 3.6 only provides the numeric date constructor.
+    monkeypatch.setattr(host.app["m09"], "date", lambda y,m,d: datetime.date(y,m,d))
+    host.prepare("2025-12-30")
+    host.call("2025-12-30","open")
+    assert host.orders
+
+
+@pytest.mark.parametrize("action",["reject","partial","delayed"])
+def test_repeat_recovery(repo_root,monkeypatch,action):
+    host = Host(repo_root,monkeypatch)
+    host.prepare("2026-01-06")
+    host.g.book.guard.action = "restore"
+    host.g.weekly = [0,.5,.5,0,0,0]
+    api = host.callbacks["open"].__globals__
+    for day in ("2026-01-06","2026-01-07"):
+        def limited(symbol,qty):
+            if action == "reject":
+                return None
+            result = host.order(symbol,qty)
+            result.filled = 0 if action == "delayed" else 100
+            return result
+        api["order"] = limited
+        host.call(day,"open")
+        if action == "delayed":
+            last = host.orders[len(host.orders)]
+            last.filled = last.amount
+        host.call(day,"15:30")
+        assert host.g.book.retry
+        assert len(host.g.last_row["orders"]) == int(action != "reject")
+    api["order"] = host.order
+    peak = host.g.book.guard.peak
+    host.call("2026-01-08","open")
+    host.call("2026-01-08","15:30")
+    assert host.g.last_row["orders"] and not host.g.book.retry
+    if action != "reject":
+        assert host.g.book.guard.peak == peak
+
+
+@pytest.mark.parametrize("reject",[True,False])
+@pytest.mark.parametrize("recover",[True,False])
+def test_local_shortfall(repo_root,monkeypatch,reject,recover):
+    import numpy as np
+    from types import SimpleNamespace
+    from scripts.research.local_quant_research.vectorbt_runtime import nb
+    host = Host(repo_root,monkeypatch)
+    monkeypatch.syspath_prepend(str(repo_root/"joinquant/strategies/strategy-002/guard"))
+    import m09_local
+    m = host.app["m09"]
+    dates = ("2026-01-05","2026-01-06","2026-01-07","2026-01-08")
+    market = SimpleNamespace(calendar=dates,start=1,claims=[],units=np.ones((3,6)),
+                             prior=[10.]*6,first_split=[1.]*6,
+                             bars=np.array([[[10.,10.,0.,11.,9.]]*6]*3))
+    initial = [0,.5,.5,0,0,0]
+    schedule = [initial,None if recover else [0,0,0,1.,0,0],None]
+    rows = [dict(day=d,scheduled=w) for d,w in zip(dates[1:],schedule,strict=True)]
+    monkeypatch.setattr(m09_local,"selected_market",lambda *_:(market,rows))
+    class Seed(m.Accounts):
+        def __init__(self,*args,**kwargs):
+            super().__init__(*args,**kwargs)
+            if recover:
+                self.guard.action = "restore"
+    monkeypatch.setattr(m,"Accounts",Seed)
+    original = nb.order_nb
+    changed = False
+    def interrupt(**kwargs):
+        nonlocal changed
+        if not changed and kwargs["size"] == (500 if recover else -500):
+            changed = True
+            kwargs["size"] = 0 if reject else kwargs["size"]/5
+        return original(**kwargs)
+    monkeypatch.setattr(nb,"order_nb",interrupt)
+    scenario = dict(parameters=dict(Own=10000,Bank=0,FacilityLimit=0,Commission=0,
+                                    Minimum=0,Slippage=0))
+    actual = m09_local.run(dict(m09="accounts",snapshot="isolated",start=dates[1],until=dates[-1],
+                           scenario=scenario,ordinary=None,limits={}))["daily"]
+    assert changed
+    if recover:
+        assert actual[1]["orders"]
+        assert actual[1]["account"]["positions"][1][1:3] == [500,500]
+        assert not actual[2]["orders"]
+    else:
+        assert actual[1]["orders"][-1]["j"] == 2
+        assert all(o["qty"]<0 for o in actual[1]["orders"])
+
+    # Replay the same external execution reports through the platform.
+    api = host.callbacks["open"].__globals__
+    api["SCENARIO"] = scenario
+    host.app["initialize"](host.context)
+    host.prepare(dates[1])
+    interrupted = False
+    def platform_order(symbol,qty):
+        nonlocal interrupted
+        if not interrupted and qty == (500 if recover else -500):
+            interrupted = True
+            if reject:
+                return None
+            result = host.order(symbol,qty)
+            result.filled = 100
+            return result
+        return host.order(symbol,qty)
+    api["order"] = platform_order
+    for row in actual:
+        host.g.weekly = row["scheduled"]
+        host.call(row["day"],"open")
+        host.call(row["day"],"15:30")
+        for field in ("orders","rejected","account","plan"):
+            assert host.g.last_row[field] == row[field], (row["day"],field)

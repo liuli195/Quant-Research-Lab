@@ -68,7 +68,7 @@ def prices(days):
     data = data.copy()
     data["time"] = pd.to_datetime(data.time).dt.strftime("%Y-%m-%d")
     frame = data.set_index(["time","code"]).reindex(pd.MultiIndex.from_product([days, g.cfg.codes]))
-    raw = frame[["pre_close","open","close","paused"]].to_numpy(dtype=float).reshape(len(days),g.cfg.n,4)
+    raw = np.asarray(frame[["pre_close","open","close","paused"]],dtype=float).reshape(len(days),g.cfg.n,4)
     if not np.isfinite(raw).all() or raw[:,:,:3].min() <= 0:
         raise ValueError("incomplete M09 close")
     return raw
@@ -166,6 +166,9 @@ def on_open(context):
     g.shortage = False
     audit_event("open", context, dict(day=day, opening=bars, plan=plan))
     for leg in plan["orders"]:
+        if shortfall and not m09.independent_sale(available,plan["orders"],leg):
+            g.requests.append((leg, None))
+            continue
         if leg["qty"] > 0:
             required = leg["amount"] + leg["fee"]
             if leg["method"] == "finance":
@@ -178,6 +181,7 @@ def on_open(context):
                 g.shortage = True
                 shortfall = True
             if shortfall or not funded:
+                shortfall = True
                 g.requests.append((leg, None))
                 continue
         result = order(leg["symbol"], leg["qty"])
@@ -231,8 +235,7 @@ def on_close(context):
     book = deepcopy(g.book)
     for leg in fills:
         book.fill(leg)
-    if rejected and book.guard.action == "restore":
-        book.retry = True
+    m09.reconcile_recovery(book,g.plan,rejected)
     signal = observe(day, bars)
     claims = [(g.cfg.codes.index(j), ex, pay, amount) for j, rec, ex, pay, amount in DIVIDENDS
               if rec == day and j in g.cfg.codes]

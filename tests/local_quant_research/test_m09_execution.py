@@ -196,7 +196,10 @@ def test_same_market(market, repo_root, monkeypatch,ceiling):
     import pandas as pd
     from test_m09_platform import Host
     root, source = market
+    from time import perf_counter
+    created = perf_counter()
     host = Host(repo_root, monkeypatch)
+    startup = perf_counter()-created
     base = root/"inputs/base.json"
     base.parent.mkdir(exist_ok=True)
     base.write_text(json.dumps(dict(project_id="m09")))
@@ -204,7 +207,9 @@ def test_same_market(market, repo_root, monkeypatch,ceiling):
     cli(root,LOCAL,"expand","--baseline",base,"--axis","parameters.FacilityLimit=[700000,1350000]",
         "--select","case-1" if ceiling==700000 else "case-2","--out",selected)
     host.callbacks["open"].__globals__["SCENARIO"] = json.loads(selected.read_bytes())
+    created = perf_counter()
     host.app["initialize"](host.context)
+    startup += perf_counter()-created
     data = pd.read_csv(root/"prices.csv", parse_dates=["date"]).rename(
         columns={"date":"time", "security":"code"})
     host.frame = data[data.code.isin(host.codes)]
@@ -230,12 +235,13 @@ def test_same_market(market, repo_root, monkeypatch,ceiling):
         return result
 
     host.callbacks["open"].__globals__["order"] = simulated
-    from time import perf_counter
     start=perf_counter()
-    cli(root,LOCAL,"guard-run","--snapshot",source,"--start",START,"--until","2026-05-29",
+    cli(root,LOCAL,"guard-run","--snapshot",source,"--start",START,"--until","2026-11-24",
         "--m09","--scenario",selected,"--out",root/"--m09.json")
     elapsed=perf_counter()-start
+    started_read = perf_counter()
     report=cli(root,LOCAL,"guard-read","--source",root/"--m09.json")
+    read = perf_counter()-started_read
     rows=report["daily"]
     assert report["kind"]=="M09-accounts/3"
     metrics=report["summary"]
@@ -293,6 +299,16 @@ def test_same_market(market, repo_root, monkeypatch,ceiling):
     from types import SimpleNamespace
     api["FeishuRelayTools"] = SimpleNamespace(report_signal_plan=lambda msg: delivered.append(msg) or True)
     from test_m09_platform import OfflineProfile
+    # Exercise actual disk appends and final reads in the isolated repository.
+    journal = root/"offline.jsonl"
+    journal.touch(exist_ok=False)
+    write = api["write_file"]
+    def append(path,text,append):
+        write(path,text,append)
+        with journal.open("a",encoding="utf8",newline="") as log:
+            log.write(text)
+    api["write_file"] = append
+    api["read_file"] = lambda path: journal.read_bytes().decode("utf8")
     profile=OfflineProfile(host)
     profile.start(START)
     previous_day = host.g.closed
@@ -345,7 +361,12 @@ def test_same_market(market, repo_root, monkeypatch,ceiling):
     # Platform settlement fixture is separate from the strategy account.
     host.context.portfolio=SimpleNamespace(total_value=100.,cash=12.)
     stats,tables=profile.finish()
-    print(json.dumps(dict(limit=ceiling,local=elapsed,verify=verify,offline=stats)))
+    assert journal.read_bytes() == host.files[host.g.audit_path].encode()
+    assert len(rows) >= 700
+    stats["startup"] = startup
+    print(json.dumps(dict(limit=ceiling,days=len(rows),local=elapsed+read,read=read,
+                          local_bytes=(root/"--m09.json").stat().st_size,verify=verify,
+                          platform=stats["total"]+startup,offline=stats)))
     for row,balance,result in zip(rows,tables["balances"],tables["results"],strict=True):
         account=row["account"]
         compare(balance["equity"],account["equity"],row["day"])

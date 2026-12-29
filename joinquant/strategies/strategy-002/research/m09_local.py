@@ -140,17 +140,24 @@ def execute(market, rows, ordinary, limits, cfg):
             book.begin(row["day"], split)
             row["plan"] = m09.plan(book, market.bars[i].tolist(), row["scheduled"])
             row["orders"] = []
+            row["rejected"] = []
         orders = row["plan"]["orders"]
-        if c.call_idx == len(orders) or row.get("stop") == c.call_idx:
+        index = c.call_idx+len(row.get("skipped",[]))
+        while (index < len(orders) and row["rejected"]
+               and not m09.independent_sale(book,orders,orders[index])):
+            row.setdefault("skipped",[]).append(index)
+            row["rejected"].append(orders[index]["symbol"])
+            index += 1
+        if index == len(orders):
             # The last, zero-value column books only net cash distributions and interest.
             copy = m09.deepcopy(book)
             delta = sum(x[2] for x in copy.settle(row["day"])) - (copy.paid[1]-row["previous_paid"])
             if abs(delta) > 1e-9:
                 return 2*cfg.n, nb.order_nb(size=1., price=1., fixed_fees=-1.-delta,
                                              allow_partial=False, raise_reject=True)
-        if c.call_idx >= len(orders) or "stop" in row:
+        if index >= len(orders):
             return -1, nb.NoOrder
-        leg = orders[c.call_idx]
+        leg = orders[index]
         j = leg["j"]
         return j + cfg.n*leg["owner"], nb.order_nb(
             size=leg["qty"]/units[i,j], price=leg["price"]*units[i,j],
@@ -160,15 +167,17 @@ def execute(market, rows, ordinary, limits, cfg):
         row = rows[c.i]
         if c.col == 2*cfg.n:
             return
-        leg = row["plan"]["orders"][c.call_idx].copy()
+        leg = row["plan"]["orders"][c.call_idx+len(row.get("skipped",[]))].copy()
         result = c.order_result
         if result.status != OrderStatus.Filled:
-            row.update(stop=c.call_idx+1, rejection=int(result.status_info))
+            row["rejected"].append(leg["symbol"])
+            row["rejection"] = int(result.status_info)
             return
         unit = units[c.i,leg["j"]]
         qty = int(round(result.size*unit)) * (1 if leg["qty"] > 0 else -1)
         if qty != leg["qty"]:
-            row.update(stop=c.call_idx+1, partial=True)
+            row["rejected"].append(leg["symbol"])
+            row["partial"] = True
         leg.update(qty=qty, amount=result.size*result.price, price=result.price/unit, fee=result.fees)
         book.fill(leg)
         row["orders"].append(leg)
@@ -180,6 +189,7 @@ def execute(market, rows, ordinary, limits, cfg):
         reserve = cfg.FacilityLimit-book.debt()
         pending = sum(x[2] for x in book.rights if x[0] > rows[i]["day"])
         ledger = c.last_value[0]-reserve+pending
+        m09.reconcile_recovery(book,rows[i]["plan"],rows[i]["rejected"])
         rows[i]["account"] = book.finish(market.bars[i,:,1].tolist(), rows[i], events.get(i, []), ledger)
         if abs(sum(book.cash)-(c.last_cash[0]-reserve)) > .005:
             raise ValueError("cash mismatch")

@@ -772,8 +772,11 @@ class OfflineProfile:
         self.days=[]
         self.stats=dict(writes=0,bytes=0,max_batch=0,write_seconds=0.,platform=0.,relay=0.)
         api=h.callbacks["open"].__globals__
-        def timed(fn,field):
+        self.stats["calls"] = {}
+        def timed(fn,field,name="notify"):
             def wrapped(*args,**kwargs):
+                calls = self.stats["calls"]
+                calls[name] = calls.get(name,0)+1
                 before=self.now()
                 result=fn(*args,**kwargs)
                 self.stats[field]+=self.now()-before
@@ -785,7 +788,7 @@ class OfflineProfile:
                 return result
             return wrapped
         for name in ("get_price","get_current_data","order","get_orders","read_file","write_file"):
-            api[name]=timed(api[name],"write_seconds" if name=="write_file" else "platform")
+            api[name]=timed(api[name],"write_seconds" if name=="write_file" else "platform",name)
         if api.get("BACKTEST_NOTIFY")=="all":
             api["FeishuRelayTools"]=NS(report_signal_plan=timed(api["FeishuRelayTools"].report_signal_plan,"relay"))
 
