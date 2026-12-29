@@ -654,7 +654,11 @@ def test_same_session_inputs(allocation,repo_root,monkeypatch,tier,request):
 
     command(root,"deliver","--source",folder,"--execution",path,"--config",root/"matching.json",
             "--out",root/"package",entry=entry)
-    assert len(command(root,"query","--object",folder,"--dataset","audit_orders","--offset","1","--limit","1"))==1
+    for table in ("orders","audit_orders"):
+        def page(offset,limit):
+            return command(root,"query","--object",folder,"--dataset",table,"--offset",offset,"--limit",limit)
+        first_two=page(0,2)
+        assert len(first_two)==2 and first_two[0]!=first_two[1] and page(1,1)==first_two[1:]
     report=command(root,"parity","--cloud",folder,"--local",out,"--plan",plan,
                    "--out",root/"difference",entry="analyze_quant_robustness.py")
 
@@ -668,7 +672,32 @@ def test_same_session_inputs(allocation,repo_root,monkeypatch,tier,request):
     command(root,"parity","--cloud",folder,"--local",out,"--plan",plan,
             "--out",root/"wrong",entry="analyze_quant_robustness.py",status=2)
     assert json.loads((root/"wrong").read_bytes())["first"]["reason"]=="wrong run"
-    assert len(command(root,"query","--object",folder,"--dataset","orders","--offset","1","--limit","1"))==1
+    def failed(name):
+        command(root,"parity","--cloud",folder,"--local",out,"--execution",path,
+                "--out",root/name,entry="analyze_quant_robustness.py",status=2)
+        return json.loads((root/name).read_bytes())["first"]
+    path.write_bytes(json.dumps(dict(proof,ordinal="2")).encode())
+    wrong=failed("ordinal")
+    assert (wrong["field"],wrong["expected"],wrong["actual"])==("source.page_ordinal","2","1")
+    path.write_bytes(json.dumps(proof).encode())
+    from scripts.joinquant_sync import backup
+    from scripts.research.parity import evidence_failure
+    dates=["2023-12-29",START]
+    with monkeypatch.context() as check:
+        check.setattr(backup,"_daily",lambda *args:dates[:1])
+        with pytest.raises(backup.CoverageError) as failure:
+            backup.inspect(folder)
+        first=evidence_failure(None,failure.value)
+        assert first["day"]==first["expected"]==START and first["actual"] is None
+    raw=folder/"manifest.json"
+    original=raw.read_bytes()
+    doc=json.loads(original)
+    doc["datasets"]["orders"]["pagination"]["terminal"]=False
+    raw.write_bytes(json.dumps(doc).encode())
+    missing=failed("missing")
+    assert missing["field"]=="orders.pagination.terminal" and missing["expected"] and not missing["actual"]
+    assert missing["day"] is None and missing["date_reason"]
+    raw.write_bytes(original)
     data=next((folder/"raw").glob("attribution-log-*.jsonl.gz"))
     data.write_bytes(data.read_bytes()[:-7])
     command(root,"query","--object",folder,"--dataset","audit_events",status=3)

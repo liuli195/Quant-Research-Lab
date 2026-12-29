@@ -413,11 +413,16 @@ def compare_deployment(args):
     return {"comparison":result,"out":str(args.out)}
 
 
-def evidence_failure(args,reason):
+def evidence_failure(args,error):
+    from scripts.joinquant_sync.backup import CoverageError
+    reason=str(error)
+    if isinstance(error,CoverageError):
+        return dict(error.difference,reason=reason)
     from .deployment import identity, folder_id
     from .delivery import safe, sha
     from scripts.joinquant_sync.archive import _manifest_references
-    first=dict(day=None,field="evidence",reason=reason,expected="verified",actual="unverified")
+    first=dict(day=None,field="evidence",reason=reason,expected="verified",actual="unverified",
+               date_reason="场次或文件完整性未通过，无法由该证据确定首个受影响交易日")
     try:
         data=read(args.plan or args.execution)
         token=identity(data["baseline"],data["scenario"],data["run"],data["study"])
@@ -428,6 +433,16 @@ def evidence_failure(args,reason):
                          actual=[args.cloud.parent.parent.name,args.cloud.name])
         else:
             doc=read(safe(args.cloud,"manifest.json"))
+            for key,name in (("ordinal","page_ordinal"),("receipt","url")):
+                if args.execution and data[key]!=doc["source"][name]:
+                    return dict(first,field="source."+name,expected=data[key],actual=doc["source"][name])
+            for name in ("results","balances","positions","orders","normal_log"):
+                dataset=doc["datasets"][name]
+                page=dataset.get("pagination") or {}
+                if page.get("terminal") is not True and dataset["status"]=="complete":
+                    return dict(first,field=name+".pagination.terminal",expected=True,actual=page.get("terminal"))
+                if name!="normal_log" and page.get("source")!="get_backtest."+name:
+                    return dict(first,field=name+".pagination.source",expected="get_backtest."+name,actual=page.get("source"))
             for path,expected in _manifest_references(doc).items():
                 file=safe(args.cloud,path)
                 actual=sha(file) if file.is_file() else None
@@ -453,7 +468,7 @@ def parity_action(args):
             return compare_deployment(args)
         except Exception as exc:
             if not args.out.exists():
-                first=evidence_failure(args,str(exc))
+                first=evidence_failure(args,exc)
                 save(args.out,dict(status="unverified",source=sources,first=first))
             raise ValueError(str(exc)) from exc
     if not all(options):

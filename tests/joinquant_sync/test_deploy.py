@@ -196,7 +196,8 @@ class Platform:
         stock=NS(kind="stock",code=Column(),implementation_pub_date=Column())
         monkeypatch.setitem(sys.modules,"jqdata",NS(query=Query,finance=NS(FUND_DIVIDEND=fund,STK_XR_XD=stock,run_query=read)))
         self.price = {("2023-07-21","600900.XSHG"):dict(pre_close=9.15)}
-        self.api = dict(g=self.g,set_option=lambda *a:None,run_daily=lambda f,time,**k:self.callbacks.update({time:f}),
+        self.profiles=[]
+        self.api = dict(g=self.g,enable_profile=lambda:self.profiles.append(True),set_option=lambda *a:None,run_daily=lambda f,time,**k:self.callbacks.update({time:f}),
             get_all_trade_days=lambda:self.days+self.future,
             get_price=self.prices, get_current_data=lambda:{s:NS(day_open=10.,high_limit=11.,low_limit=9.,paused=False)
                                                             for s in self.g.cfg.codes},
@@ -205,6 +206,7 @@ class Platform:
             read_file=lambda path:self.log,write_file=self.write)
         self.app = runpy.run_path(str(file),init_globals=self.api)
         self.app["initialize"](self.context)
+        assert self.profiles==[True]
 
     def write(self,path,line,append):
         assert append and path==self.app["JQ_AUTO_AUDIT_PATH"]

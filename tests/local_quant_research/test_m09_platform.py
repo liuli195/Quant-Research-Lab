@@ -43,6 +43,7 @@ class Host:
         self.frame = pd.DataFrame([dict(time=d, code=s, open=10., close=10., pre_close=10.,
                                         paused=0, high_limit=11., low_limit=9.)
                                    for d in self.dates for s in self.codes])
+        self.app["initialize"].__globals__["enable_profile"]=lambda:pytest.fail("simulation profiling")
         self.app["initialize"](self.context)
 
     def prepare(self, start):
