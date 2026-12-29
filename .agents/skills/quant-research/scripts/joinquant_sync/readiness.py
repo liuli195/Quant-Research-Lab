@@ -60,6 +60,8 @@ def check(code):
                         for stmt in methods[name].body:
                             if (stmt.lineno, stmt.col_offset) >= (node.lineno, node.col_offset):
                                 break
+                            if isinstance(stmt, ast.AnnAssign) and stmt.value is None:
+                                continue
                             targets = (stmt.targets if isinstance(stmt, ast.Assign) else
                                        [stmt.target] if isinstance(stmt, ast.AnnAssign) and stmt.value else [])
                             if any(isinstance(x, ast.Name) and x.id == node.args[offset].id

@@ -39,9 +39,10 @@ def test_readiness(tmp_path):
         cli(tmp_path, "backtest", "check", "--source", bad, status=2)
     bad.write_text(source.replace("    write_file(path,", '    path = "other"\n    write_file(path,'), "utf8")
     cli(tmp_path, "backtest", "check", "--source", bad, status=2)
-    for assignment in ['path: str = "other"; ', 'path = "other"; ']:
+    for assignment in ['path = "other"; path: str; ', 'path: str = "other"; ', 'path = "other"; ']:
         bad.write_text(source.replace("    write_file(path,", '    '+assignment+'write_file(path,'), "utf8")
-        cli(tmp_path, "backtest", "check", "--source", bad, status=2)
+        result = cli(tmp_path, "backtest", "check", "--source", bad, status=2)
+        assert result["checks"]["audit"]["evidence"] == "wrong log destination"
     failed = cli(tmp_path, "backtest", "prepare", "--run", "bad", "--archive",
                  tmp_path/"audit-missing", "--study", "a", "--account", "b", status=2)
     assert failed["next"] == failed["checks"]["inputs"]["next"]
