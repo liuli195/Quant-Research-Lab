@@ -1,0 +1,52 @@
+"""Static evidence never substitutes for runtime observations."""
+import ast
+
+from .archive import detect_attribution_writer
+
+
+def check(code):
+    rows = {}
+
+    def mark(key, status, evidence, action):
+        rows[key] = dict(status=status, evidence=evidence, next=action)
+
+    try:
+        compile(code, "<strategy>", "exec")
+        tree = ast.parse(code)
+    except SyntaxError as error:
+        mark("syntax", "failed", str(error), "修复后重新准备")
+        return rows
+    mark("syntax", "verified", "本地编译通过", "另验平台版本")
+    names = {node.name for node in tree.body if isinstance(node, ast.FunctionDef)}
+    mark("entry", "verified" if "initialize" in names else "failed",
+         sorted(names & {"initialize", "on_strategy_end"}), "核对聚宽入口")
+    try:
+        writer = detect_attribution_writer(code)
+        path = writer.get("path")
+        calls = {node.func.id for node in ast.walk(tree)
+                 if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)}
+        ok = path and "UNSET" not in path and "audit_event" in names and "write_file" in calls
+        mark("audit", "verified" if ok else "failed", path or "缺日志声明", "核对独立文件及完整回放")
+    except (ValueError, RuntimeError) as exc:
+        writer = {}
+        mark("audit", "failed", str(exc), "修复日志声明")
+    native = (writer.get("shared") or {}).get("JQ_NATIVE_AUDIT")
+    if native:
+        mark("ledger", "pending", native, "逐日核对分户和平台账")
+    else:
+        mark("ledger", "not_applicable", "未声明分户日志协议", "仅核对适用的账户记录")
+    for key, action in (
+        ("inputs", "核对核心来源、参数场景及成品摘要"),
+        ("market", "核对预热、行情截止、交易日历与动态权益"),
+        ("timing", "核对周末、首单、延迟模拟及重启"),
+        ("fills", "对照委托、逐笔成交、真实持仓和现金"),
+        ("notice", "核对开关、时效和通知留档，禁止无授权外发"),
+        ("platform", "另行授权后确认公共库、权限、运行耗时与回读"),
+        ("archive", "核验日志、四表和双端首个差异"),
+    ):
+        mark(key, "pending", "单份源码无法证明", action)
+    return rows
+
+
+def blocked(rows):
+    return any(row["status"] == "failed" for row in rows.values())

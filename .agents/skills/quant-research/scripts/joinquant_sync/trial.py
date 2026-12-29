@@ -10,7 +10,7 @@ import uuid
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import backtest_editor as editor, rehearsal
+from . import backtest_editor as editor, rehearsal, readiness
 from .archive import object_lock, detect_attribution_writer
 from .browser import (
     open_authenticated_context,
@@ -28,6 +28,7 @@ REMOTE = ("preflight", "create", "inspect", "upload", "submit", "status", "colle
 def register(commands):
     p = commands.add_parser("backtest", help="独立回测，默认离线，线上须明确授权")
     sub = p.add_subparsers(dest="operation", required=True)
+    sub.add_parser("check", help="仅离线检查策略文件").add_argument("--source", type=Path, required=True)
     for op in ("prepare", "rehearse", *REMOTE):
         a = sub.add_parser(op)
         a.add_argument("--run", required=True)
@@ -45,6 +46,10 @@ def register(commands):
 
 def run(args, profile):
     try:
+        if args.operation == "check":
+            checks = readiness.check(args.source.read_text(encoding="utf-8-sig"))
+            print(json.dumps(dict(offline=True, checks=checks), ensure_ascii=False))
+            return 2 if readiness.blocked(checks) else 0
         rehearsal.journal(args.run)
         out = rehearsal.LOCAL / ("backtest-" + args.run)
         if out.resolve() != out.absolute() or (out / ".sync.lock").is_symlink():
@@ -91,10 +96,14 @@ class Trial:
             require_study(rehearsal.LOCAL, args.study, base["project_id"])
             if args.archive.parents[1].name!=base["project_id"]:
                 raise ValueError("baseline_project_mismatch")
+            checks = readiness.check(form["code"])
+            if readiness.blocked(checks):
+                raise ValueError("readiness_failed:" + ",".join(
+                    key for key, item in checks.items() if item["status"] == "failed"))
             self.save(
                 "plan.json",
                 dict(
-                    run=args.run,
+                    checks=checks, run=args.run,
                     study=args.study,
                     account=args.account,
                     archive=str(args.archive.resolve()),

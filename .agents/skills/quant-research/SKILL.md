@@ -5,6 +5,8 @@ description: Use when 用户或 Agent 需要行情导入与选版、参数展开
 
 # 量化研究
 
+新策略、双端适配和发布先按[开发与部署清单](references/strategy.md)执行。只检查成品用 `scripts/jq_sync.py backtest check --source 文件`，不会上传或回测。
+
 按需选择 [本地研究和行情](references/local.md)、[分析](references/analysis.md) 或下方聚宽命令。[迁移表](references/commands.md) 列出入口。项目根默认为工作目录或安装本包的项目，可用环境变量 QUANT_PROJECT_ROOT 指定数据项目。所有线上动作必须另获批准。
 
 # 聚宽归档同步
