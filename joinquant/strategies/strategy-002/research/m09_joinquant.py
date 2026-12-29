@@ -37,6 +37,7 @@ def initialize(context):
         set_slippage(PriceRelatedSlippage(2*cfg.Slippage), type=asset)
     g.forecast = None
     g.sequence, g.sent, g.outbox = 0, set(), {}
+    g.audit_failed, g.audit_hash = False, b""
     g.audit_count, g.pending_bytes, g.pending, g.sessions = 0, 0, [], []
     g.book = m09.Accounts(None, LIMITS, cfg)
     g.index = m09.Index(cfg)
@@ -246,6 +247,14 @@ def on_close(context):
     forecast = m09.preview(book, signal, bars[:,2].tolist(), g.next_day, g.weekly, splits(g.next_day))
     g.last_row.update(preview=forecast, volatility=vol, portfolio_vol=risk,
                       scheduled=applied, quotes=bars.tolist(), requests=g.requests)
+    outcomes = []
+    for leg, identifier in g.requests:
+        result = statuses.get(identifier)
+        size = int(abs(result.filled)) if result else 0
+        outcomes.append(dict(order_id=identifier, requested=abs(leg["qty"]), filled=size,
+                             status=str(getattr(result,"status","unconfirmed")),
+                             reason=str(getattr(result,"message","")) if result else "no order id"))
+    g.last_row["outcomes"] = outcomes
     g.sessions.append(day)
     publish(context, g.last_row, statuses)
     flush(context)
@@ -274,8 +283,18 @@ def _append(context, event, **fields):
     path = g.audit_path
     fields.update(current_dt=str(context.current_dt), log_release=JQ_LOG_RELEASE,
                   library_sha256=JQ_LIBRARY_SHA)
-    g.audit_count = jq_logger.append_event(read_file, write_file, path, path[:-6],
-                                         g.audit_count, event, fields, g.live)
+    if g.audit_failed:
+        raise ValueError("audit append uncertain")
+    g.audit_failed = True
+
+    def capture(name, line, append):
+        import hashlib
+        g.audit_hash = hashlib.sha256(g.audit_hash+line.encode("utf8")).digest()
+        write_file(name, line, append=append)
+
+    g.audit_count = jq_logger.append_event(read_file, capture, path, path[:-6],
+                                         g.audit_count, event, fields, g.live or event == "run_end")
+    g.audit_failed = False
 
 
 def _start(context):
@@ -325,12 +344,20 @@ def audit_event(event, context, payload):
 
 
 def on_strategy_end(context):
-    if not g.audit_count or g.closed != str(context.current_dt.date()):
+    if g.audit_failed or not g.audit_count or g.closed != str(context.current_dt.date()):
         raise ValueError("missing final close")
     flush(context)
     start = bisect_right(g.calendar,g.prepared)
     if g.sessions != g.calendar[start:bisect_right(g.calendar,g.closed)]:
         raise ValueError("missing trading day")
+    import hashlib
+    raw = read_file(g.audit_path)
+    head = jq_logger.inspect_log(raw, g.audit_path[:-6])
+    digest = b""
+    for line in (raw if isinstance(raw,bytes) else raw.encode("utf8")).splitlines(True):
+        digest = hashlib.sha256(digest+line).digest()
+    if head != (g.audit_count,g.closed,False) or digest != g.audit_hash:
+        raise ValueError("audit readback mismatch")
     _append(context,"run_end",total_value=float(context.portfolio.total_value),
             cash=float(context.portfolio.cash), event_count=g.sequence, days=g.sessions)
 

@@ -140,11 +140,10 @@ def check_rows(raw, writer, start):
     if meta.get("JQ_NATIVE_AUDIT") == "M09/3":
         if live and json.loads(lines[0]).get("owner")!=writer.get("owner"):
             raise ValueError("simulation identity mismatch")
-        if json.loads(lines[-1])["event"] == "run_end":
-            try:
-                restore_daily(raw)
-            except (TypeError, KeyError, IndexError, ZeroDivisionError) as exc:
-                raise ValueError("invalid strategy data") from exc
+        try:
+            restore_daily(raw, active=live)
+        except (TypeError, KeyError, IndexError, ZeroDivisionError) as exc:
+            raise ValueError("invalid strategy data") from exc
     return start
 
 
@@ -182,17 +181,18 @@ def replay(raw, writer, start, end, final_balance=None):
     return restore_daily(raw)
 
 
-def restore_daily(raw):
+def restore_daily(raw, active=False):
     rows = [json.loads(x) for x in raw.splitlines()]
     first, last = rows[0], rows[-1]
-    if first.get("schema") != "M09/3" or last["event"] != "run_end" or not raw.endswith(b"\n"):
+    running = active and last["event"] != "run_end"
+    if first.get("schema") != "M09/3" or (not running and last["event"] != "run_end") or not raw.endswith(b"\n"):
         raise ValueError("incomplete daily log")
     cfg = json.loads(first["config_json"])
     codes = cfg["universe"]
     initial = cfg["parameters"]["Own"]
     events, results, balances, positions, orders = [], [], [], [], []
     opened, stamp = None, ""
-    for batch in rows[1:-1]:
+    for batch in rows[1:] if running else rows[1:-1]:
         if batch["event"] != "day" or not batch["data"].endswith("\n"):
             raise ValueError("missing daily batch")
         for line in batch["data"].splitlines():
@@ -227,9 +227,22 @@ def restore_daily(raw):
             results.append(dict(time=day, returns=net-1))
             balances.append(dict(time=day,total_value=account["assets"],net_value=net,
                                  equity=account["equity"],cash=cash,debt=account["debt"]))
-            for fill in body["orders"]:
-                orders.append(dict(fill,time=day,pindex=fill["owner"],security=fill["symbol"]))
-    if (not events or events[0]["event"]!="prepare" or opened or len(events)!=last["event_count"]
+            fills = iter(body["orders"])
+            for (leg, oid), outcome in zip(body["requests"],body["outcomes"],strict=True):
+                size = outcome["filled"]
+                fill = next(fills,None) if size else dict(qty=0,amount=0,fee=0,price=None)
+                if (not fill or oid != outcome["order_id"] or abs(leg["qty"]) != outcome["requested"]
+                        or abs(fill["qty"]) != size or size > outcome["requested"]
+                        or size and any(fill[k]!=leg[k] for k in ("owner","symbol","method"))):
+                    raise ValueError("order mismatch")
+                orders.append(dict(fill,**outcome,time=day,pindex=leg["owner"],security=leg["symbol"],
+                                   method=leg["method"],planned=leg))
+            if next(fills,None) is not None:
+                raise ValueError("unexpected fill")
+    if running:
+        if not events or events[0]["event"]!="prepare":
+            raise ValueError("missing prepare")
+    elif (not events or events[0]["event"]!="prepare" or opened or len(events)!=last["event_count"]
             or [x["time"] for x in results] != last["days"]
             or last["days"] != sorted(set(last["days"]))):
         raise ValueError("incomplete daily coverage")

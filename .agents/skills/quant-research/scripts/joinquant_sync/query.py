@@ -225,7 +225,7 @@ def query_rows(
             raw = stream.read()
         if hashlib.sha256(raw).hexdigest() != record["evidence"]["sha256"]:
             raise QueryError("changed audit")
-        return restore_daily(raw)[dataset[6:]][:limit]
+        return restore_daily(raw,active=manifest["object"]["status"]=="active")[dataset[6:]][:limit]
     import duckdb
 
     connection = duckdb.connect(":memory:")

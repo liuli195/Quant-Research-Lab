@@ -429,3 +429,70 @@ def test_archive_limits(repo_root,monkeypatch):
     with pytest.raises(ValueError):
         h.prepare("2025-12-30")
     assert h.files[h.g.audit_path] == old
+
+def test_replay_partial(repo_root,monkeypatch,tmp_path):
+    import json
+    from scripts.joinquant_sync import shared_log, archive, sync_pipeline, query
+    h=Host(repo_root,monkeypatch)
+    h.context.run_params.type="backtest"
+    h.prepare("2025-12-30")
+    day="2025-12-30"
+    h.call(day,"open")
+    h.orders[1].filled=0
+    h.orders[2].filled=100
+    h.call(day,"15:30")
+    raw=h.files[h.g.audit_path].encode()
+    rows=shared_log.restore_daily(raw,active=True)["orders"]
+    assert [r["filled"] for r in rows[:2]]==[0,100]
+    assert rows[1]["requested"]>100 and rows[1]["order_id"]==2
+    with pytest.raises(ValueError):
+        shared_log.restore_daily(raw.replace(b'\\"sequence\\": 0',b'\\"sequence\\": 9'),active=True)
+    h.context.portfolio=NS(total_value=100.,cash=12.)
+    h.app["on_strategy_end"](h.context)
+    raw=h.files[h.g.audit_path].encode()
+    code=(repo_root/"joinquant/strategies/strategy-002/research/m09_joinquant.py").read_text(encoding="utf8").replace("jq93UNSET.jsonl",h.g.audit_path)
+    start="2025-12-29"
+    target=dict(status="done",page_ordinal="1",detail_url="https://www.joinquant.com/algorithm/backtest/detail?backtestId=offline",date_range=start+" "+day,fence=dict(before_sha256="a"*64,after_sha256="a"*64),collection_fence=dict(collection_before_sha256="b"*64,collection_after_sha256="b"*64))
+    browser=dict(code=code,source_raw=code.encode(),official_summary=b"day\n1\n2\n",normal_log=b"",normal_log_status="complete",normal_log_rows=0,normal_log_raw_pages=[dict(offset=0,response=dict(data=dict(logArr=[])))])
+    bundle=dict(params={},status="done",results=[dict(time=d,returns=0.) for d in (start,day)],
+        balances=[dict(time=d,total_value=100.,cash=12.) for d in (start,day)],
+        orders=[],positions=[],records=[],risk=dict(alpha=0.),period_risks={})
+    bundle.update(metadata=dict(schema_version=1,extraction_method="joinquant_research_get_backtest",incremental_after={},transfer_modes=dict.fromkeys(bundle,"full")))
+    research=dict(bundle=bundle,raw=json.dumps(bundle).encode(),attribution=raw)
+    manifest,_=sync_pipeline._build_backtest_batch(tmp_path,target,browser,research,archive.detect_attribution_writer(code))
+    (tmp_path/"params.json").write_bytes((tmp_path/manifest["code"]["params"]["path"]).read_bytes())
+    path=tmp_path/"manifest.json"
+    path.write_text(json.dumps(manifest),encoding="utf8")
+    for key,values in shared_log.restore_daily(raw).items():
+        assert query.query_rows(path,"audit_"+key)==values
+
+
+def test_bad_write(repo_root,monkeypatch):
+    h=Host(repo_root,monkeypatch)
+    h.context.run_params.type="backtest"
+    h.prepare("2025-12-30")
+    h.call("2025-12-30","open")
+    h.call("2025-12-30","15:30")
+    h.context.portfolio=NS(total_value=100.,cash=12.)
+    h.files[h.g.audit_path]=h.files[h.g.audit_path].replace("prepare","changed")
+    with pytest.raises(ValueError):
+        h.app["on_strategy_end"](h.context)
+    assert "run_end" not in h.files[h.g.audit_path]
+
+def test_uncertain_append(repo_root,monkeypatch):
+    h=Host(repo_root,monkeypatch)
+    h.prepare("2025-12-30")
+    api=h.callbacks["open"].__globals__
+    count=[]
+    def broken(path,line,append):
+        count.append(path)
+        h.files[path]+=line
+        api["read_file"]=lambda path: ""
+        raise OSError("lost connection")
+    api["read_file"]=lambda path: "" if count else h.files[path]
+    api["write_file"]=broken
+    with pytest.raises(OSError):
+        h.call("2025-12-30","open")
+    with pytest.raises(ValueError):
+        api["flush"](h.context)
+    assert len(count)==1
