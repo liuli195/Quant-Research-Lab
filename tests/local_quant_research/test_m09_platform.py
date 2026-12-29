@@ -496,3 +496,33 @@ def test_uncertain_append(repo_root,monkeypatch):
     with pytest.raises(ValueError):
         api["flush"](h.context)
     assert len(count)==1
+
+@pytest.mark.parametrize("switch,expected", [
+    ("off",0),("all",2),(("2025-12-29","2025-12-30"),2),
+    (("2025-12-30","2025-12-31"),1),(("2025-12-30","2025-12-29"),0),
+    (("2025-02-29","2025-12-30"),0),(True,0)])
+def test_history_delivery(repo_root,monkeypatch,switch,expected):
+    from scripts.joinquant_sync.shared_log import restore_daily
+    h=Host(repo_root,monkeypatch)
+    h.context.run_params.type="backtest"
+    sent=[]
+    api=h.callbacks["open"].__globals__
+    api.update(BACKTEST_NOTIFY=switch,FeishuRelayTools=NS(report_signal_plan=lambda x:sent.append(x) or len(sent)>1))
+    h.prepare("2025-12-30")
+    h.call("2025-12-29","15:40")
+    h.call("2025-12-30","open")
+    h.orders[1].filled=0
+    for time in ("15:30","15:40","15:40"):
+        h.call("2025-12-30",time)
+    h.context.portfolio=NS(total_value=100.,cash=12.)
+    api["on_strategy_end"](h.context)
+    records=[e["payload"] for e in restore_daily(h.files[h.g.audit_path].encode())["events"] if e["event"]=="notice"]
+    assert len(sent)==expected+bool(expected)
+    assert [e["content"]["text"] for e in records if e["status"] in ("failed","sent")]==[m["text"] for m in sent]
+    assert len(set(m["batch_id"] for m in sent))==expected
+    for e in records:
+        text=e["content"]["text"]
+        assert text.startswith("历史回测，勿执行") and "目标" in text and "%" in text
+    assert "未完成" in records[-1]["content"]["text"]
+    if expected:
+        assert sent[0]["batch_id"]==sent[1]["batch_id"]

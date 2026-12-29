@@ -123,6 +123,7 @@ def prepare(context, day):
     g.next_day = next_session(day)
     if not g.next_day:
         raise ValueError("missing next trading date")
+    _start(context)
     g.forecast = m09.preview(g.book, dict(day=day), g.previous, g.next_day, g.weekly, splits(g.next_day))
     if g.forecast:
         message = dict(g.forecast["notice"], action=g.forecast["reason"])
@@ -262,6 +263,7 @@ def on_close(context):
 
 # Off unless explicitly enabled at the simulation stage. No credentials in source.
 NOTIFY = False
+BACKTEST_NOTIFY = "off"  # "all" or ("YYYY-MM-DD", "YYYY-MM-DD") inclusive
 try:
     import FeishuRelayTools
 except ImportError:
@@ -364,10 +366,31 @@ def on_strategy_end(context):
 
 def queue(phase, signal, trade, payload):
     key = "M09/v2/%s/%s/%s/%s" % (signal,trade,payload["action"],phase)
+    if not g.live:
+        key = JQ_AUTO_AUDIT_PATH+"/"+key
+        payload = dict(payload,text="历史回测，勿执行 "+JQ_AUTO_AUDIT_PATH+"\n"+payload["text"])
     if key not in g.sent:
         g.outbox[key] = dict(payload, phase=phase, batch_id=key, signal_date=signal,
                              trade_date=trade, asof_date=signal)
     return key
+
+
+def history_enabled(day):
+    from datetime import datetime
+    scope = BACKTEST_NOTIFY
+    if scope == "all":
+        return True
+    if scope == "off":
+        return False
+    if isinstance(scope,(list,tuple)) and len(scope)==2:
+        try:
+            if (all(datetime.strptime(x,"%Y-%m-%d").date().isoformat()==x for x in scope)
+                    and scope[0]<=scope[1]):
+                return scope[0]<=day<=scope[1]
+        except (ValueError,TypeError):
+            pass
+    log.warning("历史通知范围无效，禁止外发")
+    return False
 
 
 def deliver(context):
@@ -375,7 +398,11 @@ def deliver(context):
     for key, payload in list(g.outbox.items()):
         if payload["phase"] == "plan" and payload["trade_date"] <= day:
             payload = dict(phase="expired", text="过期计划勿执行 "+key, batch_id=key+"/expired")
-        if not NOTIFY or context.run_params.type != "sim_trade":
+            if not g.live:
+                payload["text"] = "历史回测，勿执行 "+payload["text"]
+        enabled = NOTIFY if g.live else (context.run_params.type == "backtest" and history_enabled(day) and day == (
+            payload.get("signal_date") if payload["phase"]=="plan" else payload.get("trade_date")))
+        if not enabled:
             status = "offline"
         else:
             try:
@@ -386,6 +413,7 @@ def deliver(context):
             g.sent.add(key)
             del g.outbox[key]
         audit_event("notice", context, dict(batch=key, status=status, content=payload))
+    flush(context)
 
 
 def publish(context, row, statuses):
@@ -437,6 +465,9 @@ def publish(context, row, statuses):
             lines.append("维持担保比例 %.2f%%，停止新增融资" % (100*account["ratio"]))
         if account["arrears"]>.005:
             lines.append("未付息 %.2f元" % account["arrears"])
+        if not g.live:
+            for code, weight in zip(g.cfg.codes, row["plan"]["target"]):
+                lines.append("%s 目标%.2f元(%.2f%%)" % (code,row["plan"]["budget"]*weight,100*weight))
         queue("receipt", prior["signal_date"] if prior else day, day,
               dict(text="\n".join(lines), orders=row["orders"], action=row["plan"]["reason"],
                    plan_id=prior["plan_id"] if prior else None))
