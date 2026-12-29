@@ -152,13 +152,13 @@ def test_rejected_sale(repo_root, monkeypatch):
 @pytest.mark.parametrize("live", [True, False])
 def test_notice(repo_root, monkeypatch, live):
     h = Host(repo_root, monkeypatch)
-    h.context.run_params.type = "sim_trade" if live else "backtest"
+    h.context.run_params.type = "sim_trade" if live else "full_backtest"
     h.prepare("2025-12-30")
     sent = []
     api = h.callbacks["open"].__globals__
     api["NOTIFY"] = True
     api["FeishuRelayTools"] = NS(report_signal_plan=lambda p: sent.append(p) or len(sent) > 1)
-    h.context.run_params.type = "sim_trade" if live else "backtest"
+    h.context.run_params.type = "sim_trade" if live else "full_backtest"
     h.frame.loc[h.frame.time == "2025-12-30", "close"] = 9.
     h.call("2025-12-30","open")
     h.call("2025-12-30","15:30")
@@ -370,7 +370,7 @@ def test_archive_replay(repo_root, monkeypatch):
     import json
     from scripts.joinquant_sync.archive import detect_attribution_writer
     h = Host(repo_root, monkeypatch)
-    h.context.run_params.type = "backtest"
+    h.context.run_params.type = "full_backtest"
     h.prepare("2025-12-30")
     for day in ("2025-12-30","2025-12-31"):
         h.call(day,"open")
@@ -408,7 +408,7 @@ def test_archive_limits(repo_root,monkeypatch):
         current_code=source, start_date="2025-12-29",owner="offline")
     assert shared_log.check_rows(first.files[first.g.audit_path].encode(),writer,"2025-12-29")=="2025-12-29"
     h = Host(repo_root,monkeypatch)
-    h.context.run_params.type = "backtest"
+    h.context.run_params.type = "full_backtest"
     h.prepare("2025-12-30")
     assert h.g.audit_path != first.g.audit_path
     h.call("2025-12-30","open")
@@ -434,7 +434,7 @@ def test_replay_partial(repo_root,monkeypatch,tmp_path):
     import json
     from scripts.joinquant_sync import shared_log, archive, sync_pipeline, query
     h=Host(repo_root,monkeypatch)
-    h.context.run_params.type="backtest"
+    h.context.run_params.type="full_backtest"
     h.prepare("2025-12-30")
     day="2025-12-30"
     h.call(day,"open")
@@ -469,7 +469,7 @@ def test_replay_partial(repo_root,monkeypatch,tmp_path):
 
 def test_bad_write(repo_root,monkeypatch):
     h=Host(repo_root,monkeypatch)
-    h.context.run_params.type="backtest"
+    h.context.run_params.type="full_backtest"
     h.prepare("2025-12-30")
     h.call("2025-12-30","open")
     h.call("2025-12-30","15:30")
@@ -501,10 +501,13 @@ def test_uncertain_append(repo_root,monkeypatch):
     ("off",0),("all",2),(("2025-12-29","2025-12-30"),2),
     (("2025-12-30","2025-12-31"),1),(("2025-12-30","2025-12-29"),0),
     (("2025-02-29","2025-12-30"),0),(True,0)])
-def test_history_delivery(repo_root,monkeypatch,switch,expected):
+@pytest.mark.parametrize("mode",["simple_backtest","full_backtest","unknown"])
+def test_history_delivery(repo_root,monkeypatch,switch,expected,mode):
     from scripts.joinquant_sync.shared_log import restore_daily
     h=Host(repo_root,monkeypatch)
-    h.context.run_params.type="backtest"
+    h.context.run_params.type=mode
+    if mode=="unknown":
+        expected=0
     sent=[]
     api=h.callbacks["open"].__globals__
     api.update(BACKTEST_NOTIFY=switch,FeishuRelayTools=NS(report_signal_plan=lambda x:sent.append(x) or len(sent)>1))

@@ -400,7 +400,7 @@ def deliver(context):
             payload = dict(phase="expired", text="过期计划勿执行 "+key, batch_id=key+"/expired")
             if not g.live:
                 payload["text"] = "历史回测，勿执行 "+payload["text"]
-        enabled = NOTIFY if g.live else (context.run_params.type == "backtest" and history_enabled(day) and day == (
+        enabled = NOTIFY if g.live else (context.run_params.type in ("simple_backtest","full_backtest") and history_enabled(day) and day == (
             payload.get("signal_date") if payload["phase"]=="plan" else payload.get("trade_date")))
         if not enabled:
             status = "offline"
