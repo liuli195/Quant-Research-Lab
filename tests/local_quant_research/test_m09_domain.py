@@ -305,3 +305,26 @@ def test_declared_exposure(repo_root,monkeypatch):
         assert tuple(plan['solution']['net_lots'][1:])==max(feasible)
         for lo,hi,steps in proof:
             assert steps and not any(lo[1]<=a<=hi[1] and lo[2]<=z<=hi[2] for a,z in feasible)
+
+
+def test_outward_and_purchase_order(repo_root,monkeypatch):
+    m = Host(repo_root,monkeypatch).app['m09']
+    for v in [999999999999.9921875,-999999999999.9921875,1e-15,-1e-15]:
+        assert m.LinearDomain.outward(v)>=Fraction(v)*100000
+    cfg = m.Settings(dict(universe=list(m.Settings().codes[:3]),
+                          parameters=dict(Bank=0,Minimum=5,Slippage=0,Commission=0)))
+    for first in (1,2):
+        for scale in (1,10):
+            b = m.Accounts(cfg=cfg,limits={'per_symbol':{cfg.codes[first]:0}},
+                           calendar=('2025-01-02','2025-01-03','2025-01-06','2025-07-02'))
+            b.begin('2025-01-02',[])
+            b.pos[1][0] = 500*scale
+            b.cash = [100.*scale+5.,5.]
+            b.weights = [0.,.5,.5]
+            b.open([1.]*3)
+            plan = {}
+            m.TargetModel(b,[[1.,1.,True,2.,0.]]+[[1.,1.,False,2.,0.]]*2,
+                          200*scale,limits=[((0,1,1),scale)]).solve(plan)
+            assert [(o['j'],o['method'],o['qty']) for o in plan['orders']]==[
+                (first,'ordinary',100*scale),(3-first,'finance',100*scale)]
+            assert plan['solution']['tiers']==1

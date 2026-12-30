@@ -667,7 +667,8 @@ class LinearDomain:
     # Signed row coefficients multiply nonnegative integer lot counts.
     @staticmethod
     def outward(x):
-        return int(round(x*100000))+1
+        n,d = (x,1) if type(x)==int else float(x).as_integer_ratio()
+        return n*100000//d+1
 
     def __init__(self, balances):
         self.balances = [None if v==float("inf") else self.outward(v) for v in balances]
@@ -690,10 +691,18 @@ class LinearDomain:
         return result
 
     @staticmethod
-    def tighten(upper, constraints, epsilon, proof=None):
+    def tighten(upper, constraints, epsilon, proof=None, cache=None):
         # Integer domain propagation for dot(row, lots) <= limit.
-        exact = [([-LinearDomain.outward(-a) if a else 0 for a in row],
-                  LinearDomain.outward(limit+epsilon)) for row,limit in constraints]
+        exact = []
+        for row,limit in constraints:
+            key = tuple(row)
+            if cache is not None and key in cache:
+                coef = cache[key]
+            else:
+                coef = [-LinearDomain.outward(-a) if a else 0 for a in row]
+                if cache is not None:
+                    cache[key] = coef
+            exact.append((coef,LinearDomain.outward(limit+epsilon)))
         lower = [0]*len(upper)
         changed = True
         while changed:
@@ -722,6 +731,14 @@ class LinearDomain:
     def feasible(self, domains, proof=None):
         # Repeated support filtering. A deleted option has no possible
         # completion even if all other variables independently do their best.
+        if all(len(group)==1 for group in domains):
+            for k,values in enumerate(zip(*(group[0] for group in domains))):
+                balance = self.balances[k]
+                if balance is not None and balance+sum(values)<0:
+                    if proof is not None:
+                        proof.append((k,-1,-1,balance+sum(values)))
+                    return False
+            return True
         live = [list(range(len(options))) for options in domains]
         changed = True
         while changed:
@@ -753,6 +770,7 @@ class TradeResources:
     def __init__(self, b, bars):
         self.b = b
         self.slices = {}
+        self.integer_rules = {}
         self.patterns = None
         self.trace = None
         self.limits = []
@@ -793,36 +811,50 @@ class TradeResources:
             self.gains.append([max(0.,row[0]-a) if ok else 0.
                                for a,ok in zip(prefix,self.finance)])
             prefix[i] = 1.
+        # Bound roundoff before quantization, including cancellation.
+        # Charge 256 elementary binary64 operations per instrument/loan,
+        # with 64x allowance for projected coefficients (margin <=10).
+        # Scale by gross flows, not the much smaller net cash result.
+        ops = 256*(cfg.n+len(b.loans)+1)
+        error = ops*2.**-52
+        gross = (1.+abs(self.cash)+sum(p*q for p,q in zip(self.prices,b.quantity()))
+                 +abs(self.margin)+self.limit+sum(self.debt)+sum(map(abs,b.paid))
+                 +sum(map(abs,b.due))+sum(map(abs,b.interest))+cfg.n*cfg.Minimum)
+        self.buffer = .00001+64.*gross*error/(1.-error)
         self.max_draw = []
         for i,unit in enumerate(self.units):
             value = unit*(1+cfg.Slippage)
             allowed = min(self.limit,b.available_for(i))
-            self.max_draw.append(affordable_lots(value,allowed+.00001+allowed*1.e-12,float("inf"),
+            self.max_draw.append(affordable_lots(value,allowed+self.buffer,float("inf"),
                                                   i,cfg,True,unit*cfg.Slippage)*value
                                  if self.finance[i] else 0.)
         self.ordinary = b.cash[0]+sum(p*q*h for p,q,h in zip(self.prices,b.pos[0],cfg.haircuts))
-        self.buffer = .00001 + 1.e-12*(self.cash+sum(p*q for p,q in zip(self.prices,b.quantity()))
-                                     +self.limit+sum(self.debt))
 
     def sale_patterns(self):
-        # Each pattern identifies positive additional sales. Build the
-        # discrete choices once per account, before selecting a budget.
         if self.patterns is None:
-            choices = [()]
-            for j,(p,_,paused,high,low) in enumerate(self.bars):
-                if self.finance[j] and not paused and low < p < high:
-                    for o in (ORDINARY,CREDIT):
-                        if self.b.pos[o][j]>=self.b.cfg.lots[j]:
-                            choices += [g+((j,o),) for g in choices]
-            self.patterns = tuple(choices)
+            self.patterns = tuple((j,o) for j,(p,_,paused,high,low) in enumerate(self.bars)
+                                  if self.finance[j] and not paused and low<p<high
+                                  for o in (ORDINARY,CREDIT)
+                                  if self.b.pos[o][j]>=self.b.cfg.lots[j])
         return self.patterns
+
+    def groups(self, pattern=(), start=0):
+        yield pattern
+        keys = self.sale_patterns()
+        for i in range(start,len(keys)):
+            for child in self.groups(pattern+(keys[i],),i+1):
+                yield child
 
     def compatible(self, low, high, patterns):
         # Joint budget / sale partition. Even the smallest target may
         # require mandatory sales. All larger targets share their upper
         # bound on mandatory volume, and the same replacement choices.
         if patterns is None:
-            patterns = self.sale_patterns()
+            # Only materialize a small frontier. Larger domains continue
+            # lazily with every choice retained.
+            if len(self.sale_patterns())>8:
+                return None
+            patterns = self.groups()
         b = self.b
         allowed = []
         for group in patterns:
@@ -952,7 +984,7 @@ class TradeResources:
         if self.margin:
             room = self.margin+self.ordinary+sum(max(row[3] for row in group) for group in levels)
             rules.append(([-col[2]*unit*buy for col,unit in zip(self.columns,self.units)],room))
-        if not LinearDomain.tighten(upper,rules,eps,proof):
+        if not LinearDomain.tighten(upper,rules,eps,proof,self.integer_rules):
             return False
         if single:
             # One order per purchase allows either zero or the whole
@@ -964,7 +996,7 @@ class TradeResources:
             for box in boxes:
                 fixed = [a if z else 0 for a,z in zip(minimum,box)]
                 shifted = [(row,limit-sum(x*y for x,y in zip(row,fixed))) for row,limit in rules]
-                if LinearDomain.tighten([z-a for a,z in zip(fixed,box)],shifted,eps,proof):
+                if LinearDomain.tighten([z-a for a,z in zip(fixed,box)],shifted,eps,proof,self.integer_rules):
                     return True
             return False
         return True
@@ -1029,6 +1061,13 @@ def plan_sales_for_cash(account, book, bars, needed, orders, model):
         if purchases(trial,prices,quantities,result) and resources.accepts(result):
             return result
 
+    # For a fixed target each additional sale also adds the same
+    # replacement notional. Opposite slippage cancels in the sum.
+    exact_units = [decimal(p)*int(q) for p,q in zip(prices,cfg.lots)]
+    tolerance = decimal(resources.buffer)*2+Decimal("0.01")
+    def notional(group,counts):
+        return sum(exact_units[j]*int(q) for (j,o),q in zip(group,counts))
+
     def search(group,count):
         nonlocal best
         values = [units[j] for j,o in group]
@@ -1036,9 +1075,10 @@ def plan_sales_for_cash(account, book, bars, needed, orders, model):
         stack = [(sum(values),[1]*len(group),[book.pos[o][j]//cfg.lots[j] for j,o in group])]
         while stack:
             total,lo,hi = heappop(stack)
-            if best and count==best[0][0] and total > best[2]+.01:
+            worse = best and notional(group,lo)>best[2]+tolerance
+            if worse and count==best[0][0]:
                 if resources.trace is not None:
-                    resources.trace.append(("turnover",net_lots,group,lo,hi,total,best[2]))
+                    resources.trace.append(("turnover",net_lots,group,lo,hi,notional(group,lo),best[2]))
                 continue
             sales = [row[:] for row in base]
             for (j,o),l,r,v in zip(group,lo,hi,values):
@@ -1047,7 +1087,7 @@ def plan_sales_for_cash(account, book, bars, needed, orders, model):
                 if o==ORDINARY:
                     sales[j][2] += r*v
             single = best and (count==best[0][0] or
-                                (count+1==best[0][0] and total>best[2]+.01))
+                                (count+1==best[0][0] and worse))
             proof = [] if resources.trace is not None else None
             if not resources.possible(net_lots,net_lots,sales,proof,single=single):
                 if resources.trace is not None:
@@ -1067,15 +1107,18 @@ def plan_sales_for_cash(account, book, bars, needed, orders, model):
                          round(sum(x["fee"] for x in result),2),
                          tuple((x["symbol"],x["owner"],abs(x["qty"])) for x in result))
                 if best is None or score < best[0]:
-                    best = score,result,total
+                    best = score,result,notional(group,lo)
     # Use only patterns inherited from surviving joint intervals.
     patterns = getattr(model,"active",None)
-    if patterns is None:
-        patterns = resources.sale_patterns()
     def rank(group):
         return (len(set(mandatory).union(group))+len(buys.union(i for i,_ in group)),
                 sum(debts[j] for j,o in group if o),group)
-    for group in sorted(patterns,key=rank):
+    if patterns is None:
+        patterns = (sorted(resources.groups(),key=rank) if len(resources.sale_patterns())<=8
+                    else resources.groups())
+    else:
+        patterns = sorted(patterns,key=rank)
+    for group in patterns:
         if not group or not set(group).issubset(possible):
             continue
         count = rank(group)[0]
