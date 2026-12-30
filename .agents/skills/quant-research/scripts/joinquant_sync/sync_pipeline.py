@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from playwright.sync_api import Page
 
-from . import shared_log
+from . import shared_log, fixed
 from .archive import (
     AttributionIncomplete,
     IntegrityError,
@@ -1792,6 +1792,13 @@ def sync_selected_backtest(
     attribution_path: str = "",
     execution: Path | None = None,
 ) -> dict[str, object]:
+    from contextlib import nullcontext
+    lock = object_lock(fixed.observations_root(repository)) if execution else nullcontext()
+    with lock:
+        return _sync_backtest(page,repository,strategy_name,target_selector,attribution_path,execution)
+
+
+def _sync_backtest(page, repository, strategy_name, target_selector, attribution_path, execution):
     strategy = None if execution else fetch_strategy_default_code(page, strategy_name)
     targets = discover_history_targets(page, strategy_name)
     if execution:
@@ -1887,6 +1894,13 @@ def sync_selected_backtest(
         object_dir = index_path.parent/strategy_id/"backtests"/local_id
         if object_dir.resolve()!=object_dir.absolute():
             raise IntegrityError("unsafe deployment destination")
+        if "history" in proof:
+            prior_ids.update(fixed.other_aliases(repository,object_dir))
+            if prior_ids.intersection(selected_ids):
+                raise IntegrityError("conflicting project aliases")
+            if (not (object_dir/"manifest.json").exists()
+                    and fixed.observation_path(repository,object_dir).exists()):
+                raise IntegrityError("observations without original archive")
     else:
         strategy_id = _strategy_id(index_path, strategy_name, str(strategy["edit_url"]), preview=True)
         strategy_dir = repository / "joinquant" / "strategies" / strategy_id
@@ -1897,7 +1911,8 @@ def sync_selected_backtest(
         if not execution:
             _require_legacy_identity(existing, target)
         if execution and "history" in proof:
-            selected_ids.update(a["remote_id"] for a in existing["source"]["aliases"])
+            recorded = fixed.recorded_aliases(repository,object_dir,existing["source"])
+            selected_ids.update(recorded)
             if selected_ids.intersection(prior_ids):
                 raise IntegrityError("conflicting archive aliases")
         if execution and (existing["source"].get("history_binding") != proof.get("history_binding")
@@ -2039,6 +2054,9 @@ def sync_selected_backtest(
                 or not _backtest_identity_matches(object_dir,existing,target,str(browser["code"]))
                 or verify_existing_manifest(object_dir)!=existing):
             raise IntegrityError("cleaned archive or source changed")
+        if execution and "history" in proof:
+            fixed.append_aliases(repository,object_dir,proof["history_binding"],
+                                 selected_ids-recorded,_now())
         return dict(status="unchanged",strategy_id=strategy_id,backtest_id=object_dir.name,
                     manifest=existing)
     staging_root = repository / ".local" / "joinquant-sync"
@@ -2075,27 +2093,8 @@ def sync_selected_backtest(
             and _backtest_archive_current(object_dir, existing)
         ):
             if execution and "history" in proof:
-                aliases = existing["source"]["aliases"]
-                additions = [item for item in manifest["source"]["aliases"] if item not in aliases]
-                if additions:
-                    observations = staging_root / "observations" / local_id
-                    with object_lock(observations):
-                        path = observations / "aliases.jsonl"
-                        if path.resolve() != path.absolute():
-                            raise IntegrityError("unsafe observation path")
-                        known = set()
-                        if path.exists():
-                            with path.open(encoding="utf8") as stream:
-                                for line in stream:
-                                    saved = json.loads(line)
-                                    if saved["history"] != proof["history_binding"]:
-                                        raise IntegrityError("conflicting observation")
-                                    known.update(a["remote_id"] for a in saved["aliases"])
-                        fresh = [a for a in additions if a["remote_id"] not in known]
-                        if fresh:
-                            with path.open("a", encoding="utf8") as stream:
-                                print(json.dumps(dict(observed_at=_now(),history=proof["history_binding"],
-                                                      aliases=fresh)),file=stream)
+                fixed.append_aliases(repository,object_dir,proof["history_binding"],
+                                     selected_ids-recorded,_now())
             if not execution:
                 _update_backtest_params_pointer(object_dir, existing)
                 _cleanup_unreferenced_backtest_files(object_dir, existing)

@@ -5,7 +5,7 @@ import os
 import re
 import uuid
 
-from .archive import object_lock
+from .archive import IntegrityError, object_lock
 from .rehearsal import fingerprint, read
 
 
@@ -169,6 +169,68 @@ def submission(job):
     return intent
 
 
+def observations_root(repository):
+    root = repository.resolve() / ".local" / "joinquant-sync" / "observations"
+    if root.resolve() != root or (root / ".sync.lock").is_symlink():
+        raise IntegrityError("unsafe observation path")
+    return root
+
+
+def observation_path(repository, folder):
+    path = observations_root(repository) / folder.name / "aliases.jsonl"
+    if path.resolve() != path:
+        raise IntegrityError("unsafe observation path")
+    return path
+
+
+def recorded_aliases(repository, folder, source):
+    # All callers hold the same repository lock through their final write.
+    ids = {a["remote_id"] for a in source["aliases"]}
+    ids.add(source["url"].split("=")[-1])
+    path = observation_path(repository, folder)
+    if path.exists():
+        with path.open(encoding="utf8") as stream:
+            for line in stream:
+                saved = json.loads(line)
+                if saved["history"] != source["history_binding"]:
+                    raise IntegrityError("conflicting observation")
+                ids.update(a["remote_id"] for a in saved["aliases"])
+    return ids
+
+
+def other_aliases(repository, folder):
+    ids = set()
+    for path in folder.parent.glob("*/manifest.json"):
+        if path.parent == folder:
+            continue
+        if path.resolve() != path.absolute():
+            raise IntegrityError("unsafe archive path")
+        source = read(path)["source"]
+        if source.get("history_binding"):
+            ids.update(recorded_aliases(repository, path.parent, source))
+    return ids
+
+
+def append_aliases(repository, folder, binding, ids, observed_at):
+    if not ids:
+        return
+    path = observation_path(repository, folder)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf8") as stream:
+        print(
+            json.dumps(
+                dict(
+                    observed_at=observed_at,
+                    history=binding,
+                    aliases=[dict(remote_id=value) for value in sorted(ids)],
+                )
+            ),
+            file=stream,
+        )
+        stream.flush()
+        os.fsync(stream.fileno())
+
+
 def finish(job, repository):
     from scripts.research import deployment
     from .backup import inspect
@@ -200,23 +262,9 @@ def finish(job, repository):
     intent = submission(job)
     history = read(job.out / "submitted-history.json")
     current = current_row(job, intent, history)
-    archived_ids = {a["remote_id"] for a in manifest["source"]["aliases"]}
-    observations = (
-        repository.resolve()
-        / ".local"
-        / "joinquant-sync"
-        / "observations"
-        / folder.name
-        / "aliases.jsonl"
-    )
-    if observations.exists():
-        with observations.open(encoding="utf8") as stream:
-            for line in stream:
-                observation = json.loads(line)
-                if observation["history"] != proof["history_binding"]:
-                    raise ValueError("conflicting observation")
-                archived_ids.update(a["remote_id"] for a in observation["aliases"])
-    if archived_ids.intersection(job.state["known_ids"]):
+    archived_ids = recorded_aliases(repository, folder, manifest["source"])
+    conflicting = set(job.state["known_ids"]) | other_aliases(repository, folder)
+    if (archived_ids | set(job.state["current_ids"])).intersection(conflicting):
         raise ValueError("receipt_mismatch")
     receipt = read(job.shared_receipt)
     if (
@@ -326,7 +374,8 @@ def dispatch(job, args, plan, profile):
         elif not job.state or job.state["pending"] != job.token:
             raise ValueError("no matching reservation")
         if args.operation == "finish":
-            checkpoint(job, finish(job, args.repository))
+            with object_lock(observations_root(args.repository)):
+                checkpoint(job, finish(job, args.repository))
             job.log(archived=True)
             return
         job.remote(args, profile)

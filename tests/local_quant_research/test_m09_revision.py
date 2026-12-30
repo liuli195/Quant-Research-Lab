@@ -749,6 +749,15 @@ def test_same_session_inputs(allocation,repo_root,monkeypatch,tier,request):
     assert pipeline.sync_selected_backtest(None,root,target["name"],proof["receipt"],execution=path)["status"]=="unchanged"
     assert (folder/"manifest.json").read_bytes() == saved_manifest
     assert result["strategy_id"]=="strategy-004" and result["backtest_id"]==folder.name
+    # A retired observation must still protect this execution, even when today's
+    # detail is already frozen in the original manifest and adds no new aliases.
+    target.update(detail_url=receipt.split("=")[0]+"="+"b"*32,aliases=["b"*32])
+    newer.update(detail_url=receipt.split("=")[0]+"="+"c"*32,aliases=["c"*32])
+    with pytest.raises(pipeline.IntegrityError,match="alias"):
+        pipeline.sync_selected_backtest(None,root,target["name"],proof["receipt"],execution=path)
+    assert links.read_bytes()==observed and (folder/"manifest.json").read_bytes()==saved_manifest
+    target.update(detail_url=receipt.split("=")[0]+"="+"c"*32,aliases=["c"*32])
+    newer.update(detail_url=receipt.split("=")[0]+"="+"e"*32,aliases=["e"*32])
     # Resume a pending run locally. A missing creation receipt cannot release the slot.
     with monkeypatch.context() as patch:
         patch.setenv("LOCALAPPDATA",str(root/"device"))
