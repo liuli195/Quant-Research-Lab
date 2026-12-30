@@ -1032,4 +1032,8 @@ def test_optional_profile_timeout(exists):
         code, payload=info["performance_profile"],
         surface_supported=info["performance_profile_surface_supported"],
     )
-    assert result["status"] == ("failed" if exists else "unsupported_api_version")
+    from scripts.joinquant_sync.archive import evaluate_gate
+
+    assert info["performance_profile_surface_supported"] is (True if exists else None)
+    assert result["status"] == "failed"
+    assert evaluate_gate({"performance_profile": result})["status"] == "fail"

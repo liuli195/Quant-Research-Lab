@@ -520,7 +520,7 @@ def _performance_profile_evidence(page: Page, code: str | None = None) -> dict[s
             if code is None:
                 raise
             # Classify missing surfaces separately from empty diagnostics.
-            surface_supported = surface_supported or tab.count() == 1
+            surface_supported = True if surface_supported or tab.count() == 1 else None
     return {
         "performance_profile": payload,
         "performance_profile_surface_supported": surface_supported,
