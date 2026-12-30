@@ -500,19 +500,27 @@ def _performance_profile_evidence(page: Page, code: str | None = None) -> dict[s
                 "performance_profile_surface_supported": surface_supported,
             }
     if surface_supported or code is not None:
-        page.wait_for_function(
-            """() => {
-                const element = document.querySelector("#profile-tab");
-                return element && element.style.cursor === "pointer";
-            }""",
-            timeout=60_000,
-        )
-        surface_supported = True
-        tab.click()
-        profile = page.locator("#profile pre")
-        if code is not None or profile.count() == 1:
-            profile.wait_for(state="visible", timeout=60_000)
-            payload = profile.inner_text().encode("utf-8")
+        from playwright.sync_api import TimeoutError as PanelTimeout
+
+        try:
+            page.wait_for_function(
+                """() => {
+                    const element = document.querySelector("#profile-tab");
+                    return element && element.style.cursor === "pointer";
+                }""",
+                timeout=60_000,
+            )
+            surface_supported = True
+            tab.click()
+            profile = page.locator("#profile pre")
+            if code is not None or profile.count() == 1:
+                profile.wait_for(state="visible", timeout=60_000)
+                payload = profile.inner_text().encode("utf-8")
+        except PanelTimeout:
+            if code is None:
+                raise
+            # Classify missing surfaces separately from empty diagnostics.
+            surface_supported = surface_supported or tab.count() == 1
     return {
         "performance_profile": payload,
         "performance_profile_surface_supported": surface_supported,

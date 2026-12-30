@@ -1001,3 +1001,35 @@ def test_backtest_profile_switch():
     assert not panel.ready and not panel.clicked
     panel.present = False
     assert _performance_profile_evidence(panel, "enable_profile()")["performance_profile"] == b"Timer unit: 1"
+
+
+@pytest.mark.parametrize("exists", [False, True])
+def test_optional_profile_timeout(exists):
+    from playwright.sync_api import TimeoutError as PanelTimeout
+    from scripts.joinquant_sync.archive import classify_performance_profile
+    from scripts.joinquant_sync.browser import _performance_profile_evidence
+
+    class TimeoutPage:
+        def locator(self, name):
+            return self
+
+        def count(self):
+            return int(exists)
+
+        def wait_for_function(self, *args, **kwargs):
+            if not exists:
+                raise PanelTimeout("missing tab")
+
+        def click(self):
+            pass
+
+        def wait_for(self, **kwargs):
+            raise PanelTimeout("missing body")
+
+    code = "enable_profile()"
+    info = _performance_profile_evidence(TimeoutPage(), code)
+    result = classify_performance_profile(
+        code, payload=info["performance_profile"],
+        surface_supported=info["performance_profile_surface_supported"],
+    )
+    assert result["status"] == ("failed" if exists else "unsupported_api_version")
