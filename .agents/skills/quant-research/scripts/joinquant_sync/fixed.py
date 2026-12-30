@@ -54,6 +54,28 @@ def remember(job, rows, *receipts):
     )
 
 
+class LinkOwners:
+    """Veto cross-run reuse, never establish execution identity from a link."""
+
+    def __init__(self, slot):
+        self.path = slot / "link-owners.json"
+        self.links = read(self.path) if self.path.exists() else {}
+
+    def claim(self, row, ids):
+        owner = [row["created_at"], row["date_range"]]
+        for value in ids:
+            if self.links.setdefault(value, owner) != owner:
+                raise IntegrityError("conflicting history alias: receipt_mismatch")
+
+    def observe(self, rows):
+        for row in rows:
+            self.claim(row, aliases([row]))
+
+    def save(self):
+        if not self.path.exists() or read(self.path) != self.links:
+            atomic_save(self.path, self.links)
+
+
 def observe(job, rows):
     # Remember even a poll where the submitted run hasn't appeared yet.
     prior = index(job.state["history"]) if job.state else index(rows)
@@ -62,6 +84,11 @@ def observe(job, rows):
         for row in rows
         if prior.get(row["created_at"]) == (row["date_range"], row["status"])
     ]
+    owners = LinkOwners(job.slot)
+    anchor = job.state["anchor"] if job.state else job.anchor
+    owners.claim(anchor["history"], [anchor["receipt"].split("=")[-1]])
+    owners.observe(old)
+    owners.save()
     if not job.state:
         job.initial_ids = sorted(set(getattr(job, "initial_ids", [])) | aliases(old))
         return
@@ -84,9 +111,20 @@ def current_row(job, intent, rows):
         raise ValueError("receipt_mismatch")
     if incoming.intersection(excluded):
         raise ValueError("receipt_mismatch")
-    # Observations must survive a refresh, a timeout and a worktree switch.
-    checkpoint(job, dict(job.state, known_ids=excluded, current_ids=sorted(incoming)))
+    LinkOwners(job.slot).claim(item, incoming)
     return item
+
+
+def confirm(job, item, extra=()):
+    incoming = aliases([item]) | set(job.state.get("current_ids", [])) | set(extra)
+    if job.shared_receipt.exists():
+        incoming.add(read(job.shared_receipt)["url"].split("=")[-1])
+    if incoming.intersection(job.state.get("known_ids", [])):
+        raise ValueError("receipt_mismatch")
+    owners = LinkOwners(job.slot)
+    owners.claim(item, incoming)
+    owners.save()
+    checkpoint(job, dict(job.state, current_ids=sorted(incoming)))
 
 
 def editor_row(rows, name, history):
@@ -264,8 +302,8 @@ def finish(job, repository):
     history = read(job.out / "submitted-history.json")
     current = current_row(job, intent, history)
     archived_ids = recorded_aliases(repository, folder, manifest["source"])
-    conflicting = set(job.state["known_ids"]) | other_aliases(repository, folder)
-    if (archived_ids | set(job.state["current_ids"])).intersection(conflicting):
+    conflicting = set(remember(job, intent["before"])) | other_aliases(repository, folder)
+    if (archived_ids | aliases([current]) | set(job.state.get("current_ids", []))).intersection(conflicting):
         raise ValueError("receipt_mismatch")
     receipt = read(job.shared_receipt)
     if (
@@ -285,6 +323,7 @@ def finish(job, repository):
         or owner["path"] != info["source"]
     ):
         raise ValueError("ownership changed")
+    confirm(job, current, archived_ids)
     from datetime import datetime, timezone
 
     append_aliases(
@@ -319,11 +358,22 @@ def finish(job, repository):
     )
 
 
-def checkpoint(job, state):
-    tmp = job.slot / (uuid.uuid4().hex + ".tmp")
+def atomic_save(path, state):
+    tmp = path.parent / (uuid.uuid4().hex + ".tmp")
     evidence(tmp, state)
-    os.replace(tmp, job.slot / "state.json")
+    os.replace(tmp, path)
+
+
+def checkpoint(job, state):
+    atomic_save(job.slot / "state.json", state)
     job.state = state
+
+
+def slot_path(profile, account, project):
+    slot = profile.parent / "joinquant-fixed" / fingerprint([account, project])
+    if slot.resolve() != slot.absolute():
+        raise ValueError("unsafe slot")
+    return slot
 
 
 def dispatch(job, args, plan, profile):
@@ -335,13 +385,7 @@ def dispatch(job, args, plan, profile):
         raise ValueError("explicit project test target required")
     job.name = args.target
     account = fingerprint(plan["account"])
-    job.slot = (
-        profile.parent
-        / "joinquant-fixed"
-        / fingerprint([account, plan["baseline"]["project_id"]])
-    )
-    if job.slot.resolve() != job.slot.absolute():
-        raise ValueError("unsafe slot")
+    job.slot = slot_path(profile, account, plan["baseline"]["project_id"])
     with object_lock(job.slot):
         path = job.slot / "state.json"
         job.state = read(path) if path.exists() else None

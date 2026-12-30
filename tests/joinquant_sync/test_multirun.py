@@ -402,7 +402,11 @@ def test_existing_strategy_new_run_and_disconnect(
         patch.setattr(
             trial, "read_backtest_source", lambda *a: (original["form"]["code"], None)
         )
+        patch.setitem(new, "detail_url", receipt[:-32] + "3" * 32)
+        patch.setitem(new, "aliases", ["3" * 32])
         call("status", reason="executed_source_mismatch")
+    state = reservation.parents[1] / "state.json"
+    assert "3" * 32 not in json.loads(state.read_bytes()).get("current_ids", [])
     with monkeypatch.context() as patch:
         patch.setitem(new, "detail_url", receipt[:-32] + "8" * 32)
         patch.setitem(new, "aliases", ["8" * 32])
@@ -439,6 +443,19 @@ def test_existing_strategy_new_run_and_disconnect(
         json.loads(first.with_name("target.json").read_bytes())["created_at"]
         == new["created_at"]
     )
+
+    assert "2" * 32 in json.loads(state.read_bytes())["current_ids"]
+    monkeypatch.setattr(jq_sync, "open_authenticated_context", trial.open_authenticated_context)
+    monkeypatch.setattr(pipeline, "discover_history_targets", lambda *a: history)
+    monkeypatch.setattr(pipeline, "fetch_backtest_browser_evidence",
+                        lambda *a: pytest.fail("crossed history downloaded"))
+    # Only one earlier poll saw this link on the anchor.
+    new.update(detail_url=receipt[:-32] + "6" * 32, aliases=["6" * 32])
+    assert jq_sync.main([
+        "sync-backtest", "--strategy", name, "--target", receipt,
+        "--repository", str(tmp_path), "--execution", str(anchor),
+    ]) == 3
+    assert "alias" in json.loads(capsys.readouterr().out)["message"]
 
 
 def test_ordinary_archive_collision(tmp_path, monkeypatch, capsys):

@@ -245,7 +245,7 @@ def main(argv: list[str] | None = None) -> int:
                     args.strategy,
                     args.target,
                     attribution_path=args.attribution_path,
-                    **({"execution":args.execution} if args.execution else {}),
+                    **({"execution":args.execution, "slot_profile":_profile_path(None)} if args.execution else {}),
                 )
         except AuthRequired:
             print(json.dumps({"status": "auth_required"}))

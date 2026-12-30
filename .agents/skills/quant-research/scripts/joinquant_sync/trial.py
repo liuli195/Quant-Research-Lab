@@ -748,6 +748,8 @@ class Trial:
         if not previous.exists():
             self.save("target.json", item)
         if op == "status":
+            if self.slot:
+                fixed.confirm(self,item)
             return
         plan=read(self.out/"plan.json")
         if not (self.out / "receipt.json").exists():
@@ -787,7 +789,9 @@ class Trial:
             if self.slot:
                 frozen=self.out/"execution.json"
                 observed = read(frozen)["history"] if frozen.exists() else dict(
-                    prior_ids=self.state["known_ids"], observed_ids=self.state["current_ids"])
+                    prior_ids=self.state["known_ids"], observed_ids=sorted(
+                        set(self.state.get("current_ids", [])) | fixed.aliases([item, final])
+                        | {receipt.split("=")[-1]}))
                 proof["history"]["prior_ids"]=observed["prior_ids"]
                 if "observed_ids" in observed:
                     proof["history"]["observed_ids"]=observed["observed_ids"]
@@ -798,6 +802,8 @@ class Trial:
             self.save("execution.json",proof)
         elif read(path)!=proof:
             raise ValueError("execution_conflict")
+        if self.slot:
+            fixed.confirm(self,final,fixed.aliases([item]))
 
     def collect(self, page, identity):
         from .research_cloud import fetch_research_backtest

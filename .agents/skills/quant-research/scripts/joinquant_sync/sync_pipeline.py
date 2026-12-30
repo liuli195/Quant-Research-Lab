@@ -1791,21 +1791,35 @@ def sync_selected_backtest(
     *,
     attribution_path: str = "",
     execution: Path | None = None,
+    slot_profile: Path | None = None,
 ) -> dict[str, object]:
-    from contextlib import nullcontext
-    lock = object_lock(fixed.observations_root(repository)) if execution else nullcontext()
-    with lock:
-        return _sync_backtest(page,repository,strategy_name,target_selector,attribution_path,execution)
+    from contextlib import ExitStack
+
+    owners = None
+    proof = None
+    with ExitStack() as locks:
+        if execution:
+            from scripts.research.delivery import read
+
+            proof = read(execution)
+            account = proof.get("history", {}).get("account")
+            if slot_profile and account:
+                slot = fixed.slot_path(slot_profile, account, proof["baseline"]["project_id"])
+                locks.enter_context(object_lock(slot))
+                owners = fixed.LinkOwners(slot)
+            locks.enter_context(object_lock(fixed.observations_root(repository)))
+        result = _sync_backtest(page,repository,strategy_name,target_selector,attribution_path,proof,owners)
+        if owners:
+            owners.save()
+        return result
 
 
-def _sync_backtest(page, repository, strategy_name, target_selector, attribution_path, execution):
+def _sync_backtest(page, repository, strategy_name, target_selector, attribution_path, proof, owners):
+    execution = proof is not None
     strategy = None if execution else fetch_strategy_default_code(page, strategy_name)
     targets = discover_history_targets(page, strategy_name)
     if execution:
         from scripts.research.deployment import archive_target, require_history
-        from scripts.research.delivery import read
-
-        proof = read(execution)
 
     prior_ids = set()
     selected_ids = set()
@@ -1829,6 +1843,9 @@ def _sync_backtest(page, repository, strategy_name, target_selector, attribution
             selected_ids.update(current["aliases"])
             selected_ids.update(history.get("observed_ids", []))
             selected_ids.add(proof["receipt"].split("=")[-1])
+            if owners:
+                owners.observe(rows)
+                owners.claim(current, selected_ids)
             if prior_ids.intersection(selected_ids):
                 raise IntegrityError("conflicting history aliases")
             if (
@@ -1914,6 +1931,8 @@ def _sync_backtest(page, repository, strategy_name, target_selector, attribution
         if execution and "history" in proof:
             recorded = fixed.recorded_aliases(repository,object_dir,existing["source"])
             selected_ids.update(recorded)
+            if owners:
+                owners.claim(target, recorded)
             if selected_ids.intersection(prior_ids):
                 raise IntegrityError("conflicting archive aliases")
         if execution and (existing["source"].get("history_binding") != proof.get("history_binding")
