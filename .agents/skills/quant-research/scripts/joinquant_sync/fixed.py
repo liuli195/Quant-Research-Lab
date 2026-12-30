@@ -185,8 +185,10 @@ def observation_path(repository, folder):
 
 def recorded_aliases(repository, folder, source):
     # All callers hold the same repository lock through their final write.
-    ids = {a["remote_id"] for a in source["aliases"]}
+    ids = {a["remote_id"] for a in source.get("aliases", [])}
     ids.add(source["url"].split("=")[-1])
+    if not source.get("history_binding"):
+        return ids
     path = observation_path(repository, folder)
     if path.exists():
         with path.open(encoding="utf8") as stream:
@@ -206,8 +208,7 @@ def other_aliases(repository, folder):
         if path.resolve() != path.absolute():
             raise IntegrityError("unsafe archive path")
         source = read(path)["source"]
-        if source.get("history_binding"):
-            ids.update(recorded_aliases(repository, path.parent, source))
+        ids.update(recorded_aliases(repository, path.parent, source))
     return ids
 
 
@@ -284,6 +285,15 @@ def finish(job, repository):
         or owner["path"] != info["source"]
     ):
         raise ValueError("ownership changed")
+    from datetime import datetime, timezone
+
+    append_aliases(
+        repository,
+        folder,
+        proof["history_binding"],
+        set(job.state["current_ids"]) - archived_ids,
+        datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"),
+    )
     record = dict(
         ownership=owner,
         archive=info,

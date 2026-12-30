@@ -36,7 +36,7 @@ from .offline_page import (
 )
 
 CLI = Path(__file__).resolve().parents[1] / "jq_sync.py"
-from project_paths import project_root
+from scripts.project_paths import project_root
 ROOT = project_root()
 LOCAL = ROOT / ".local"
 SOURCE = ROOT / "joinquant/strategies/strategy-001/backtests/115"

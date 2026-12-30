@@ -786,8 +786,11 @@ class Trial:
                                     audit=hashlib.sha256(raw).hexdigest(), facts=facts)
             if self.slot:
                 frozen=self.out/"execution.json"
-                proof["history"]["prior_ids"]=(read(frozen)["history"]["prior_ids"]
-                    if frozen.exists() else self.state["known_ids"])
+                observed = read(frozen)["history"] if frozen.exists() else dict(
+                    prior_ids=self.state["known_ids"], observed_ids=self.state["current_ids"])
+                proof["history"]["prior_ids"]=observed["prior_ids"]
+                if "observed_ids" in observed:
+                    proof["history"]["observed_ids"]=observed["observed_ids"]
             proof["history_binding"] = deployment.history_signature(proof)
             deployment.archive_target(proof, item, code.replace("\r\n","\n"))
         path=self.out/"execution.json"

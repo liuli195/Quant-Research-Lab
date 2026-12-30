@@ -1827,6 +1827,7 @@ def _sync_backtest(page, repository, strategy_name, target_selector, attribution
                 if other is not current:
                     prior_ids.update(other["aliases"])
             selected_ids.update(current["aliases"])
+            selected_ids.update(history.get("observed_ids", []))
             selected_ids.add(proof["receipt"].split("=")[-1])
             if prior_ids.intersection(selected_ids):
                 raise IntegrityError("conflicting history aliases")
@@ -2076,7 +2077,8 @@ def _sync_backtest(page, repository, strategy_name, target_selector, attribution
                 source.update(created_at=history["created_at"], date_range=history["date_range"],
                               history_binding=proof["history_binding"])
                 ids = [entry["remote_id"] for entry in source["aliases"]]
-                ids.extend([proof["receipt"].split("=")[-1], *refreshed["aliases"], *final["aliases"]])
+                ids.extend([proof["receipt"].split("=")[-1], *refreshed["aliases"], *final["aliases"],
+                            *history.get("observed_ids", [])])
                 source["aliases"] = [dict(remote_id=value) for value in dict.fromkeys(ids)]
             manifest["source"]["page_ordinal"]=target["page_ordinal"]
             manifest["object"]["local_id"]=local_id

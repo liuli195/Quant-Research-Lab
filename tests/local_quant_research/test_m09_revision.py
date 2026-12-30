@@ -784,8 +784,23 @@ def test_same_session_inputs(allocation,repo_root,monkeypatch,tier,request):
         (slot/"state.json").write_text(json.dumps(conflict))
         assert command(root,*finish,status=2)["reason"]=="receipt_mismatch"
         assert not plan.with_name("archived.json").exists()
+        state.update(current_ids=["f"*32])
         (slot/"state.json").write_text(json.dumps(state))
+        legacy=folder.parent/"500"/"manifest.json"
+        legacy.parent.mkdir()
+        legacy.write_text(json.dumps(dict(source=dict(url=receipt.split("=")[0]+"="+"c"*32,aliases=[]))))
+        if tier == 1:
+            with pytest.raises(pipeline.IntegrityError,match="alias"):
+                pipeline.sync_selected_backtest(None,root,target["name"],proof["receipt"],execution=path)
+            assert command(root,*finish,status=2)["reason"]=="receipt_mismatch"
+            assert json.loads((slot/"state.json").read_bytes())["pending"]==obj.token
+            assert not plan.with_name("archived.json").exists()
+        legacy.unlink()
         assert command(root,*finish)["archived"]
+        assert "f"*32 in links.read_text()
+        newer.update(detail_url=receipt.split("=")[0]+"="+"f"*32,aliases=["f"*32])
+        with pytest.raises(pipeline.IntegrityError,match="alias"):
+            pipeline.sync_selected_backtest(None,root,target["name"],proof["receipt"],execution=path)
         assert json.loads((slot/"state.json").read_bytes())["pending"] is None
         assert json.loads((slot/(obj.token+".json")).read_bytes())["archive"]["rows"]["results"]==2
     command(root,"verify","--object",folder)
