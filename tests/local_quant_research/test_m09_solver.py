@@ -13,6 +13,7 @@ def opening(repo_root, monkeypatch, prices, weights, cash, cap, **settings):
     cfg = m.Settings({"parameters": dict(Commission=0, Slippage=0, Minimum=0,
                                          Bank=0, **settings)})
     day = "2025-12-31"
+    host.g.prepared = "prior"
     host.g.previous_day, host.g.next_day = "prior", day
     host.g.weekly, host.g.cfg = weights, cfg
     host.g.book = m.Accounts(cfg=cfg, limits={"broker": cap},

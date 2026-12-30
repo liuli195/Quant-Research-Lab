@@ -119,11 +119,16 @@ def test_all_lot_plans(repo_root,monkeypatch,n,total,empty):
         b.open(list(prices))
         limit = assets+cap
         plan = {}
-        m.TargetModel(b,bars,limit*100).solve(plan)
+        excluded = []
+        m.TargetModel(b,bars,limit*100,evidence=excluded).solve(plan)
         winner = None
         model = m.TargetModel(b,bars,limit*100)
         reference = list(oracle(*case,limit))
         check_partition(model,reference,limit)
+        for lo,hi,proof in excluded:
+            assert proof
+            assert all(choice is None for d,_,choice in reference
+                       if all(a<=x<=z for x,a,z in zip(d,lo,hi))), (case,lo,hi)
         for delta, edges, expected in reference:
             probes += 1
             orders,_,ok = m.attempt(b,bars,None,targets=delta)
@@ -206,7 +211,7 @@ def test_timing_archive(repo_root,monkeypatch):
     cases = json.loads((Path(__file__).parent/'fixtures/m09_timing.json').read_bytes())
     for c in cases:
         elapsed,result = replay_case(m,c,m.Settings())
-        assert result['settlements'] <= c['prior']
+        assert elapsed < 2 and result['settlements'] <= 100
 
 
 def test_seeded_growth(repo_root,monkeypatch):
@@ -230,3 +235,33 @@ def test_seeded_growth(repo_root,monkeypatch):
                 for o in plan['orders']:
                     b.fill(o)
                 assert min(b.cash)>=0 and b.debt()<=b.ceiling
+
+
+def test_declared_exposure(repo_root,monkeypatch):
+    """Additional weighted borrowing rule, enumerated without the planner."""
+    m = Host(repo_root,monkeypatch).app['m09']
+    codes = list(m.Settings().codes[:3])
+    cfg = m.Settings(dict(universe=codes,parameters=dict(Bank=0,Commission=0,Minimum=5,Slippage=0)))
+    for price,exposures,limit in product((.999,1.,1.001),((0,1,2),(0,2,1)),(None,2,3,4,6)):
+        b = m.Accounts(cfg=cfg,limits=dict(broker=700),
+                       calendar=('2025-01-02','2025-01-03','2025-01-06','2025-07-02'))
+        b.begin('2025-01-02',[])
+        b.pos[1][0] = 1000
+        b.cash = [0.,10.]
+        b.weights = [0.,.5,.5]
+        bars = [[1.,1.,True,2.,0.],[price,price,0,2.,0.],[1.,1.,0,2.,0.]]
+        b.open([1.,price,1.])
+        rules = [] if limit is None else [(exposures,limit)]
+        plan,proof = {},[]
+        m.TargetModel(b,bars,800,limits=rules,evidence=proof).solve(plan)
+        feasible = set()
+        for step in range(8001):
+            a = step*5//round(price*10000)
+            z = step//2000
+            fees = 5*((a>0)+(z>0))
+            if fees<=10 and a*100*price+z*100+5<=700 and (
+                    limit is None or exposures[1]*a+exposures[2]*z<=limit):
+                feasible.add((a,z))
+        assert tuple(plan['solution']['net_lots'][1:])==max(feasible)
+        for lo,hi,steps in proof:
+            assert steps and not any(lo[1]<=a<=hi[1] and lo[2]<=z<=hi[2] for a,z in feasible)
