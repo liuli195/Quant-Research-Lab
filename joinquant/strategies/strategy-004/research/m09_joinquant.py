@@ -164,8 +164,10 @@ def equity_source(table, stock, codes, pub, day, staging):
                        "pay_date","fund_paid_date","process_id","event_id","proportion","split_ratio"])
 
     def fetch(selection,start):
-        result = finance.run_query(selection.filter(table.code.in_(list(codes)),
+        result = measured("query",finance.run_query,selection.filter(table.code.in_(list(codes)),
                                    date_field < day, date_field >= start).limit(3000))
+        g.query_rows += len(result)
+        g.empty_queries += int(len(result)==0)
         if len(result)>=3000:
             raise ValueError("权益查询不完整，请分段核实 "+str(list(codes)))
         return result.to_dict("records")
@@ -411,9 +413,24 @@ def observed_sessions():
     return dates
 
 
+def measured(key, function, *args, **kwargs):
+    from datetime import datetime, timezone
+    start = datetime.now(timezone.utc)
+    try:
+        return function(*args,**kwargs)
+    finally:
+        stat = g.timings.setdefault(key,[0,0.])
+        stat[0] += 1
+        stat[1] += (datetime.now(timezone.utc)-start).total_seconds()
+
+
 def initialize(context):
+    g.timings = {"day_write":[0,0.]}
+    g.batch_lines, g.batch_days, g.batch_bytes = [],set(),0
+    g.query_rows = g.empty_queries = 0
     if context.run_params.type == "full_backtest" and "enable_profile" in globals():
-        enable_profile()
+        # diagnostic only
+        pass
     set_option("use_real_price", True)
     set_option("avoid_future_data", True)
     cfg = g.cfg = m09.Settings(SCENARIO)
@@ -583,7 +600,7 @@ def prepare(context, day):
     events = update_events(day)
     if getattr(g, "check_first_quote", False) and START not in days:
         raise ValueError("511090.XSHG 缺少首日行情")
-    for d, bars in zip(days, prices(days)):
+    for d, bars in zip(days, measured("prices",prices,days)):
         confirm_splits(d,bars=bars)
         observe(d, bars)
     if len(g.valid) < g.cfg.warm:
@@ -592,7 +609,7 @@ def prepare(context, day):
     g.weekly, g.vol, g.risk = m09.allocation(g.valid, g.cfg)
     if not g.audit_count:
         _start(context)
-    g.forecast = m09.preview(g.book, dict(day=day), g.previous, g.next_day, g.weekly, m09.announced_splits(g.cfg.codes,g.next_day,day,SPLIT_ANNOUNCEMENTS))
+    g.forecast = measured("preview",m09.preview,g.book, dict(day=day), g.previous, g.next_day, g.weekly, m09.announced_splits(g.cfg.codes,g.next_day,day,SPLIT_ANNOUNCEMENTS))
     if g.forecast:
         message = dict(g.forecast["notice"], action=g.forecast["reason"])
         g.forecast["plan_id"] = queue("plan", day, g.next_day, message)
@@ -676,10 +693,10 @@ def on_open(context):
         book.guard.action = "hold"
         if g.weekly is not None:
             book.weights = g.weekly
-        plan = m09.plan(book,bars,None)
+        plan = measured("open",m09.plan,book,bars,None)
         book.retry,book.guard.action,book.deferred = pending
     else:
-        plan = m09.plan(book,bars,g.weekly)
+        plan = measured("open",m09.plan,book,bars,g.weekly)
     g.book, g.opened, g.plan, g.requests = book, day, plan, []
     # Never fund purchases from assumed sale proceeds. Reserve pending buys at
     # their planned cost and stop new purchases on any sale shortfall.
@@ -895,7 +912,7 @@ def on_close(context):
             if any(ex<=day and (ex,s) not in g.confirmed and g.open_holdings[g.cfg.codes.index(s)]
                    and s in g.blocked_codes for ex,row in SPLIT_ANNOUNCEMENTS.items() for s in row):
                 raise ValueError(g.equity_block+" 请复核开盘份额并重放")
-        bars = prices([day])[0]
+        bars = measured("prices",prices,[day])[0]
         book = deepcopy(g.book)
         for leg in fills:
             book.fill(leg)
@@ -938,7 +955,7 @@ def on_close(context):
         g.weekly, g.vol, g.risk = m09.allocation(g.valid, g.cfg)
     g.last_row = dict(signal, platform=platform, platform_shortage=g.shortage, account=account, orders=fills, rejected=rejected, plan=g.plan)
     g.book, g.closed = book, day
-    forecast = m09.preview(book, signal, bars[:,2].tolist(), g.next_day, g.weekly, m09.announced_splits(g.cfg.codes,g.next_day,day,SPLIT_ANNOUNCEMENTS), hold_buys=PLATFORM_CAPITAL is not None and g.hold_buys)
+    forecast = measured("preview",m09.preview,book, signal, bars[:,2].tolist(), g.next_day, g.weekly, m09.announced_splits(g.cfg.codes,g.next_day,day,SPLIT_ANNOUNCEMENTS), hold_buys=PLATFORM_CAPITAL is not None and g.hold_buys)
     g.last_row.update(tax_basis="分红按公告税前额，平台实收差异另核",raw_quotes=raw_quotes,equity_block=g.equity_block,equity_events=list(g.observed_events.values()),splits=splits(day),preview=forecast, calendar=evidence, volatility=vol, portfolio_vol=risk,
                       scheduled=applied, quotes=bars.tolist(), requests=g.requests)
     outcomes = []
@@ -972,6 +989,20 @@ JQ_ORIGINAL_START = ""
 import JQAuditLog as jq_logger
 
 
+def drain_batch():
+    if not g.batch_lines:
+        return
+    # Bypass logger retries for a physical batch of already numbered lines.
+    failed = g.audit_failed
+    g.audit_failed = True
+    text = "".join(g.batch_lines)
+    stride = 65536 if g.batch_bytes>256*1024 else len(text)
+    for i in range(0,len(text),stride):
+        measured("batch_write",write_file,g.audit_path,text[i:i+stride],append=True)
+    g.batch_lines, g.batch_days, g.batch_bytes = [],set(),0
+    g.audit_failed = failed
+
+
 def _append(context, event, **fields):
     path = g.audit_path
     fields.update(current_dt=str(context.current_dt), log_release=JQ_LOG_RELEASE,
@@ -980,13 +1011,34 @@ def _append(context, event, **fields):
         raise ValueError("audit append uncertain")
     g.audit_failed = True
 
+    combine = (context.run_params.type=="full_backtest" and event=="day"
+               and g.timings["day_write"][1]>3.)
+    captured = []
+
+    def physical_read(name):
+        drain_batch()
+        return read_file(name)
+
     def capture(name, line, append):
         import hashlib
         g.audit_hash = hashlib.sha256(g.audit_hash+line.encode("utf8")).digest()
-        write_file(name, line, append=append)
+        if combine:
+            captured.append(line)
+        else:
+            key = "day_write" if event=="day" else "boundary_write"
+            measured(key,write_file,name,line,append=append)
 
-    g.audit_count = jq_logger.append_event(read_file, capture, path, path[:-6],
+    g.audit_count = jq_logger.append_event(physical_read, capture, path, path[:-6],
                                          g.audit_count, event, fields, g.live or event == "run_end")
+    for line in captured:
+        size = len(line.encode("utf8"))
+        if g.batch_bytes+size>256*1024:
+            drain_batch()
+        g.batch_lines.append(line)
+        g.batch_days.add(str(context.current_dt.date()))
+        g.batch_bytes += size
+        if len(g.batch_days)>=10 or g.batch_bytes>=256*1024:
+            drain_batch()
     g.audit_failed = False
 
 
@@ -1042,6 +1094,7 @@ def on_strategy_end(context):
     if g.audit_failed or not g.audit_count or g.closed != str(context.current_dt.date()):
         raise ValueError("missing final close")
     flush(context)
+    drain_batch()
     observed = observed_sessions()
     start = bisect_right(observed,getattr(g,"prepared",None) or g.closed)
     if g.sessions != observed[start:bisect_right(observed,g.closed)]:
@@ -1066,6 +1119,8 @@ def on_strategy_end(context):
             raise ValueError("平台终值与最后收盘不符")
     _append(context,"run_end",total_value=float(context.portfolio.total_value),
             cash=float(context.portfolio.cash), event_count=g.sequence, days=g.sessions)
+    if context.run_params.type=="full_backtest":
+        log.info(str((g.timings,g.query_rows,g.empty_queries)))
 
 
 def queue(phase, signal, trade, payload):

@@ -223,7 +223,7 @@ class Platform:
             read_file=lambda path:self.log,write_file=self.write)
         self.app = runpy.run_path(str(file),init_globals=self.api)
         self.app["initialize"](self.context)
-        assert self.profiles==[True]
+
 
     def write(self,path,line,append):
         assert append and path==self.app["JQ_AUTO_AUDIT_PATH"]
@@ -898,3 +898,110 @@ def test_query_cost(tmp_path,monkeypatch):
         return result.id.tolist()
     assert measure(False,"2000-01-01",1)==measure(True,"2000-01-01",1)==[268802,2]
     assert measure(False,"2023-12-27",1)==measure(False,"2023-12-27",2)==[2]
+
+def test_profile_choice(tmp_path,monkeypatch):
+    from scripts.joinquant_sync.archive import classify_performance_profile
+    home=setup_project(tmp_path)
+    for diagnostic in (False,True):
+        if diagnostic:
+            module=home/"m09_joinquant.py"
+            module.write_text(module.read_text().replace("# diagnostic only","enable_profile()"))
+        file=prepare(tmp_path,home,"mode"+str(int(diagnostic)),1).with_name("strategy.py")
+        h=Platform(home,file,monkeypatch)
+        code=file.read_text()
+        assert h.profiles==([True] if diagnostic else [])
+        report=classify_performance_profile(code,surface_supported=True)
+        assert report["status"]==("failed" if diagnostic else "missing_at_source")
+        if diagnostic:
+            assert classify_performance_profile(code,surface_supported=True,
+                payload=b"Timer unit: 1\nTotal time: 1\nLine #")["status"]=="complete"
+        h.call("2023-12-29","15:30")
+        assert h.g.timings["preview"][0]==1 and h.g.timings["prices"][0]==1
+        assert h.g.timings["query"][0]==2
+
+def test_physical_batches(tmp_path,monkeypatch):
+    import datetime
+    import time
+    from scripts.joinquant_sync.shared_log import restore_daily
+    home=setup_project(tmp_path)
+    def run(batch,broken=False,trace=False):
+        file=prepare(tmp_path,home,"batch"+str(int(batch))+str(int(broken))+str(int(trace)),1).with_name("strategy.py")
+        h=Platform(home,file,monkeypatch)
+        api=h.callbacks["open"].__globals__
+        h.call("2023-12-29","15:30")
+        assert len(h.log.splitlines())==2
+        if batch:
+            h.g.timings["day_write"][1]=3.01
+        start=time.perf_counter()
+        previous=sys.gettrace()
+        def count(frame,event,arg):
+            return count
+        try:
+            if trace:
+                sys.settrace(count)
+            for i in (2,3,4,5,8,9,10,11,12,15,16):
+                if i>2:
+                    h.future.append(datetime.date(2024,1,i))
+                day=str(h.future[-1])
+                h.call(day,"open")
+                h.call(day,"15:30")
+                assert len(h.log.splitlines())==2+(len(h.g.sessions)//10*10 if batch else len(h.g.sessions))
+        finally:
+            sys.settrace(previous)
+        if batch:
+            with pytest.raises(ValueError):
+                restore_daily(h.log.encode())
+        if broken:
+            calls=[]
+            def fail(path,line,append):
+                calls.append(path)
+                raise OSError("lost batch")
+            api["write_file"]=fail
+            with pytest.raises(OSError):
+                api["on_strategy_end"](h.context)
+            with pytest.raises(ValueError):
+                api["on_strategy_end"](h.context)
+            assert len(calls)==1 and "run_end" not in h.log
+            return
+        api["on_strategy_end"](h.context)
+        print(batch,trace,h.g.timings,time.perf_counter()-start,len(h.log.encode()))
+        raw=h.log.encode()
+        rows=raw.splitlines(True)
+        assert len(rows)==14
+        report=restore_daily(raw)
+        for corrupted in (rows[:-1],rows[:2]+rows[1:],rows[:1]+rows[2:4]+rows[1:2]+rows[4:],
+                          [rows[0],rows[1].replace(h.g.audit_path[:-6].encode(),b"other")]+rows[2:]):
+            with pytest.raises(ValueError):
+                api["jq_logger"].inspect_log(b"".join(corrupted),h.g.audit_path[:-6])
+                restore_daily(b"".join(corrupted))
+        return json.dumps(report,sort_keys=True,default=str).replace(h.g.audit_path[:-6],"RUN")
+    daily=run(False)
+    assert run(True)==daily
+    assert run(False,trace=True)==daily
+    run(True,broken=True)
+
+def test_batch_bytes(tmp_path,monkeypatch):
+    home=setup_project(tmp_path)
+    h=Platform(home,prepare(tmp_path,home,"oversized",1).with_name("strategy.py"),monkeypatch)
+    h.call("2023-12-29","15:30")
+    api=h.callbacks["open"].__globals__
+    h.g.timings["day_write"][1]=3.
+    api["_append"](h.context,"day",data="at boundary")
+    assert len(h.log.splitlines())==3
+    h.g.timings["day_write"][1]=3.01
+    sizes=[]
+    def record(path,line,append):
+        sizes.append(len(line.encode()))
+        h.write(path,line,append)
+    api["write_file"]=record
+    api["_append"](h.context,"day",data="small")
+    assert not sizes
+    large="大"*200000
+    api["_append"](h.context,"day",data=large)
+    assert max(sizes)<=256*1024
+    assert json.loads(h.log.splitlines()[-1])["data"]==large
+    assert api["jq_logger"].inspect_log(h.log,h.g.audit_path[:-6])[0]==5
+    h.context.run_params.type="sim_trade"
+    h.g.live=True
+    api["_append"](h.context,"day",data="live")
+    assert len(h.log.splitlines())==6 and not h.g.batch_lines
