@@ -325,6 +325,7 @@ def test_existing_strategy_new_run_and_disconnect(
     call("upload", reason="exists")
     assert log.read_bytes() == b"" and not first.with_name("ownership.json").exists()
     log.unlink()
+    row.update(detail_url=receipt[:-32] + "6" * 32, aliases=["6" * 32])
     with monkeypatch.context() as patch:
         patch.setattr(
             trial.editor,
@@ -381,6 +382,7 @@ def test_existing_strategy_new_run_and_disconnect(
     call("submit", reason="already_requested")
     assert len(clicks) == 1
     call("status", reason="unconfirmed")
+    row.update(detail_url=receipt[:-32] + "5" * 32, aliases=["5" * 32])
     new = dict(
         row,
         name=name,
@@ -405,6 +407,11 @@ def test_existing_strategy_new_run_and_disconnect(
         patch.setitem(new, "detail_url", receipt[:-32] + "8" * 32)
         patch.setitem(new, "aliases", ["8" * 32])
         call("status", reason="receipt_mismatch")
+    for retired in ("6" * 32, "7" * 32):
+        with monkeypatch.context() as patch:
+            patch.setitem(new, "detail_url", receipt[:-32] + retired)
+            patch.setitem(new, "aliases", [retired])
+            call("status", reason="receipt_mismatch")
     wrong = first.with_name("receipt.json")
     wrong.write_text(
         json.dumps(
@@ -469,7 +476,7 @@ def test_ordinary_archive_collision(tmp_path, monkeypatch, capsys):
                 date_range="other",
                 status="done",
                 detail_url=url,
-                aliases=["a" * 32],
+                aliases=[url.split("=")[-1]],
             )
         ],
     )
@@ -492,5 +499,35 @@ def test_ordinary_archive_collision(tmp_path, monkeypatch, capsys):
     )
     assert "legacy archive identity" in capsys.readouterr().out
     assert (obj / "manifest.json").read_bytes() == manifest
-    assert not (obj.parents[1]/"manifest.json").exists()
-    assert not (obj.parents[2]/"strategy_index.csv").exists()
+    assert not (obj.parents[1] / "manifest.json").exists()
+    assert not (obj.parents[2] / "strategy_index.csv").exists()
+    # Even an observed URL can be recycled. It must not authorize an overwrite.
+    url = json.loads(manifest)["source"]["url"]
+    monkeypatch.setattr(
+        pipeline,
+        "fetch_backtest_browser_evidence",
+        lambda *a: dict(code="new", normal_log=b"", official_summary=b"day"),
+    )
+    monkeypatch.setattr(
+        pipeline,
+        "fetch_research_backtest",
+        lambda *a, **kw: dict(bundle={}, attribution=b""),
+    )
+    assert (
+        jq_sync.main(
+            [
+                "sync-backtest",
+                "--strategy",
+                name,
+                "--target",
+                url,
+                "--repository",
+                str(tmp_path),
+            ]
+        )
+        == 3
+    )
+    assert "legacy archive fingerprint" in capsys.readouterr().out
+    assert not (obj.parents[1] / "manifest.json").exists()
+    assert not (obj.parents[2] / "strategy_index.csv").exists()
+    assert (obj / "manifest.json").read_bytes() == manifest

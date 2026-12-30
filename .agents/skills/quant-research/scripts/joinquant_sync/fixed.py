@@ -54,6 +54,22 @@ def remember(job, rows, *receipts):
     )
 
 
+def observe(job, rows):
+    # Remember even a poll where the submitted run hasn't appeared yet.
+    prior = index(job.state["history"]) if job.state else index(rows)
+    old = [
+        row
+        for row in rows
+        if prior.get(row["created_at"]) == (row["date_range"], row["status"])
+    ]
+    if not job.state:
+        job.initial_ids = sorted(set(getattr(job, "initial_ids", [])) | aliases(old))
+        return
+    known = remember(job, old)
+    if known != job.state["known_ids"]:
+        checkpoint(job, dict(job.state, known_ids=known))
+
+
 def current_row(job, intent, rows):
     item = new_row(intent["before"], rows)
     old = [row for row in rows if row["created_at"] != item["created_at"]]
@@ -175,9 +191,8 @@ def finish(job, repository):
     ):
         raise ValueError("wrong project")
     info, raw, _ = inspect(folder)
-    deployment.verify_archived(
-        proof, proof["scenario"], read(folder / "manifest.json"), folder
-    )
+    manifest = read(folder / "manifest.json")
+    deployment.verify_archived(proof, proof["scenario"], manifest, folder)
     if raw != (job.out / "audit.jsonl").read_bytes():
         raise ValueError("archive log changed")
     owner = read(job.out / "ownership.json")
@@ -185,6 +200,24 @@ def finish(job, repository):
     intent = submission(job)
     history = read(job.out / "submitted-history.json")
     current = current_row(job, intent, history)
+    archived_ids = {a["remote_id"] for a in manifest["source"]["aliases"]}
+    observations = (
+        repository.resolve()
+        / ".local"
+        / "joinquant-sync"
+        / "observations"
+        / folder.name
+        / "aliases.jsonl"
+    )
+    if observations.exists():
+        with observations.open(encoding="utf8") as stream:
+            for line in stream:
+                observation = json.loads(line)
+                if observation["history"] != proof["history_binding"]:
+                    raise ValueError("conflicting observation")
+                archived_ids.update(a["remote_id"] for a in observation["aliases"])
+    if archived_ids.intersection(job.state["known_ids"]):
+        raise ValueError("receipt_mismatch")
     receipt = read(job.shared_receipt)
     if (
         receipt["url"] != proof["receipt"]
@@ -221,10 +254,7 @@ def finish(job, repository):
         known_ids=sorted(
             set(remember(job, history, proof["receipt"]))
             | set(job.state["current_ids"])
-            | {
-                a["remote_id"]
-                for a in read(folder / "manifest.json")["source"]["aliases"]
-            }
+            | archived_ids
         ),
         history=history,
         pending=None,

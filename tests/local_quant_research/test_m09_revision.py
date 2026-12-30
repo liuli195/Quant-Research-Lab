@@ -771,6 +771,11 @@ def test_same_session_inputs(allocation,repo_root,monkeypatch,tier,request):
         assert command(root,*finish,status=2)["stopped"]=="finish"
         assert json.loads((slot/"state.json").read_bytes())["pending"]==obj.token
         obj.save("creation-intent.json",dict(token=obj.token,path=obj.path,space=owner["space"]))
+        conflict=dict(state,known_ids=["b"*32])
+        (slot/"state.json").write_text(json.dumps(conflict))
+        assert command(root,*finish,status=2)["reason"]=="receipt_mismatch"
+        assert not plan.with_name("archived.json").exists()
+        (slot/"state.json").write_text(json.dumps(state))
         assert command(root,*finish)["archived"]
         assert json.loads((slot/"state.json").read_bytes())["pending"] is None
         assert json.loads((slot/(obj.token+".json")).read_bytes())["archive"]["rows"]["results"]==2

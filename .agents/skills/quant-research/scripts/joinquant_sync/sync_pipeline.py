@@ -191,7 +191,7 @@ def _require_legacy_identity(existing, target):
         raise IntegrityError("conflicting legacy archive identity")
 
 
-def _strategy_id(index_path: Path, name: str, url: str, *, backtest=None) -> str:
+def _strategy_id(index_path: Path, name: str, url: str, *, preview=False, expected=None) -> str:
     index_path.parent.mkdir(parents=True, exist_ok=True)
     with object_lock(index_path.parent):
         rows = _read_strategy_index(index_path)
@@ -229,11 +229,10 @@ def _strategy_id(index_path: Path, name: str, url: str, *, backtest=None) -> str
                     "updated_at": _now(),
                 }
             )
-        if backtest is not None:
-            folder = index_path.parent / strategy_id / "backtests" / backtest["page_ordinal"]
-            if (folder / "manifest.json").exists():
-                previous, _ = _load_existing_for_sync(folder)
-                _require_legacy_identity(previous, backtest)
+        if preview:
+            return strategy_id
+        if expected is not None and strategy_id!=expected:
+            raise IntegrityError("strategy index changed")
         for row in rows:
             if row.get("strategy_id") == strategy_id:
                 row["updated_at"] = _now()
@@ -1801,6 +1800,9 @@ def sync_selected_backtest(
 
         proof = read(execution)
 
+    prior_ids = set()
+    selected_ids = set()
+
     def select(rows, *, initial=False):
         if execution and "history" in proof:
             history = proof["history"]
@@ -1813,6 +1815,14 @@ def sync_selected_backtest(
             if len(matches) != 1 or matches[0]["status"] != "done":
                 raise IntegrityError("ambiguous or missing execution history")
             current = matches[0]
+            prior_ids.update(history.get("prior_ids", []))
+            for other in rows:
+                if other is not current:
+                    prior_ids.update(other["aliases"])
+            selected_ids.update(current["aliases"])
+            selected_ids.add(proof["receipt"].split("=")[-1])
+            if prior_ids.intersection(selected_ids):
+                raise IntegrityError("conflicting history aliases")
             if (
                 any(
                     r is not current
@@ -1878,15 +1888,18 @@ def sync_selected_backtest(
         if object_dir.resolve()!=object_dir.absolute():
             raise IntegrityError("unsafe deployment destination")
     else:
-        strategy_id = _strategy_id(index_path, strategy_name, str(strategy["edit_url"]), backtest=target)
+        strategy_id = _strategy_id(index_path, strategy_name, str(strategy["edit_url"]), preview=True)
         strategy_dir = repository / "joinquant" / "strategies" / strategy_id
-        _write_strategy(strategy_dir, strategy)
         object_dir = strategy_dir / "backtests" / str(target["page_ordinal"])
     existing: dict[str, object] | None = None
     if (object_dir / "manifest.json").is_file():
         existing, contract_current = _load_existing_for_sync(object_dir)
         if not execution:
             _require_legacy_identity(existing, target)
+        if execution and "history" in proof:
+            selected_ids.update(a["remote_id"] for a in existing["source"]["aliases"])
+            if selected_ids.intersection(prior_ids):
+                raise IntegrityError("conflicting archive aliases")
         if execution and (existing["source"].get("history_binding") != proof.get("history_binding")
                           or ("history" not in proof and existing["source"]["url"]!=proof["receipt"])
                           or existing["object"]["local_id"]!=local_id):
@@ -1899,8 +1912,6 @@ def sync_selected_backtest(
                 verify_archived(proof, proof["scenario"], existing, object_dir)
             except (OSError, ValueError, KeyError, TypeError) as error:
                 raise IntegrityError("conflicting existing project archive") from error
-        if contract_current and not execution:
-            existing = _ensure_queryable_attribution(object_dir, existing)
         source = existing.get("source")
         if isinstance(source, dict):
             target["aliases"] = list(
@@ -2015,6 +2026,13 @@ def sync_selected_backtest(
         ),
     }
 
+    if not execution:
+        if existing and not existing["source"].get("created_at") and existing.get("fence")!=target["fence"]:
+            raise IntegrityError("legacy archive fingerprint changed")
+        if existing and contract_current:
+            existing = _ensure_queryable_attribution(object_dir, existing)
+        _strategy_id(index_path,strategy_name,str(strategy["edit_url"]),expected=strategy_id)
+        _write_strategy(strategy_dir, strategy)
     if restore_options:
         if (not existing or target["status"]!="done" or existing["fence"]!=target["fence"]
                 or existing["collection_fence"]!=target["collection_fence"]

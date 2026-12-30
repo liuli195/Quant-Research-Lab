@@ -410,6 +410,7 @@ class Trial:
             dict(row, name=anchor["target"], page_ordinal=anchor["ordinal"]),
             code.replace("\r\n", "\n"),
         )
+        fixed.observe(self,history)
         return history
 
     def fixed_editor(self, page, rows, op):
@@ -455,7 +456,7 @@ class Trial:
             if not self.state or not self.state["pending"]:
                 state = dict(
                     anchor=self.anchor,
-                    known_ids=fixed.remember(self,history,self.anchor["receipt"],previous["receipt"]),
+                    known_ids=sorted(set(fixed.remember(self,history,self.anchor["receipt"],previous["receipt"])) | set(getattr(self,"initial_ids",[]))),
                     previous=previous,
                     history=history,
                     name=self.requested,
@@ -783,6 +784,10 @@ class Trial:
             facts = _research_remote_fingerprint(dict(bundle=read(self.out/"facts.json"),attribution=raw))
             proof["history"] = dict(identity, account=fingerprint(plan["account"]),
                                     audit=hashlib.sha256(raw).hexdigest(), facts=facts)
+            if self.slot:
+                frozen=self.out/"execution.json"
+                proof["history"]["prior_ids"]=(read(frozen)["history"]["prior_ids"]
+                    if frozen.exists() else self.state["known_ids"])
             proof["history_binding"] = deployment.history_signature(proof)
             deployment.archive_target(proof, item, code.replace("\r\n","\n"))
         path=self.out/"execution.json"
