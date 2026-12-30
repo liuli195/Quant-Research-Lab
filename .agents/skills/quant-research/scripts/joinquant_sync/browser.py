@@ -384,7 +384,7 @@ def discover_history_targets(page: Page, strategy_name: str) -> list[dict[str, o
             if row["detail_url"] in seen:
                 raise TargetDiscoveryError("repeated history across pages")
             seen.add(row["detail_url"])
-        all_rows.extend(rows)
+            all_rows.append(row)
         if len(seen) >= expected_count:
             break
         for href in page.locator("ul#yw0 li.page:not(.selected):not(.active) a, ul#yw0 li.next a").evaluate_all(
@@ -398,7 +398,7 @@ def discover_history_targets(page: Page, strategy_name: str) -> list[dict[str, o
                 raise TargetDiscoveryError("unexpected history pagination link")
             if url not in visited and url not in pending:
                 pending.append(url)
-    targets = parse_history_rows(all_rows)
+    targets = all_rows
     if len(targets) != expected_count:
         raise TargetDiscoveryError(
             f"history target count mismatch: expected {expected_count}, got {len(targets)}"

@@ -103,6 +103,20 @@ with open(p,{"'xb'" if create else "'rb'"}) as f:
     job.log(exclusive=job.path)
 
 
+def submission(job):
+    intent = read(job.out / "submit-intent.json")
+    if (
+        intent["owner"] != fingerprint(read(job.out / "ownership.json"))
+        or intent["binding"] != job.submission_binding()
+        or intent["strategy"] != job.name
+        or intent["slot"] != job.slot.name
+        or intent["count"] != len(intent["before"])
+        or index(intent["before"]) != index(job.state["history"])
+    ):
+        raise ValueError("submission evidence changed")
+    return intent
+
+
 def finish(job, repository):
     from scripts.research import deployment
     from .backup import inspect
@@ -132,16 +146,11 @@ def finish(job, repository):
         raise ValueError("archive log changed")
     owner = read(job.out / "ownership.json")
     creation = read(job.out / "creation-intent.json")
-    intent = read(job.out / "submit-intent.json")
+    submission(job)
     history = read(job.out / "submitted-history.json")
     current = new_row(job.state["history"], history)
     if (
         creation != dict(token=job.token, space=owner["space"], path=job.path)
-        or intent["owner"] != fingerprint(owner)
-        or intent["binding"] != job.submission_binding()
-        or intent["slot"] != job.slot.name
-        or intent["count"] != len(intent["before"])
-        or index(intent["before"]) != index(job.state["history"])
         or deployment.history_identity(current)
         != deployment.history_identity(proof["history"])
         or current["status"] != "done"
@@ -203,6 +212,9 @@ def dispatch(job, args, plan, profile):
             or job.state["pending"] not in (None, job.token)
         ):
             raise ValueError("pending or different fixed strategy")
+        job.reservation = job.slot / "runs" / (args.run + ".json")
+        if job.reservation.exists() and read(job.reservation) != dict(token=job.token):
+            raise ValueError("run already registered; check original status")
         if args.operation == "bind":
             anchor = read(args.anchor)
             if (

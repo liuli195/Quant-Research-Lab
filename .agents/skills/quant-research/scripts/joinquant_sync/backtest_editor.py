@@ -31,6 +31,16 @@ def quota(page):
     return dict(used=used, limit=limit, remaining=limit - used)
 
 
+def confirm_free(page):
+    # The daily time allowance alone says nothing about a paid run option.
+    button = page.locator("#daily-new-backtest-button")
+    label = button.inner_text().strip()
+    if (page.locator(".modal:visible").count() or
+            not re.fullmatch(r"(?:免费回测|免费运行回测|运行回测[（(]免费[）)]|回测[（(]0积分[）)])",label)):
+        raise ValueError("cost_not_confirmed_free")
+    return dict(label=label,quota=quota(page))
+
+
 def inspect(page, account, target):
     if callable(target):
         target(page)

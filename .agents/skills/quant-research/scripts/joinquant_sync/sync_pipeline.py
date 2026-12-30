@@ -1780,32 +1780,59 @@ def sync_selected_backtest(
     if execution:
         from scripts.research.deployment import archive_target, require_history
         from scripts.research.delivery import read
+
         proof = read(execution)
+
     def select(rows, *, initial=False):
         if execution and "history" in proof:
             history = proof["history"]
-            matches = [row for row in rows if row["created_at"] == history["created_at"]
-                       and row["date_range"] == history["date_range"]]
+            matches = [
+                row
+                for row in rows
+                if row["created_at"] == history["created_at"]
+                and row["date_range"] == history["date_range"]
+            ]
             if len(matches) != 1 or matches[0]["status"] != "done":
                 raise IntegrityError("ambiguous or missing execution history")
             current = matches[0]
-            if (any(r is not current and r["detail_url"]==proof["receipt"] for r in rows)
-                    or current["name"] not in (strategy_name, proof["target"])
-                    or target_selector not in (proof["receipt"], current["detail_url"], current["page_ordinal"])
-                    and initial):
+            if (
+                any(
+                    r is not current
+                    and (
+                        r["detail_url"] == proof["receipt"]
+                        or initial
+                        and r["page_ordinal"] == target_selector
+                    )
+                    for r in rows
+                )
+                or current["name"] not in (strategy_name, proof["target"])
+                or target_selector
+                not in (
+                    proof["receipt"],
+                    current["detail_url"],
+                    current["page_ordinal"],
+                )
+                and initial
+            ):
                 raise IntegrityError("wrong history selection")
             # Freeze the original label and ordinal only after resolving the observed row.
             # Full source, account, audit and result checks below remain mandatory.
             return dict(current, name=proof["target"], page_ordinal=proof["ordinal"])
         if execution:
-            if (len(rows) != 1 or rows[0]["page_ordinal"]!="1"
-                    or target_selector not in (proof["receipt"],proof["ordinal"])):
+            if (
+                len(rows) != 1
+                or rows[0]["page_ordinal"] != "1"
+                or target_selector not in (proof["receipt"], proof["ordinal"])
+            ):
                 raise IntegrityError("ambiguous legacy trial")
             return rows[0]
-        key = "page_ordinal" if target_selector.isdigit() else "detail_url"
-        matches = [row for row in rows if row[key] == target_selector]
+        selector = target_selector if initial else target["page_ordinal"]
+        key = "page_ordinal" if selector.isdigit() else "detail_url"
+        matches = [row for row in rows if row[key] == selector]
         if len(matches) != 1:
-            raise TargetDiscoveryError("explicit history target did not resolve exactly once")
+            raise TargetDiscoveryError(
+                "explicit history target did not resolve exactly once"
+            )
         return matches[0]
 
     target = select(targets, initial=True)
@@ -2008,9 +2035,22 @@ def sync_selected_backtest(
                 if additions:
                     observations = staging_root / "observations" / local_id
                     with object_lock(observations):
-                        with (observations/"aliases.jsonl").open("a", encoding="utf8") as stream:
-                            print(json.dumps(dict(observed_at=_now(), history=proof["history_binding"],
-                                                  aliases=additions)), file=stream)
+                        path = observations / "aliases.jsonl"
+                        if path.resolve() != path.absolute():
+                            raise IntegrityError("unsafe observation path")
+                        known = set()
+                        if path.exists():
+                            with path.open(encoding="utf8") as stream:
+                                for line in stream:
+                                    saved = json.loads(line)
+                                    if saved["history"] != proof["history_binding"]:
+                                        raise IntegrityError("conflicting observation")
+                                    known.update(a["remote_id"] for a in saved["aliases"])
+                        fresh = [a for a in additions if a["remote_id"] not in known]
+                        if fresh:
+                            with path.open("a", encoding="utf8") as stream:
+                                print(json.dumps(dict(observed_at=_now(),history=proof["history_binding"],
+                                                      aliases=fresh)),file=stream)
             if not execution:
                 _update_backtest_params_pointer(object_dir, existing)
                 _cleanup_unreferenced_backtest_files(object_dir, existing)

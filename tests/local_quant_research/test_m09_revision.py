@@ -735,6 +735,10 @@ def test_same_session_inputs(allocation,repo_root,monkeypatch,tier,request):
     assert repeat["status"]=="unchanged"
     assert (folder/"manifest.json").read_bytes() == saved_manifest
     assert "c"*32 in (root/".local"/"joinquant-sync"/"observations"/folder.name/"aliases.jsonl").read_text()
+    links=root/".local"/"joinquant-sync"/"observations"/folder.name/"aliases.jsonl"
+    observed=links.read_bytes()
+    assert pipeline.sync_selected_backtest(None,root,target["name"],proof["receipt"],execution=path)["status"]=="unchanged"
+    assert links.read_bytes()==observed
     # The previous receipt must still resolve after another run becomes row one.
     newer = dict(target, created_at="2026-12-31 05:42:49", aliases=["e"*32],
                  detail_url=receipt.split("=")[0]+"="+"e"*32)

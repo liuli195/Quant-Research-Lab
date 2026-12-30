@@ -85,7 +85,7 @@ def test_paginated_history_command(monkeypatch, capsys):
                 if selector == "tr.backtest-tr":
                     return [
                         dict(
-                            page_ordinal=str(i),
+                            page_ordinal="1",
                             name="sample",
                             detail_id=str(i),
                             status_text="完成",
@@ -106,7 +106,7 @@ def test_paginated_history_command(monkeypatch, capsys):
         lambda *a, **kw: nullcontext(SimpleNamespace(pages=[Page()])),
     )
     assert jq_sync.main(["list-targets", "--strategy", "sample"]) == 0
-    assert "page_ordinal" in capsys.readouterr().out
+    assert len(json.loads(capsys.readouterr().out)["targets"]) == 3
 
 
 def test_fixed_target_requires_project_and_anchor(tmp_path, monkeypatch, capsys):
@@ -193,7 +193,10 @@ def test_existing_strategy_new_run_and_disconnect(
     page = Mock()
     page.locator.return_value.count.return_value = 0
     page.locator.return_value.inner_text.return_value = "已保存"
-    page.context.new_page.return_value = page
+    probe = Mock()
+    probe.locator.return_value.count.return_value = 0
+    probe.locator.return_value.inner_text.return_value = "已保存"
+    page.context.new_page.return_value = probe
     page.locator.return_value.evaluate_all.return_value = []
     monkeypatch.setattr(
         trial,
@@ -249,6 +252,17 @@ def test_existing_strategy_new_run_and_disconnect(
     listing.update(counts=["1", "1"])
     call("bind", reason="simulation")
     listing.update(counts=["0", "1"])
+    reservation = (
+        tmp_path
+        / "joinquant-fixed"
+        / trial.fingerprint([proof["history"]["account"], "strategy-004"])
+        / "runs"
+        / "first.json"
+    )
+    reservation.parent.mkdir(parents=True, exist_ok=True)
+    reservation.write_text(json.dumps({"token": other["token"]}))
+    call("bind", reason="run already")
+    reservation.unlink()
     call("bind", reason="rename_required")
     assert json.loads(first.with_name("template.json").read_bytes()) == doc
     assert not first.with_name("binding.json").exists()
@@ -290,6 +304,16 @@ def test_existing_strategy_new_run_and_disconnect(
     call("upload", reason="exists")
     assert log.read_bytes() == b"" and not first.with_name("ownership.json").exists()
     log.unlink()
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            trial.editor,
+            "read_form",
+            lambda surface, *a: (
+                dict(doc, code="changed") if surface is probe else dict(doc)
+            ),
+        )
+        call("upload", reason="concurrent")
+        assert doc["code"] == original["form"]["code"]
     call("upload")
     assert doc == plan["form"]
     doc.update(settings=defaults)
@@ -307,6 +331,25 @@ def test_existing_strategy_new_run_and_disconnect(
         raise TimeoutError("disconnect")
 
     monkeypatch.setattr(trial.editor, "submit", timeout)
+    for label in ("运行回测", "回测需5积分"):
+        page.locator.side_effect = lambda selector: (
+            Mock(inner_text=lambda: label)
+            if selector == "#daily-new-backtest-button"
+            else page.locator.return_value
+        )
+        call("submit", reason="cost_not_confirmed_free")
+        assert not clicks
+    label = "免费回测"
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            trial.editor,
+            "read_form",
+            lambda surface, *a: (
+                dict(doc, code="changed") if surface is probe else dict(doc)
+            ),
+        )
+        call("submit", reason="concurrent")
+        assert not clicks
     call("submit", reason="disconnect")
     call("submit", reason="already_requested")
     assert len(clicks) == 1
@@ -331,6 +374,23 @@ def test_existing_strategy_new_run_and_disconnect(
             trial, "read_backtest_source", lambda *a: (original["form"]["code"], None)
         )
         call("status", reason="executed_source_mismatch")
+    wrong = first.with_name("receipt.json")
+    wrong.write_text(
+        json.dumps(
+            dict(
+                url=receipt,
+                binding=trial.fingerprint(
+                    [
+                        receipt,
+                        plan["token"],
+                        deployment.digest(plan["form"]["code"].strip()),
+                    ]
+                ),
+            )
+        )
+    )
+    call("status", reason="receipt_mismatch")
+    wrong.unlink()
     call("status")
     assert (
         json.loads(first.with_name("target.json").read_bytes())["created_at"]
