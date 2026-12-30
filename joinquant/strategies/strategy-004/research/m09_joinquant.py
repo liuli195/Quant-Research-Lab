@@ -989,6 +989,15 @@ JQ_ORIGINAL_START = ""
 import JQAuditLog as jq_logger
 
 
+AUDIT_BYTES = 256*1024
+
+
+def write_audit(key, path, text):
+    stride = AUDIT_BYTES//4 if len(text.encode("utf8"))>AUDIT_BYTES else len(text)
+    for i in range(0,len(text),stride):
+        measured(key,write_file,path,text[i:i+stride],append=True)
+
+
 def drain_batch():
     if not g.batch_lines:
         return
@@ -996,9 +1005,7 @@ def drain_batch():
     failed = g.audit_failed
     g.audit_failed = True
     text = "".join(g.batch_lines)
-    stride = 65536 if g.batch_bytes>256*1024 else len(text)
-    for i in range(0,len(text),stride):
-        measured("batch_write",write_file,g.audit_path,text[i:i+stride],append=True)
+    write_audit("batch_write",g.audit_path,text)
     g.batch_lines, g.batch_days, g.batch_bytes = [],set(),0
     g.audit_failed = failed
 
@@ -1026,18 +1033,18 @@ def _append(context, event, **fields):
             captured.append(line)
         else:
             key = "day_write" if event=="day" else "boundary_write"
-            measured(key,write_file,name,line,append=append)
+            write_audit(key,name,line)
 
     g.audit_count = jq_logger.append_event(physical_read, capture, path, path[:-6],
                                          g.audit_count, event, fields, g.live or event == "run_end")
     for line in captured:
         size = len(line.encode("utf8"))
-        if g.batch_bytes+size>256*1024:
+        if g.batch_bytes+size>AUDIT_BYTES:
             drain_batch()
         g.batch_lines.append(line)
         g.batch_days.add(str(context.current_dt.date()))
         g.batch_bytes += size
-        if len(g.batch_days)>=10 or g.batch_bytes>=256*1024:
+        if len(g.batch_days)>=10 or g.batch_bytes>=AUDIT_BYTES:
             drain_batch()
     g.audit_failed = False
 
@@ -1077,7 +1084,7 @@ def audit_event(event, context, payload):
     text = json.dumps(record, ensure_ascii=False, allow_nan=False, default=_json_number)
     line = text+"\n"
     size = len(line.encode("utf8"))
-    if g.pending_bytes + size > 256*1024:
+    if g.pending_bytes + size > AUDIT_BYTES:
         flush(context)
     g.pending.append(line)
     g.pending_bytes += size

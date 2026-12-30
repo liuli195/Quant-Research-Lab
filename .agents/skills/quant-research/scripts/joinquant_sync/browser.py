@@ -487,11 +487,19 @@ _CY_AJAX_JS = r"""
 """
 
 
-def _performance_profile_evidence(page: Page) -> dict[str, object]:
+def _performance_profile_evidence(page: Page, code: str | None = None) -> dict[str, object]:
     tab = page.locator("a[href='#tab-profile']")
     surface_supported = tab.count() == 1
     payload = b""
-    if surface_supported:
+    if code is not None:
+        from .archive import classify_performance_profile
+
+        if classify_performance_profile(code)["status"] == "missing_at_source":
+            return {
+                "performance_profile": payload,
+                "performance_profile_surface_supported": surface_supported,
+            }
+    if surface_supported or code is not None:
         page.wait_for_function(
             """() => {
                 const element = document.querySelector("#profile-tab");
@@ -499,9 +507,10 @@ def _performance_profile_evidence(page: Page) -> dict[str, object]:
             }""",
             timeout=60_000,
         )
+        surface_supported = True
         tab.click()
         profile = page.locator("#profile pre")
-        if profile.count() == 1:
+        if code is not None or profile.count() == 1:
             profile.wait_for(state="visible", timeout=60_000)
             payload = profile.inner_text().encode("utf-8")
     return {
@@ -611,7 +620,7 @@ def fetch_backtest_browser_evidence(page: Page, target_url: str) -> dict[str, ob
         + ("\n" if logs else "")
     ).encode("utf-8")
 
-    performance = _performance_profile_evidence(page)
+    performance = _performance_profile_evidence(page, code)
 
     with TemporaryDirectory(prefix="joinquant-summary-") as directory:
         destination = Path(directory) / "official-summary.xls"

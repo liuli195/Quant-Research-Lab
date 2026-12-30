@@ -968,12 +968,14 @@ def test_physical_batches(tmp_path,monkeypatch):
         raw=h.log.encode()
         rows=raw.splitlines(True)
         assert len(rows)==14
-        report=restore_daily(raw)
+        from scripts.joinquant_sync.shared_log import replay
+        from scripts.joinquant_sync.archive import detect_attribution_writer, AttributionIncomplete
+        writer=detect_attribution_writer(file.read_text())
+        report=replay(raw,writer,"2023-12-29","2024-01-16")
         for corrupted in (rows[:-1],rows[:2]+rows[1:],rows[:1]+rows[2:4]+rows[1:2]+rows[4:],
                           [rows[0],rows[1].replace(h.g.audit_path[:-6].encode(),b"other")]+rows[2:]):
-            with pytest.raises(ValueError):
-                api["jq_logger"].inspect_log(b"".join(corrupted),h.g.audit_path[:-6])
-                restore_daily(b"".join(corrupted))
+            with pytest.raises((ValueError,AttributionIncomplete)):
+                replay(b"".join(corrupted),writer,"2023-12-29","2024-01-16")
         return json.dumps(report,sort_keys=True,default=str).replace(h.g.audit_path[:-6],"RUN")
     daily=run(False)
     assert run(True)==daily
@@ -988,20 +990,24 @@ def test_batch_bytes(tmp_path,monkeypatch):
     h.g.timings["day_write"][1]=3.
     api["_append"](h.context,"day",data="at boundary")
     assert len(h.log.splitlines())==3
-    h.g.timings["day_write"][1]=3.01
     sizes=[]
     def record(path,line,append):
         sizes.append(len(line.encode()))
         h.write(path,line,append)
     api["write_file"]=record
+    large="大"*200000
+    h.g.timings["day_write"][1]=0.
+    api["_append"](h.context,"day",data=large)
+    assert max(sizes)<=256*1024
+    sizes.clear()
+    h.g.timings["day_write"][1]=3.01
     api["_append"](h.context,"day",data="small")
     assert not sizes
-    large="大"*200000
     api["_append"](h.context,"day",data=large)
     assert max(sizes)<=256*1024
     assert json.loads(h.log.splitlines()[-1])["data"]==large
-    assert api["jq_logger"].inspect_log(h.log,h.g.audit_path[:-6])[0]==5
+    assert api["jq_logger"].inspect_log(h.log,h.g.audit_path[:-6])[0]==6
     h.context.run_params.type="sim_trade"
     h.g.live=True
     api["_append"](h.context,"day",data="live")
-    assert len(h.log.splitlines())==6 and not h.g.batch_lines
+    assert len(h.log.splitlines())==7 and not h.g.batch_lines

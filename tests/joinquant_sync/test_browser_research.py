@@ -965,3 +965,39 @@ def test_summary_rejects_encrypted_or_oversized(offset, value):
     data[index:index + width] = value.to_bytes(width, "little")
     with pytest.raises(TargetDiscoveryError):
         official_summary_csv(bytes(data))
+
+
+def test_backtest_profile_switch():
+    from scripts.joinquant_sync.browser import _performance_profile_evidence
+
+    class Panel:
+        ready = False
+        clicked = False
+
+        def locator(self, name):
+            return self
+
+        def count(self):
+            return int(self.ready or self.present)
+
+        def wait_for_function(self, script, timeout):
+            self.ready = True
+
+        def click(self):
+            assert self.ready
+            self.clicked = True
+
+        def wait_for(self, state, timeout):
+            assert self.clicked and state == "visible"
+            self.loaded = True
+
+        def inner_text(self):
+            assert self.loaded
+            return "Timer unit: 1"
+
+    panel = Panel()
+    panel.present = True
+    assert not _performance_profile_evidence(panel, "pass")["performance_profile"]
+    assert not panel.ready and not panel.clicked
+    panel.present = False
+    assert _performance_profile_evidence(panel, "enable_profile()")["performance_profile"] == b"Timer unit: 1"
