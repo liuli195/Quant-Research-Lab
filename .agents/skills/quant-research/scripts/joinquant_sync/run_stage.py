@@ -270,6 +270,9 @@ def compile_receipt(job, page, rows):
     )
     added = compilation_history(job, page, intent, rows)
     marker = "compile-complete " + job.short_path
+    perf = (
+        performance(raw, job, report["settings"]) if marker in result["log"] else None
+    )
     if added and added["status"] == "failed":
         receipt["failed_row"] = added["created_at"]
         receipt["failure"] = "compile error"
@@ -278,10 +281,9 @@ def compile_receipt(job, page, rows):
         if not added and marker not in result["log"]:
             job.log(pending_termination=True, evidence=receipt)
             raise ValueError("compile error; termination unconfirmed")
-    elif marker not in result["log"]:
+    elif perf is None:
         raise ValueError("missing compile completion marker")
     else:
-        perf = performance(raw, job, report["settings"])
         receipt["performance"] = perf
         receipt.update(
             assess(perf, usage["used"] - report["used"], report["max_seconds"])
@@ -301,10 +303,14 @@ def status(job, page, rows, doc):
     if path.read_bytes() != raw:
         raise ValueError("compile log changed")
     receipt["history"] = fingerprint(fixed.index(rows))
-    fixed.evidence(job.slot / (job.token + ".checked.json"), receipt)
-    fixed.evidence(job.out / "compile-checked.json", receipt)
     key = fingerprint(receipt)
     failure = receipt.get("failure")
+    if failure:
+        # Late platform rows create a new observation and invalidate the old close approval.
+        fixed.evidence(job.slot / (job.token + ".failed." + key + ".json"), receipt)
+    else:
+        fixed.evidence(job.slot / (job.token + ".checked.json"), receipt)
+        fixed.evidence(job.out / "compile-checked.json", receipt)
     job.log(
         review=key,
         decision=receipt.get("decision", "stop"),

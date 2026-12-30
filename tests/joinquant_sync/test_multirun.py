@@ -151,7 +151,7 @@ def test_fixed_target_requires_project_and_anchor(tmp_path, monkeypatch, capsys)
     assert json.loads(capsys.readouterr().out)["reason"] == "prepare_required"
 
 
-@pytest.mark.parametrize("replace_log, cross_run", [(True, False), (False, True), (False, False), ("error", False)])
+@pytest.mark.parametrize("replace_log, cross_run", [(True, False), (False, True), (False, False), ("error", False), ("error", True)])
 def test_existing_strategy_new_run_and_disconnect(
     tmp_path, monkeypatch, capsys, replace_log, cross_run
 ):
@@ -362,7 +362,7 @@ def test_existing_strategy_new_run_and_disconnect(
         records[-1]["performance"] = dict(seconds=4., timings={"example":[2,3.]},settings={k:v for k,v in doc["settings"].items() if k!="py_version"})
         short.write_bytes(b"".join(json.dumps(row).encode()+b"\n" for row in records))
         usage.update(used=1.06, remaining=58.94)
-        return dict(running=False, errors="ValueError" if replace_log=="error" else "", log="" if replace_log=="error" else "compile-complete "+short.name)
+        return dict(running=False, errors="ValueError" if replace_log=="error" else "", log="" if replace_log=="error" and not cross_run else "compile-complete "+short.name)
     monkeypatch.setattr(trial.editor, "compile_once", do_compile)
     from joinquant_sync import shared_log
     monkeypatch.setattr(shared_log, "restore_daily", lambda *a, **kw: dict(results=[1]))
@@ -381,7 +381,16 @@ def test_existing_strategy_new_run_and_disconnect(
     approved = [*dry,"--approve",report["approval"]]
     if replace_log=="error":
         call("compile",reason="compile error",extra=approved)
-        call("compile-status",reason="termination unconfirmed")
+        previous_digest="wrong"
+        if cross_run:
+            pristine=short.read_bytes()
+            short.write_bytes(pristine.replace(plan["baseline"]["logic_sha256"].encode(),b"wrong"))
+            call("compile-status",reason="executed configuration or source changed")
+            short.write_bytes(pristine)
+            early=call("compile-status",reason="compile error")
+            previous_digest=next(item["review"] for item in early if "review" in item)
+        else:
+            call("compile-status",reason="termination unconfirmed")
         assert not first.with_name("compile-checked.json").exists()
         short_cfg=doc["settings"]
         history.insert(0,dict(row, status="failed",name=name,created_at="2026-12-31 10:00:00",
@@ -393,7 +402,7 @@ def test_existing_strategy_new_run_and_disconnect(
         rejected = call("compile-status",reason="compile error")
         digest = next(item["review"] for item in rejected if "review" in item)
         call("submit",reason="slot history changed")
-        call("compile-close",reason="confirmed failed compile only",extra=["--confirm-failure","wrong"])
+        call("compile-close",reason="confirmed failed compile only",extra=["--confirm-failure",previous_digest])
         monkeypatch.setattr(trial.editor, "compile_state", lambda p: dict(running=False))
         call("compile-close",extra=["--confirm-failure",digest])
         assert clicks==["compile"]
