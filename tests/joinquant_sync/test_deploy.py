@@ -180,20 +180,36 @@ class Platform:
         self.trades = {}
         self.events={"fund":[],"stock":[dict(id=268802,code="600900.XSHG",implementation_pub_date="2023-07-17",
             a_registration_date="2023-07-20",a_xr_date="2023-07-21",a_bonus_date="2023-07-21",bonus_ratio_rmb=8.533)]}
+        self.queries = []
+        class Value:
+            def __init__(self,fn): self.fn=fn
+            def __and__(self,other): return Value(lambda row:self.fn(row) and other.fn(row))
+            def __or__(self,other): return Value(lambda row:self.fn(row) or other.fn(row))
+            def label(self,name): return self
         class Column:
+            def __init__(self,kind,name): self.kind,self.name=kind,name
+            def __eq__(self,value): return Value(lambda row:row.get(self.name)==value)
             def in_(self,values): return list(values)
             def __lt__(self,day): return str(day)
             def __ge__(self,day): return str(day)
         class Query:
-            def __init__(self,table): self.table=table
+            def __init__(self,table,*args): self.table,self.args=table,args
             def filter(self,*criteria): self.criteria=criteria;return self
             def limit(self,n): return self
         def read(q):
             codes,cutoff,start=q.criteria
             assert cutoff<=str(self.context.current_dt.date()) and codes and start
-            return pd.DataFrame(self.events[q.table.kind])
-        fund=NS(kind="fund",code=Column(),pub_date=Column())
-        stock=NS(kind="stock",code=Column(),implementation_pub_date=Column())
+            kind=q.table.kind
+            pub="pub_date" if kind=="fund" else "implementation_pub_date"
+            rows=[row for row in self.events[kind] if row["code"] in codes and start<=row[pub]<cutoff]
+            self.queries.append((kind,bool(q.args),start,cutoff,len(rows)))
+            if q.args:
+                rows=[dict(id=r["id"],unchanged=int(q.args[-1].fn(r)),**{pub:r[pub]}) for r in rows]
+            return pd.DataFrame(rows)
+        class Table:
+            def __init__(self,kind): self.kind=kind
+            def __getattr__(self,name): return Column(self.kind,name)
+        fund,stock=Table("fund"),Table("stock")
         monkeypatch.setitem(sys.modules,"jqdata",NS(get_all_trade_days=lambda:self.days+self.future,query=Query,finance=NS(FUND_DIVIDEND=fund,STK_XR_XD=stock,run_query=read)))
         self.price = {("2023-07-20","600900.XSHG"):dict(close=22.40),
                       ("2023-07-21","600900.XSHG"):dict(pre_close=21.58, high_limit=23.74, low_limit=19.42)}
@@ -741,3 +757,84 @@ def test_raw_difference(monkeypatch):
     report = compare_records(local, rows, platform, 100)
     assert not report["summary"]["consistent"]
     assert report["differences"] == [dict(day=day, field="plan", local=1, cloud=close["plan"])]
+
+
+def test_incremental_rights(tmp_path,monkeypatch):
+    import datetime
+    from copy import deepcopy
+    home = setup_project(tmp_path)
+    file = prepare(tmp_path,home,"increment",1).with_name("strategy.py")
+    h = Platform(home,file,monkeypatch)
+    h.call("2023-12-29","15:30")
+    original = deepcopy(h.g.event_history)
+    assert len(h.queries)==2
+    changes = dict(id=2,code="511090",event_id=404001,pub_date="2023-12-31",process_id=405002,
+                   record_date="2024-01-04",ex_date="2024-01-05",pay_date="2024-01-09",proportion=1.5)
+    h.events["fund"]=[changes]
+    h.call("2024-01-02","open")
+    assert h.g.event_inputs[0][0][-1]==1.5
+    assert original != h.g.event_history
+    assert h.queries[-1][:2]==("stock",True)
+    api = h.callbacks["open"].__globals__
+    update = api["update_events"]
+    for day in ("2024-01-02","2024-01-03","2024-01-04"):
+        h.context.current_dt=datetime.datetime.fromisoformat(day)
+        count = len(h.queries)
+        if day=="2024-01-03":
+            changes["proportion"]=2.
+        if day=="2024-01-04":
+            changes["dividend_cancel_date"]="2024-01-03"
+        got = update(day)
+        if day=="2024-01-02":
+            assert len(h.queries)==count+2 and all(q[1] for q in h.queries[count:])
+        else:
+            assert h.queries[count+1][:3]==("fund",False,"2023-12-31")
+        assert got==list(api["native_events"](day))
+        assert update(day)==got
+        if day=="2024-01-03":
+            assert got[0]["cash"]==2.
+        if day=="2024-01-04":
+            assert all(e["source"]!="fund" for e in got)
+    ok = deepcopy(h.g.event_history)
+    h.events["stock"]=[]
+    with pytest.raises(ValueError,match="既有权益"):
+        update(day)
+    assert ok==h.g.event_history
+    h.events["fund"]=[changes]*3000
+    with pytest.raises(ValueError,match="不完整"):
+        update(day)
+    assert ok==h.g.event_history
+
+
+def test_history_vs_delta(tmp_path,monkeypatch):
+    import datetime
+    import time
+    from copy import deepcopy
+    home = setup_project(tmp_path)
+    def replay(full):
+        file = prepare(tmp_path,home,"window"+str(int(full)),1).with_name("strategy.py")
+        h = Platform(home,file,monkeypatch)
+        h.events["fund"]=[dict(id=44,code="511090",event_id=404001,pub_date="2023-12-28",
+             process_id=405002,record_date="2024-01-10",ex_date="2024-01-11",
+             pay_date="2024-01-15",proportion=1.5)]
+        h.call("2023-12-29","15:30")
+        days = []
+        start = time.perf_counter()
+        for day in ("2024-01-02","2024-01-03","2024-01-04","2024-01-05"):
+            if day>"2024-01-02":
+                h.future.append(datetime.date.fromisoformat(day))
+            if full or day=="2024-01-04":
+                h.g.event_history = {}
+            if day=="2024-01-03":
+                h.events["fund"].append(dict(h.events["fund"][0],code="513100",id=45,
+                                              pub_date="2023-11-25"))
+            if day=="2024-01-05":
+                h.events["fund"].pop()
+            h.call(day,"open")
+            h.call(day,"15:30")
+            days.append(deepcopy(h.g.last_row))
+        print(full,len(h.queries),sum(q[-1] for q in h.queries),
+              sum(not q[-1] for q in h.queries),sum(q[1] for q in h.queries),
+              time.perf_counter()-start)
+        return days
+    assert replay(False)==replay(True)

@@ -150,8 +150,89 @@ OLD_TRANSFERS = {
 }
 
 
-def native_events(day,only=None):
+def equity_source(table, stock, codes, pub, day, staging):
+    """Check identities and previous content before advancing either table."""
     from jqdata import finance, query
+    date_field = getattr(table,pub)
+    first = "2000-01-01"
+    scope = ("stock" if stock else "fund",tuple(sorted(codes)))
+    history = getattr(g,"event_history",{}).get(scope) if staging is not None else None
+    names = ["code",pub]+(
+        ["bonus_cancel_pub_date","a_registration_date","a_xr_date","a_bonus_date",
+         "plan_progress","transfer_ratio","dividend_ratio","bonus_ratio_rmb","note_of_no_dividend"]
+        if stock else ["dividend_cancel_date","record_date","ex_date","otc_ex_date",
+                       "pay_date","fund_paid_date","process_id","event_id","proportion","split_ratio"])
+
+    def fetch(selection,start):
+        result = finance.run_query(selection.filter(table.code.in_(list(codes)),
+                                   date_field < day, date_field >= start).limit(3000))
+        if len(result)>=3000:
+            raise ValueError("权益查询不完整，请分段核实 "+str(list(codes)))
+        return result.to_dict("records")
+
+    # In the absence of a reliable modification clock, a date alone
+    # cannot reveal a deleted row, backfill or silent amendment. Ask for
+    # each id, its publication date and equality to its last visible version.
+    start = first
+    previous = {}
+    seen = None
+    if history and history[0]<=day and history[1]:
+        previous = history[1]
+        probe = None
+        if all(hasattr(table,k) for k in ["id"]+names) and scope not in getattr(g,"full_checks",set()):
+            try:
+                matches = []
+                for key,row in previous.items():
+                    match = table.id==key
+                    for name in names:
+                        match = match & (getattr(table,name)==row[name])
+                    matches.append(match)
+                while len(matches)>1:
+                    matches = [a|b for a,b in zip(matches[::2],matches[1::2])]+(
+                        matches[-1:] if len(matches)%2 else [])
+                probe = fetch(query(table.id,date_field,matches[0].label("unchanged")),first)
+            except (AttributeError,TypeError,NotImplementedError):
+                # Older query builders may not implement column expressions.
+                # Keep the original full check, never assume nothing changed.
+                g.full_checks = getattr(g,"full_checks",set()) | {scope}
+        if probe is not None:
+            seen = {}
+            changes = []
+            for row in probe:
+                key = field(row,"id")
+                stamp = str(field(row,pub))[:10]
+                if key is None or key in seen or not first<=stamp<day or "unchanged" not in row:
+                    raise ValueError("权益索引缺失或重复 "+str(list(codes)))
+                seen[key] = stamp
+                if key not in previous or field(row,"unchanged")!=1:
+                    changes.append(stamp)
+            if not changes:
+                retained = {k:previous[k] for k in seen}
+                staging[scope] = (day,retained)
+                return retained.values()
+            overlap = (pd.Timestamp(history[0])-pd.Timedelta(days=1)).date().isoformat()
+            start = max(first,min([overlap]+changes))
+
+    rows = {k:r for k,r in previous.items()
+            if seen is not None and k in seen and seen[k]<start}
+    for row in fetch(query(table),start):
+        key = field(row,"id")
+        if field(row,pub) is None:
+            raise ValueError(str(row["code"])+" 缺少权益公告时间")
+        if str(row["code"]) not in codes or str(row[pub])[:10]>=day:
+            continue
+        if key is None or key in rows:
+            raise ValueError(str(row["code"])+" 重复或缺少权益编号")
+        rows[key] = dict([(name,field(row,name)) for name in names]+[("id",key)])
+    if seen is not None and {k:str(row[pub])[:10] for k,row in rows.items()}!=seen:
+        raise ValueError("权益增量与索引不一致 "+str(list(codes)))
+    if staging is not None:
+        staging[scope] = (day,rows)
+    return rows.values()
+
+
+def native_events(day,only=None,staging=None):
+    from jqdata import finance
     for stock in (False, True):
         codes = {s if stock else s.split(".")[0]:s for s,a in zip(g.cfg.codes,g.cfg.items)
                  if (a["kind"]=="stock")==stock and (only is None or only==s)}
@@ -159,12 +240,7 @@ def native_events(day,only=None):
             continue
         table = finance.STK_XR_XD if stock else finance.FUND_DIVIDEND
         pub = "implementation_pub_date" if stock else "pub_date"
-        date_field = getattr(table,pub)
-        data = finance.run_query(query(table).filter(table.code.in_(list(codes)),
-                                 date_field < day, date_field >= "2000-01-01").limit(3000))
-        if len(data)>=3000:
-            raise ValueError("权益查询不完整，请分段核实 "+str(list(codes)))
-        for row in data.to_dict("records"):
+        for row in equity_source(table,stock,codes,pub,day,staging):
             if str(row["code"]) not in codes:
                 continue
             code = codes[str(row["code"])]
@@ -239,7 +315,8 @@ def native_events(day,only=None):
 
 def update_events(day,only=None):
     global DIVIDENDS, SPLIT_ANNOUNCEMENTS, SPLITS
-    rows = list(native_events(day,only))
+    staging = {}
+    rows = list(native_events(day,only,staging))
     if only:
         rows += [v for v in g.observed_events.values() if v["code"]!=only]
     cash, forecasts, observed = [], {}, {}
@@ -267,6 +344,8 @@ def update_events(day,only=None):
                     raise ValueError(key[0]+" "+key[1]+" 既有权益发生修订，请核实分户与登记日后重放")
     if not getattr(g,"prepared",None):
         g.confirmed, g.effective_splits = set(), {}
+    g.event_history = dict(getattr(g,"event_history",{}))
+    g.event_history.update(staging)
     g.observed_events = observed
     g.event_inputs = (cash, forecasts)
     restore_events()
@@ -363,6 +442,7 @@ def initialize(context):
     g.platform_rights, g.timing_gap, g.tax_total = {}, 0., 0.
     g.hold_buys = False
     g.published = set()
+    g.event_history, g.full_checks = {},set()
     g.effective_splits, g.confirmed, g.observed_events = {},set(),{}
     run_daily(deliver, time="15:40", reference_security="000300.XSHG")
     run_daily(on_open, time="open", reference_security="000300.XSHG")
