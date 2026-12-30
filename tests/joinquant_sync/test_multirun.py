@@ -399,10 +399,21 @@ def test_existing_strategy_new_run_and_disconnect(
         listing.update(counts=["0","2"],url=listing["url"][:-1]+"2")
         from joinquant_sync import run_stage
         monkeypatch.setattr(run_stage,"read_backtest_source",trial.read_backtest_source)
+        if not cross_run:
+            head = short.read_bytes().splitlines(keepends=True)[0]
+            short.write_bytes(head.replace(plan["baseline"]["logic_sha256"].encode(), b"wrong"))
+            call("compile-status",reason="executed configuration or source changed")
+            short.write_bytes(head)
         rejected = call("compile-status",reason="compile error")
         digest = next(item["review"] for item in rejected if "review" in item)
         call("submit",reason="slot history changed")
         call("compile-close",reason="confirmed failed compile only",extra=["--confirm-failure",previous_digest])
+        if cross_run:
+            late = history.pop(0)
+            listing.update(counts=["0","1"],url=listing["url"][:-1]+"1")
+            call("compile-close",reason="compile history disappeared",extra=["--confirm-failure",previous_digest])
+            history.insert(0,late)
+            listing.update(counts=["0","2"],url=listing["url"][:-1]+"2")
         monkeypatch.setattr(trial.editor, "compile_state", lambda p: dict(running=False))
         call("compile-close",extra=["--confirm-failure",digest])
         assert clicks==["compile"]

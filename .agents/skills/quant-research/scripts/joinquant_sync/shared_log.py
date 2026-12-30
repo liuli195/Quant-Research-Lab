@@ -106,7 +106,7 @@ def bind(writer, history, current, start, owner):
     }
 
 
-def check_rows(raw, writer, start):
+def check_rows(raw, writer, start, *, partial_compile=False):
     meta = writer.get("shared")
     if not meta:
         return start
@@ -142,9 +142,13 @@ def check_rows(raw, writer, start):
                 ):
                     raise ValueError("missing first activation")
                 start = day
+    if partial_compile and (live or writer["path"] != meta.get("JQ_COMPILE_LOG")
+                            or any(json.loads(line).get("event")=="run_end" for line in lines)):
+        raise ValueError("invalid partial compile")
     if not live and meta.get("JQ_COMPILE_LOG"):
         expected = "simple_backtest" if writer["path"] == meta["JQ_COMPILE_LOG"] else "full_backtest"
-        if any(json.loads(line).get("run_type") != expected for line in (lines[0], lines[-1])):
+        boundaries = lines[:1] if partial_compile else (lines[0], lines[-1])
+        if any(json.loads(line).get("run_type") != expected for line in boundaries):
             raise ValueError("wrong execution type")
     if meta.get("JQ_NATIVE_AUDIT") in NATIVE_VERSIONS:
         if json.loads(lines[0]).get("schema") != meta["JQ_NATIVE_AUDIT"]:
@@ -152,7 +156,7 @@ def check_rows(raw, writer, start):
         if live and json.loads(lines[0]).get("owner")!=writer.get("owner"):
             raise ValueError("simulation identity mismatch")
         try:
-            restore_daily(raw, active=live)
+            restore_daily(raw, active=live or partial_compile)
         except (TypeError, KeyError, IndexError, ZeroDivisionError) as exc:
             raise ValueError("invalid strategy data") from exc
     return start

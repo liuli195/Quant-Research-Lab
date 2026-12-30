@@ -138,12 +138,12 @@ def errors(result):
     )
 
 
-def performance(raw, job, settings):
+def performance(raw, job, settings, *, partial=False):
     """Validate the contract, leaving business reconstruction with the log reader."""
     lines = raw.splitlines()
     validate_attribution(
         lines,
-        "done",
+        "running" if partial else "done",
         True,
         expected_token=job.short_path[:-6],
         expected_path=job.short_path,
@@ -160,8 +160,13 @@ def performance(raw, job, settings):
     ):
         raise ValueError("executed configuration or source changed")
     shared_log.check_rows(
-        raw, dict(job.writer, path=job.short_path), settings["start_date"]
+        raw,
+        dict(job.writer, path=job.short_path),
+        settings["start_date"],
+        partial_compile=partial,
     )
+    if partial:
+        return None
     perf = last.get("performance") or {}
     # Runtime exposes dates, frequency and starting cash. The editor verifies the interpreter.
     if perf.get("settings") != {
@@ -190,7 +195,12 @@ def performance(raw, job, settings):
 
 def compilation_history(job, page, intent, rows):
     before = intent["before"]
+    observed = job.slot / (job.token + ".compile-history.json")
     if fixed.index(before) == fixed.index(rows):
+        if observed.exists() or fixed.index(job.state["history"]) != fixed.index(
+            before
+        ):
+            raise ValueError("compile history disappeared")
         return
     added = fixed.new_row(before, rows)
     cfg = intent["report"]["settings"]
@@ -209,6 +219,15 @@ def compilation_history(job, page, intent, rows):
         probe.close()
     if code.replace("\r\n", "\n").strip() != job.form["code"].strip():
         raise ValueError("wrong compile source")
+    # Once seen, require the same terminal execution. Links alone may rotate.
+    fixed.evidence(
+        observed,
+        dict(
+            created=added["created_at"],
+            dates=added["date_range"],
+            status=added["status"],
+        ),
+    )
     owners = fixed.LinkOwners(job.slot)
     owners.observe(rows)
     owners.save()
@@ -270,9 +289,12 @@ def compile_receipt(job, page, rows):
     )
     added = compilation_history(job, page, intent, rows)
     marker = "compile-complete " + job.short_path
-    perf = (
-        performance(raw, job, report["settings"]) if marker in result["log"] else None
-    )
+    complete = marker in result["log"]
+    if raw and not complete:
+        # Even a failed run must own every existing row, including partial logs.
+        partial = json.loads(raw.splitlines()[-1]).get("event") != "run_end"
+        performance(raw, job, report["settings"], partial=partial)
+    perf = performance(raw, job, report["settings"]) if complete else None
     if added and added["status"] == "failed":
         receipt["failed_row"] = added["created_at"]
         receipt["failure"] = "compile error"
