@@ -1975,6 +1975,7 @@ def _sync_backtest(page, repository, strategy_name, target_selector, attribution
             "requested attribution path does not match target code"
         )
     restore_options = {}
+    export_options = {"retain_export": True} if execution else {}
     if existing and selected_attribution_path:
         from .cleanup import recovery
         restore_url = existing["source"]["url"] if execution else target["detail_url"]
@@ -1986,7 +1987,7 @@ def _sync_backtest(page, repository, strategy_name, target_selector, attribution
         page,
         str((target.get("aliases") or [""])[0]),
         attribution_path=selected_attribution_path,
-        **restore_options,
+        **restore_options, **export_options,
     )
     def refresh():
         rows = discover_history_targets(page, strategy_name)
@@ -2010,7 +2011,7 @@ def _sync_backtest(page, repository, strategy_name, target_selector, attribution
         page,
         str((refreshed.get("aliases") or [""])[0]),
         attribution_path=selected_attribution_path,
-        **restore_options,
+        **restore_options, **export_options,
     )
     if _research_remote_fingerprint(research_before) != _research_remote_fingerprint(
         research_after

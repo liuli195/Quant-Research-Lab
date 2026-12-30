@@ -121,7 +121,9 @@ def test_source_deployment(tmp_path):
         assert "import m09" not in code
         assert plan["scenario"]["parameters"]["FacilityLimit"] == cap
         assert plan["token"]+".jsonl" in code
-        assert cli(tmp_path,"backtest","rehearse","--run",run)["offline"]
+        report = cli(tmp_path,"backtest","rehearse","--run",run)
+        assert report["offline"] and report["compiles"] == report["submits"] == 1
+        assert len(set(report["paths"])) == 2
         library = tmp_path/"joinquant/libraries/JQAuditLog.py"
         library.rename(library.with_suffix(".bak"))
         assert cli(tmp_path,"backtest","rehearse","--run",run,status=2)["reason"]
@@ -1011,3 +1013,62 @@ def test_batch_bytes(tmp_path,monkeypatch):
     h.g.live=True
     api["_append"](h.context,"day",data="live")
     assert len(h.log.splitlines())==7 and not h.g.batch_lines
+
+
+def test_independent_project_rounds(tmp_path):
+    """Exercise a different module, calendar, capital and parameter domain through the CLI."""
+    import hashlib
+    import shutil
+
+    (tmp_path/".local").mkdir()
+    project = "strategy-827"
+    home = tmp_path / "joinquant" / "strategies" / project / "research"
+    home.mkdir(parents=True)
+    library = tmp_path / "joinquant/libraries/JQAuditLog.py"
+    library.parent.mkdir()
+    shutil.copyfile(ROOT / "joinquant/libraries/JQAuditLog.py",library)
+    baseline = home/"baseline.json"
+    baseline.write_text(json.dumps(dict(project_id=project, universe=["a"],
+        parameters=dict(speed=1),expansion=dict(fields={"parameters.speed":[1,9]},constraints=[],pool=["a","b"]))))
+    (home/"independent.py").write_text(f"""
+import JQAuditLog as jq_logger
+SCENARIO = None
+PLATFORM_CAPITAL = None
+JQ_COMPILE_LOG = ""
+JQ_AUTO_AUDIT_PATH = ""
+JQ_LIVE_LOG = "inactive"
+JQ_LOG_RELEASE = "2.0.0"
+JQ_LIBRARY_SHA = "{hashlib.sha256(library.read_bytes()).hexdigest()}"
+NOTIFY = False
+BACKTEST_NOTIFY = "off"
+FeishuRelayTools = None
+def initialize(ctx):
+    ctx.value = SCENARIO['parameters']['speed']
+def audit_event(ctx):
+    path = {{"simple_backtest":JQ_COMPILE_LOG,"full_backtest":JQ_AUTO_AUDIT_PATH}}[ctx.mode]
+    return jq_logger.append_event(read_file,write_file,path,path[:-6],0,'run_start',dict(run_type=ctx.mode))
+""")
+    cli(tmp_path,"study","question","--id","portable","--strategy",project,"--text","different",entry=LOCAL)
+    seen = set()
+    for i in (1,3,5):
+        run = f"sample-{i}"
+        scenario = tmp_path/(run+".json")
+        cli(tmp_path, "expand","--baseline",baseline,"--axis",f"parameters.speed=[{i}]",
+            "--select","case-1","--out",scenario,entry=LOCAL)
+        manifest = home/"deployment.json"
+        manifest.write_text(json.dumps(dict(project_id=project,modules=["independent"],
+            start_date=f"2022-0{i}-03",end_date="2022-09-30",capital=12345*i)))
+        report = cli(tmp_path,"backtest","prepare","--project",manifest,"--run",run,
+                     "--study","portable","--account","different","--scenario",scenario)
+        assert report["settings"]["capital"] == str(12345*i)
+        assert report["settings"]["start_date"] == f"2022-0{i}-03"
+        check = cli(tmp_path,"backtest","rehearse","--run",run)
+        assert check["compiles"] == check["uploads"] == check["submits"] == 1
+        assert len(set(check["paths"])) == 2 and not seen.intersection(check["paths"])
+        seen.update(check["paths"])
+        file=tmp_path/".local"/("backtest-"+run)/"strategy.py"
+        actual = subprocess.check_output([sys.executable,"-I","-B","-c",
+            "import sys,runpy;sys.path.insert(0,'joinquant/libraries');"
+            "d=runpy.run_path(sys.argv[1]);print(d['SCENARIO']['parameters']['speed'])",
+            str(file)],cwd=tmp_path)
+        assert int(actual) == i

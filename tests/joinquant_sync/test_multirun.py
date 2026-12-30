@@ -151,7 +151,7 @@ def test_fixed_target_requires_project_and_anchor(tmp_path, monkeypatch, capsys)
     assert json.loads(capsys.readouterr().out)["reason"] == "prepare_required"
 
 
-@pytest.mark.parametrize("replace_log, cross_run", [(True, False), (False, True), (False, False)])
+@pytest.mark.parametrize("replace_log, cross_run", [(True, False), (False, True), (False, False), ("error", False)])
 def test_existing_strategy_new_run_and_disconnect(
     tmp_path, monkeypatch, capsys, replace_log, cross_run
 ):
@@ -209,10 +209,10 @@ def test_existing_strategy_new_run_and_disconnect(
     anchor.write_text(json.dumps(proof))
     page = Mock()
     page.locator.return_value.count.return_value = 0
-    page.locator.return_value.inner_text.return_value = "已保存"
+    page.locator.return_value.inner_text.return_value = "保 存"
     probe = Mock()
     probe.locator.return_value.count.return_value = 0
-    probe.locator.return_value.inner_text.return_value = "已保存"
+    probe.locator.return_value.inner_text.return_value = "保 存"
     page.context.new_page.return_value = probe
     page.locator.return_value.evaluate_all.return_value = []
     monkeypatch.setattr(
@@ -242,13 +242,14 @@ def test_existing_strategy_new_run_and_disconnect(
     defaults = dict(dates, capital="100000", start_date="2019-01-01")
     doc = dict(original["form"], settings=defaults)
     monkeypatch.setattr(trial.editor, "read_form", lambda *a: dict(doc))
-    monkeypatch.setattr(trial.editor, "quota", lambda *a: {})
+    usage = dict(used=1., limit=60., remaining=59.)
+    monkeypatch.setattr(trial.editor, "quota", lambda *a: dict(usage))
     monkeypatch.setattr(trial.editor, "upload", lambda *a: doc.update(plan["form"]))
     monkeypatch.setattr(
         trial.editor, "apply_settings", lambda _, cfg: doc.update(settings=cfg)
     )
 
-    def call(op, run="first", reason=None):
+    def call(op, run="first", reason=None, extra=()):
         args = [
             "backtest",
             op,
@@ -262,11 +263,12 @@ def test_existing_strategy_new_run_and_disconnect(
         ]
         if op == "bind":
             args.extend(["--anchor", str(anchor)])
-        rc = jq_sync.main(args)
+        rc = jq_sync.main(args + list(extra))
         output = capsys.readouterr().out
         assert rc == (2 if reason else 0), output
         if reason:
             assert reason in output, output
+        return [json.loads(line) for line in output.splitlines()]
 
     if replace_log:
         call("bind", "old", "run already")
@@ -310,8 +312,8 @@ def test_existing_strategy_new_run_and_disconnect(
                     ),
                 )
             return (
-                dict(ok=True, content="")
-                if log.exists()
+                dict(ok=True, content=(fs / arg["path"]).read_text("utf8"))
+                if (fs / arg["path"]).exists()
                 else dict(ok=False, status=404)
             )
         import io
@@ -339,12 +341,69 @@ def test_existing_strategy_new_run_and_disconnect(
     call("upload")
     assert doc == plan["form"]
     doc.update(settings=defaults)
+    call("submit", reason="compile required")
+    short = next(path for path in fs.glob("*.jsonl") if path != log)
+    assert not short.read_bytes() and not log.read_bytes()
+    clicks = []
+    monkeypatch.setattr(trial.editor, "compile_control", lambda p: None)
+    def do_compile(p, persist):
+        persist()
+        clicks.append("compile")
+        assert doc["settings"]["start_date"] != dates["start_date"]
+        from joinquant_sync.archive import detect_attribution_writer
+        meta = detect_attribution_writer(doc["code"])["shared"]
+        records = [dict(seq=i+1, event=event, audit_token=short.stem,
+                        current_dt=doc["settings"][date_key], schema=meta["JQ_NATIVE_AUDIT"],
+                        run_type="simple_backtest", log_release=meta["JQ_LOG_RELEASE"],
+                        library_sha256=meta["JQ_LIBRARY_SHA"])
+                   for i,(event,date_key) in enumerate([("run_start","start_date"),("run_end","end_date")])]
+        records[-1]["performance"] = dict(seconds=4., timings={"example":[2,3.]})
+        short.write_bytes(b"".join(json.dumps(row).encode()+b"\n" for row in records))
+        usage.update(used=1.06, remaining=58.94)
+        return dict(running=False, errors="ValueError" if replace_log=="error" else "", log="completed")
+    monkeypatch.setattr(trial.editor, "compile_once", do_compile)
+    from joinquant_sync import shared_log
+    monkeypatch.setattr(shared_log, "restore_daily", lambda *a, **kw: dict(results=[1]))
+    budget = ["--estimate-minutes","2","--basis","previous comparable run"]
+    dry = [*budget,"--max-seconds", "3" if replace_log else "5"]
+    call("compile", reason="estimate")
+    call("compile", reason="insufficient",extra=[*dry,"--estimate-minutes","62"])
+    report = next(r for r in call("compile",extra=dry) if "approval" in r)
+    assert not clicks and report["remaining"]==59 and report["after"]==57
+    approved = [*dry,"--approve",report["approval"]]
+    usage.update(used=1.5,remaining=58.5)
+    call("compile", reason="approval",extra=approved)
+    assert not clicks
+    usage.update(used=1.,remaining=59.)
+    report = next(r for r in call("compile",extra=dry) if "approval" in r)
+    approved = [*dry,"--approve",report["approval"]]
+    if replace_log=="error":
+        call("compile",reason="compile error",extra=approved)
+        rejected = call("compile-status",reason="compile error")
+        digest = next(item["review"] for item in rejected if "review" in item)
+        call("submit",reason="compile required")
+        call("compile-close",reason="confirmed failed compile only")
+        call("compile-close",extra=["--confirm-failure",digest])
+        assert clicks==["compile"]
+        return
+    call("compile",extra=approved)
+    call("compile",reason="already_requested",extra=approved)
+    assert clicks == ["compile"] and not log.read_bytes()
     if replace_log:
+        call("compile-status", reason="performance")
+        call("submit",reason="compile required")
         log.rename(fs / "original")
         log.touch()
-        call("submit", reason="changed")
-        assert not first.with_name("submit-intent.json").exists()
+        call("compile-status", reason="changed")
         return
+    checked = next(r for r in call("compile-status") if "review" in r)
+    assert checked["performance"]["seconds"] == 4
+    assert checked["decision"] == "investigate" and checked["slowest"] == "example"
+    call("submit",reason="review",extra=budget)
+    formal = [*budget,"--review",checked["review"],"--assessment","pass"]
+    call("submit", reason="review", extra=[*formal[:-1],"problem"])
+    call("submit", reason="diagnosis", extra=formal)
+    formal += ["--diagnosis","example: 2 calls took 3s total, normal for this reference"]
     clicks = []
 
     def timeout(*args):
@@ -353,15 +412,19 @@ def test_existing_strategy_new_run_and_disconnect(
         raise TimeoutError("disconnect")
 
     monkeypatch.setattr(trial.editor, "submit", timeout)
-    for label in ("运行回测", "回测需5积分"):
+    for label in ("回测需5积分",):
         page.locator.side_effect = lambda selector: (
             Mock(inner_text=lambda: label)
             if selector == "#daily-new-backtest-button"
             else page.locator.return_value
         )
-        call("submit", reason="cost_not_confirmed_free")
+        call("submit", reason="cost_not_confirmed_free", extra=formal)
         assert not clicks
-    label = "免费回测"
+    label = "运行回测"
+    call("submit",reason="approval",extra=[*formal,"--approve",report["approval"]])
+    preview = next(r for r in call("submit",extra=formal) if "approval" in r)
+    assert not clicks and preview["remaining"] == 58.94
+    proceed = [*formal, "--approve", preview["approval"]]
     with monkeypatch.context() as patch:
         patch.setattr(
             trial.editor,
@@ -370,10 +433,10 @@ def test_existing_strategy_new_run_and_disconnect(
                 dict(doc, code="changed") if surface is probe else dict(doc)
             ),
         )
-        call("submit", reason="concurrent")
+        call("submit", reason="concurrent",extra=proceed)
         assert not clicks
     row.update(detail_url=receipt[:-32] + "8" * 32, aliases=["8" * 32])
-    call("submit", reason="disconnect")
+    call("submit", reason="disconnect",extra=proceed)
     row.update(detail_url=receipt[:-32] + "7" * 32, aliases=["7" * 32])
     call("submit", reason="already_requested")
     # A copied, pre-click workspace has no local submission file.
@@ -381,6 +444,8 @@ def test_existing_strategy_new_run_and_disconnect(
     local.rename(first.with_name("first-copy.json"))
     call("submit", reason="already_requested")
     assert len(clicks) == 1
+    usage.update(used=2.,remaining=58.)
+    log.write_bytes(b"offline")
     call("status", reason="unconfirmed")
     row.update(detail_url=receipt[:-32] + "5" * 32, aliases=["5" * 32])
     new = dict(
@@ -477,7 +542,11 @@ def test_existing_strategy_new_run_and_disconnect(
         patch.setattr(research_cloud, "fetch_research_backtest", cross_links)
         patch.setattr(shared_log, "replay", lambda *args: dict(results=[]))
         if not cross_run:
+            log.write_bytes(b"wrong")
+            call("collect", reason="formal log changed")
+            log.write_bytes(b"offline")
             call("collect")
+            assert first.with_name("settlement.json").exists()
             cached = first.with_name("facts.json")
             proof_file = first.with_name("execution.json")
             proof_bytes = proof_file.read_bytes()
@@ -616,3 +685,14 @@ def test_ordinary_archive_collision(tmp_path, monkeypatch, capsys):
     assert not (obj.parents[1] / "manifest.json").exists()
     assert not (obj.parents[2] / "strategy_index.csv").exists()
     assert (obj / "manifest.json").read_bytes() == manifest
+
+
+@pytest.mark.parametrize("seconds,charged,decision", [
+    (3, 3, "review"), (3.001, 2, "investigate"), (5, 3, "investigate"),
+    (5.001, 2, "stop"), (1, 4, "investigate"), (1, 6, "stop"),
+])
+def test_compile_clock(seconds, charged, decision):
+    from joinquant_sync.run_stage import assess
+    perf = dict(seconds=seconds, timings={"load": [10, .1], "run": [1, .9]})
+    result = assess(perf, charged / 60, 5)
+    assert result["decision"] == decision and result["slowest"] == "run"

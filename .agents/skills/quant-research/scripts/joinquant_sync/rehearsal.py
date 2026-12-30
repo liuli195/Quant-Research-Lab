@@ -373,6 +373,17 @@ def action(args, state, log, stats):
             return dict(
                 readback=fingerprint(doc), reused=reused, settings=doc["settings"]
             )
+        if op == "compile":
+            from datetime import date
+            if current != doc or state.get("confirmed") != fingerprint(doc):
+                raise ValueError("unverified_upload")
+            short = editor.short_settings(doc["settings"], date.today())
+            editor.apply_settings(page, short)
+            result = editor.compile_once(page, lambda: log("compiled", short))
+            if result["errors"] != "":
+                raise ValueError("compile error")
+            editor.apply_settings(page, doc["settings"])
+            return
         if op == "submit":
             if state.get("confirmed") != fingerprint(doc):
                 raise ValueError("unverified_upload")

@@ -31,11 +31,11 @@ class Host:
         self.app = runpy.run_path(str(root/"m09_joinquant.py"), init_globals=self.api)
         import uuid
         key = "jq93"+uuid.uuid4().hex
-        self.files = {key+".jsonl":"",key+"live.jsonl":""}
+        self.files = {key+".jsonl":"",key+"live.jsonl":"",key+"compile.jsonl":""}
         def write(path,text,append):
             assert append
             self.files[path] += text
-        self.app["initialize"].__globals__.update(JQ_AUTO_AUDIT_PATH=key+".jsonl",
+        self.app["initialize"].__globals__.update(JQ_AUTO_AUDIT_PATH=key+".jsonl", JQ_COMPILE_LOG=key+"compile.jsonl",
             JQ_LIVE_LOG=key+"live.jsonl", JQ_LIVE_OWNER="offline", read_file=self.files.__getitem__,
             write_file=write)
         self.app["initialize"].__globals__["update_events"] = lambda day: []  # legacy injected events
@@ -583,7 +583,7 @@ def test_archive_replay(repo_root, monkeypatch):
     from scripts.joinquant_sync.shared_log import replay
     raw = h.files[h.g.audit_path].encode()
     code = (repo_root/"joinquant/strategies/strategy-004/research/m09_joinquant.py").read_text(encoding="utf8")
-    writer = detect_attribution_writer(code.replace("jq93UNSET.jsonl",h.g.audit_path))
+    writer = detect_attribution_writer(code.replace("jq93UNSET.jsonl",h.g.audit_path).replace("jq93COMPILEUNSET.jsonl","jq93"+"a"*32+".jsonl"))
     tables = replay(raw, writer, "2025-12-29", day, dict(total_value=100.,cash=12.))
     assert len(tables["balances"]) == len(tables["results"]) == 2
     assert len(tables["orders"]) == len(h.orders)
@@ -685,7 +685,7 @@ def archive_and_query(repo_root,tmp_path,h,raw,days,live=False,legacy=False,miss
     import json
     from scripts.joinquant_sync import shared_log, archive, sync_pipeline, query
     start,day=days[0],days[-1]
-    code=(repo_root/"joinquant/strategies/strategy-004/research/m09_joinquant.py").read_text(encoding="utf8").replace("jq93UNSET.jsonl",h.g.audit_path)
+    code=(repo_root/"joinquant/strategies/strategy-004/research/m09_joinquant.py").read_text(encoding="utf8").replace("jq93UNSET.jsonl",h.g.audit_path).replace("jq93COMPILEUNSET.jsonl","jq93"+"a"*32+".jsonl")
     if prepared:
         code=prepared["form"]["code"]
     target=dict(status="done",page_ordinal="1",detail_url="https://www.joinquant.com/algorithm/backtest/detail?backtestId=offline",date_range=start+" "+day,fence=dict(before_sha256="a"*64,after_sha256="a"*64),collection_fence=dict(collection_before_sha256="b"*64,collection_after_sha256="b"*64))
@@ -797,19 +797,31 @@ def test_history_delivery(repo_root,monkeypatch,switch,expected,mode):
     from scripts.joinquant_sync.shared_log import restore_daily
     h=Host(repo_root,monkeypatch)
     h.context.run_params.type=mode
-    if mode=="unknown":
-        expected=0
+
     sent=[]
     api=h.callbacks["open"].__globals__
     api.update(BACKTEST_NOTIFY=switch,FeishuRelayTools=NS(report_signal_plan=lambda x:sent.append(x) or len(sent)>1))
+    if mode=="unknown":
+        with pytest.raises(ValueError, match="run type"):
+            h.prepare("2025-12-30")
+            h.call("2025-12-29","15:40")
+        assert not any(h.files.values())
+        return
     h.prepare("2025-12-30")
     h.call("2025-12-29","15:40")
+    key = "JQ_COMPILE_LOG" if mode=="simple_backtest" else "JQ_AUTO_AUDIT_PATH"
+    assert h.g.audit_path == api[key]
+    assert all(not data for path,data in h.files.items() if path != api[key])
     h.call("2025-12-30","open")
     h.orders[1].filled=0
     for time in ("15:30","15:40","15:40"):
         h.call("2025-12-30",time)
     h.context.portfolio=NS(total_value=100.,cash=12.)
     api["on_strategy_end"](h.context)
+    if mode=="simple_backtest":
+        import json
+        perf = json.loads(h.files[h.g.audit_path].splitlines()[-1])["performance"]
+        assert perf["seconds"] > 0 and perf["timings"]["day_write"][0] > 0
     records=[e["payload"] for e in restore_daily(h.files[h.g.audit_path].encode())["events"] if e["event"]=="notice"]
     assert len(sent)==expected+bool(expected)
     assert [e["content"]["text"] for e in records if e["status"] in ("failed","sent")]==[m["text"] for m in sent]

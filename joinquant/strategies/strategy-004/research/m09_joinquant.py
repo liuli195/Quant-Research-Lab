@@ -425,6 +425,8 @@ def measured(key, function, *args, **kwargs):
 
 
 def initialize(context):
+    from datetime import datetime, timezone
+    g.started_at = datetime.now(timezone.utc)
     g.timings = {"day_write":[0,0.]}
     g.batch_lines, g.batch_days, g.batch_bytes = [],set(),0
     g.query_rows = g.empty_queries = 0
@@ -980,6 +982,7 @@ FeishuRelayTools = None
 
 # Provision distinct, empty files before starting a run. Never truncate them.
 JQ_AUTO_AUDIT_PATH = "jq93UNSET.jsonl"
+JQ_COMPILE_LOG = "jq93COMPILEUNSET.jsonl"
 JQ_LIVE_LOG = "jq93LIVEUNSET.jsonl"
 JQ_LOG_RELEASE = "2.0.0"
 JQ_LIBRARY_SHA = "eab83c6e652ca5dc47a26afd91fdd4c64078d36663fa5b4ef1e89fbbebdf3dd2"
@@ -1051,14 +1054,19 @@ def _append(context, event, **fields):
 
 def _start(context):
     import json
-    g.live = context.run_params.type == "sim_trade"
-    g.audit_path = JQ_LIVE_LOG if g.live else JQ_AUTO_AUDIT_PATH
-    if ("UNSET" in g.audit_path or JQ_LIVE_LOG == JQ_AUTO_AUDIT_PATH or
+    paths = {"simple_backtest": JQ_COMPILE_LOG, "full_backtest": JQ_AUTO_AUDIT_PATH,
+             "sim_trade": JQ_LIVE_LOG}
+    mode = context.run_params.type
+    if mode not in paths:
+        raise ValueError("unknown run type")
+    g.live = mode == "sim_trade"
+    g.audit_path = paths[mode]
+    if (not g.audit_path or "UNSET" in g.audit_path or len(set(paths.values())) != len(paths) or
             jq_logger.VERSION != JQ_LOG_RELEASE):
         raise ValueError("missing isolated audit file or incompatible library")
     if g.live and (not JQ_LIVE_OWNER or JQ_ORIGINAL_START != (g.activation or str(context.current_dt.date()))):
         raise ValueError("missing simulation ownership")
-    _append(context, "run_start", log_activation=True, schema=JQ_NATIVE_AUDIT,
+    _append(context, "run_start", log_activation=True, schema=JQ_NATIVE_AUDIT, run_type=mode,
             owner=JQ_LIVE_OWNER if g.live else "", config_json=json.dumps(g.cfg.data,allow_nan=False))
 
 
@@ -1124,8 +1132,13 @@ def on_strategy_end(context):
                 or abs(context.portfolio.cash-last["cash"])>.005
                 or abs(context.portfolio.total_value-last["total_value"])>.005):
             raise ValueError("平台终值与最后收盘不符")
-    _append(context,"run_end",total_value=float(context.portfolio.total_value),
-            cash=float(context.portfolio.cash), event_count=g.sequence, days=g.sessions)
+    extra = {}
+    if context.run_params.type == "simple_backtest":
+        from datetime import datetime, timezone
+        extra["performance"] = dict(seconds=(datetime.now(timezone.utc)-g.started_at).total_seconds(),
+                                    timings=g.timings, query_rows=g.query_rows, empty_queries=g.empty_queries)
+    _append(context,"run_end",run_type=context.run_params.type,total_value=float(context.portfolio.total_value),
+            cash=float(context.portfolio.cash), event_count=g.sequence, days=g.sessions, **extra)
     if context.run_params.type=="full_backtest":
         log.info(str((g.timings,g.query_rows,g.empty_queries)))
 
@@ -1135,7 +1148,7 @@ def queue(phase, signal, trade, payload):
     prefix = "【004 多资产长期配置】"
     key = g.audit_path+"/"+key
     if not g.live:
-        prefix = "历史回测，勿执行 "+prefix+JQ_AUTO_AUDIT_PATH+"\n"
+        prefix = "历史回测，勿执行 "+prefix+g.audit_path+"\n"
     payload = dict(payload, strategy_name="004 多资产长期配置", text=prefix+payload["text"])
     if key not in g.sent:
         g.outbox[key] = dict(payload, phase=phase, batch_id=key, signal_date=signal,

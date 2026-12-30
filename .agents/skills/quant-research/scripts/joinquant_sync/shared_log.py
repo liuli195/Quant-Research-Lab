@@ -142,6 +142,10 @@ def check_rows(raw, writer, start):
                 ):
                     raise ValueError("missing first activation")
                 start = day
+    if not live and meta.get("JQ_COMPILE_LOG"):
+        expected = "simple_backtest" if writer["path"] == meta["JQ_COMPILE_LOG"] else "full_backtest"
+        if any(json.loads(line).get("run_type") != expected for line in (lines[0], lines[-1])):
+            raise ValueError("wrong execution type")
     if meta.get("JQ_NATIVE_AUDIT") in NATIVE_VERSIONS:
         if json.loads(lines[0]).get("schema") != meta["JQ_NATIVE_AUDIT"]:
             raise ValueError("wrong native audit version")

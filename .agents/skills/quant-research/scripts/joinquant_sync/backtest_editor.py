@@ -1,6 +1,9 @@
 """Editor operations shared with the browser rehearsal. No login or navigation to production."""
 
 import re
+import math
+import time
+from datetime import date, timedelta
 from pathlib import Path
 
 from .browser import ensure_authenticated, read_editor_code
@@ -26,9 +29,56 @@ def quota(page):
 
     used = minutes("今日已运行时长")
     limit = minutes("免费可用时长")
-    if limit - used < 10:
+    if not math.isfinite(limit) or not math.isfinite(used) or limit <= used:
         raise ValueError("free_time_insufficient")
     return dict(used=used, limit=limit, remaining=limit - used)
+
+
+def stable_editor(page):
+    label = "".join(page.locator("#algo-save-button").inner_text().split())
+    if label not in ("保存", "已保存") or page.locator(".modal:visible").count():
+        raise ValueError("unsaved editor")
+
+
+def short_settings(settings, today):
+    # Same date rule as Quant-Trading jq_automation/cli.py::_compile_date_range.
+    end = min(today, date.fromisoformat(settings["end_date"]))
+    start = max(date.fromisoformat(settings["start_date"]), end - timedelta(days=30))
+    if start >= end:
+        raise ValueError("invalid compile window")
+    return dict(settings, start_date=start.isoformat(), end_date=end.isoformat())
+
+
+def compile_control(page):
+    button = page.get_by_text(re.compile(r"^\s*编译(?:\s*运行)?\s*$")).filter(visible=True)
+    if (button.count() != 1 or not button.is_enabled()
+            or page.locator(".modal:visible").count()):
+        raise ValueError("ambiguous compile control")
+    return button
+
+
+def compile_state(page):
+    return page.evaluate(CONTROLS.with_name("compile.js").read_text("utf8"))
+
+
+def compile_once(page, persist):
+    button = compile_control(page)
+    if compile_state(page)["running"]:
+        raise ValueError("already running")
+    persist()
+    button.click()
+    deadline = time.monotonic() + 300
+    started = False
+    while time.monotonic() < deadline:
+        state = compile_state(page)
+        if page.locator(".modal:visible").count():
+            raise ValueError("unexpected compile dialog")
+        if state["running"]:
+            started = True
+        elif started:
+            return state
+        page.wait_for_timeout(250)
+    raise ValueError("unknown compile status; do not retry")
 
 
 def confirm_free(page):
@@ -36,7 +86,7 @@ def confirm_free(page):
     button = page.locator("#daily-new-backtest-button")
     label = button.inner_text().strip()
     if (page.locator(".modal:visible").count() or
-            not re.fullmatch(r"(?:免费回测|免费运行回测|运行回测[（(]免费[）)]|回测[（(]0积分[）)])",label)):
+            not re.fullmatch(r"(?:运行回测|免费回测|免费运行回测|运行回测[（(]免费[）)]|回测[（(]0积分[）)])",label)):
         raise ValueError("cost_not_confirmed_free")
     return dict(label=label,quota=quota(page))
 
@@ -91,10 +141,10 @@ def upload(page, account, target, before, expected):
         raise ValueError("fill_mismatch")
     if "已保存" not in page.locator("#algo-save-button").inner_text():
         page.locator("#algo-save-button").click()
-    page.locator("#algo-save-button").filter(has_text="已保存").wait_for(
-        state="visible"
-    )
-    page.reload()
+    page.wait_for_load_state("networkidle")
+    stable_editor(page)
+    page.reload(wait_until="networkidle")
+    stable_editor(page)
     actual = inspect(page, account, target)
     if actual["code"] != expected["code"]:
         raise ValueError("saved_content_mismatch")

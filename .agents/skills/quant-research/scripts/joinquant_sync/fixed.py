@@ -141,7 +141,7 @@ def editor_row(rows, name, history):
     return matches[0]
 
 
-def log_file(job, frame, create):
+def log_file(job, frame, create, *, short=False, completed=False):
     """Run in the existing research workspace. Exclusive create or read-only stat."""
     from .research_cloud import workspace, _EXECUTE_JS, _FILE_JS
     from scripts.project_paths import project_root
@@ -151,22 +151,25 @@ def log_file(job, frame, create):
         project_root() / "joinquant/libraries/JQAuditLog.py"
     ).read_text("utf8"):
         raise ValueError("unverified audit library")
-    if not re.fullmatch(r"jq93[a-f0-9]{32}[.]jsonl", job.path):
+    path = job.short_path if short else job.path
+    prefix = "compile-" if short else ""
+    token = path[:-6]
+    if not re.fullmatch(r"jq93[a-f0-9]{32}[.]jsonl", path):
         raise ValueError("invalid log name")
-    owner = job.out / "ownership.json"
+    owner = job.out / (prefix+"ownership.json")
     space = fingerprint(workspace(frame))
     create = create and not owner.exists()
     if create:
-        prior = frame.evaluate(_FILE_JS, dict(path=job.path, remove=False))
+        prior = frame.evaluate(_FILE_JS, dict(path=path, remove=False))
         if prior.get("ok") or prior.get("status") != 404:
             raise ValueError("log exists or absence not verified")
         job.save(
-            "creation-intent.json", dict(path=job.path, space=space, token=job.token)
+            prefix+"creation-intent.json", dict(path=path, space=space, token=token)
         )
     elif not owner.exists():
         raise ValueError("missing log ownership")
     code = f"""import os,json,stat
-p={job.path!r}
+p={path!r}
 with open(p,{"'xb'" if create else "'rb'"}) as f:
     s=os.fstat(f.fileno())
     if not stat.S_ISREG(s.st_mode) or s.st_nlink!=1 or os.path.islink(p) or not os.path.samestat(s,os.lstat(p)):
@@ -179,17 +182,24 @@ with open(p,{"'xb'" if create else "'rb'"}) as f:
     if (
         set(file) != {"dev", "ino", "ctime", "size"}
         or not file["ino"]
-        or file["size"] != 0
+        or (not completed and file["size"] != 0)
     ):
         raise ValueError("empty log changed")
     doc = dict(
-        space=space, path=job.path, file=file, token=job.token, slot=job.slot.name
+        space=space, path=path, file=file, token=token, slot=job.slot.name
     )
-    current = frame.evaluate(_FILE_JS, dict(path=job.path, remove=False))
+    current = frame.evaluate(_FILE_JS, dict(path=path, remove=False))
+    if completed:
+        original = read(owner)
+        if (not current.get("ok") or len(current["content"].encode()) != file["size"]
+                or dict(doc, file=original["file"]) != original
+                or any(file[key] != original["file"][key] for key in ("dev", "ino"))):
+            raise ValueError("log ownership changed")
+        return current["content"].encode()
     if not current.get("ok") or current.get("content") != "":
         raise ValueError("log readback changed")
     evidence(owner, doc)
-    job.log(exclusive=job.path)
+    job.log(exclusive=path)
 
 
 def submission(job):
@@ -299,6 +309,9 @@ def finish(job, repository):
     owner = read(job.out / "ownership.json")
     creation = read(job.out / "creation-intent.json")
     intent = submission(job)
+    if "report" in intent:
+        from .run_stage import check_pair
+        check_pair(job, intent, (job.out/"compile-audit.jsonl").read_bytes())
     history = read(job.out / "submitted-history.json")
     current = current_row(job, intent, history)
     archived_ids = recorded_aliases(repository, folder, manifest["source"])
@@ -347,7 +360,7 @@ def finish(job, repository):
     return dict(
         anchor=job.state["anchor"],
         name=job.name,
-        previous=proof,
+        previous=proof, defaults=job.state.get("defaults"),
         known_ids=sorted(
             set(remember(job, history, proof["receipt"]))
             | set(job.state["current_ids"])
@@ -396,8 +409,11 @@ def dispatch(job, args, plan, profile):
             raise ValueError("pending or different fixed strategy")
         job.shared_receipt = job.slot / (job.token + ".receipt.json")
         job.shared_intent = job.slot / (job.token + ".submit.json")
+        job.compile_intent = job.slot / (job.token + ".compile.json")
+        if job.compile_intent.exists() and args.operation in ("bind", "upload", "compile"):
+            raise ValueError("already_requested_use_status")
         if job.shared_intent.exists():
-            if args.operation in ("bind", "upload", "submit"):
+            if args.operation in ("bind", "upload", "submit", "compile", "compile-status", "compile-close"):
                 raise ValueError("already_requested_use_status")
             if args.operation in ("status", "collect"):
                 evidence(job.out / "submit-intent.json", read(job.shared_intent))

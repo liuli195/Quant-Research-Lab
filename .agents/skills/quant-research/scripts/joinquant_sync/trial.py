@@ -10,7 +10,7 @@ import uuid
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import backtest_editor as editor, rehearsal, readiness, fixed
+from . import backtest_editor as editor, rehearsal, readiness, fixed, run_stage
 from .archive import object_lock, detect_attribution_writer
 from .browser import (
     open_authenticated_context,
@@ -22,7 +22,7 @@ from .rehearsal import read, fingerprint
 
 BASE = "https://www.joinquant.com"
 LIST = BASE + "/algorithm/index/list"
-REMOTE = ("preflight", "create", "bind", "inspect", "upload", "submit", "status", "collect")
+REMOTE = ("preflight", "create", "bind", "inspect", "upload", "compile", "compile-status", "compile-close", "submit", "status", "collect")
 
 
 def register(commands):
@@ -44,6 +44,18 @@ def register(commands):
             a.add_argument("--study", required=True)
             a.add_argument("--account", required=True)
         elif op in REMOTE:
+            if op in ("compile","submit"):
+                a.add_argument("--estimate-minutes", type=float)
+                a.add_argument("--basis")
+                a.add_argument("--approve")
+            if op == "compile":
+                a.add_argument("--max-seconds", type=float, default=5)
+            if op == "submit":
+                a.add_argument("--review")
+                a.add_argument("--assessment", choices=("pass", "problem"))
+                a.add_argument("--diagnosis")
+            if op == "compile-close":
+                a.add_argument("--confirm-failure", required=True)
             if op == "bind":
                 a.add_argument("--anchor", type=Path, required=True)
             a.add_argument("--live", action="store_true", required=True)
@@ -185,11 +197,14 @@ class Trial:
                     or plan["baseline"]["project_id"] != plan["scenario"]["project_id"]
                     or deployment.assemble(plan["source"],plan["scenario"],self.token) != self.form):
                 raise ValueError("plan_changed")
+        self.args = args
+        self.writer = detect_attribution_writer(self.form["code"])
+        self.short_path = (self.writer.get("shared") or {}).get("JQ_COMPILE_LOG")
         self.path = ("" if self.shared else "jq_auto_audit/") + self.token + ".jsonl"
         if (
             plan["run"] != args.run
             or fingerprint(self.form) != plan["marker"]
-            or detect_attribution_writer(self.form["code"])["path"] != self.path
+            or self.writer["path"] != self.path
             or (not self.shared and not re.fullmatch("bt-[a-f0-9]{32}", self.token))
         ):
             raise ValueError("plan_changed")
@@ -218,7 +233,7 @@ class Trial:
         if op=="bind":
             self.requested=args.target
             return fixed.dispatch(self,args,plan,profile())
-        if op=="finish":
+        if op in ("finish","compile","compile-status","compile-close","submit"):
             raise ValueError("fixed binding required")
         return self.remote(args,profile())
 
@@ -229,8 +244,7 @@ class Trial:
             page.set_default_timeout(12000)
             credits=self.account(page,args.account)
             self.log(request=op, credits=credits)
-            if self.slot and op in ("upload","submit","status","collect"):
-                fixed.evidence(self.out/"credits.json", dict(credits=credits))
+            self.credits = credits
             rows = self.listing(page)
             if op == "preflight":
                 if not (self.out / "before.json").exists():
@@ -256,7 +270,12 @@ class Trial:
         def emit(event, data):
             rehearsal.apply(state, event, data)
 
-        for op in ("preflight", "upload", "submit", "status"):
+        writer = detect_attribution_writer(self.form["code"])
+        short = (writer.get("shared") or {}).get("JQ_COMPILE_LOG")
+        steps = ["preflight", "upload"]
+        if short:
+            steps.append("compile")
+        for op in [*steps, "submit", "status"]:
             rehearsal.action(
                 SimpleNamespace(
                     operation=op,
@@ -280,6 +299,8 @@ class Trial:
         self.log(
             offline=True,
             network=stats,
+            compiles=int("compiled" in state),
+            paths=[self.path,short] if short else [self.path],
             uploads=state["uploads"],
             submits=state["submits"],
             status=state["last_status"],
@@ -430,24 +451,28 @@ class Trial:
             not self.state
             and len(history) != 1
             or self.state
+            and op not in ("compile-status","compile-close")
             and fixed.index(history) != fixed.index(self.state["history"])
             or any(r["status"] != "done" for r in history)
         ):
             raise ValueError("slot history changed")
-        if op == "submit" and not (self.out / "readback.json").is_file():
+        if op in ("compile","compile-status","compile-close","submit") and not (self.out / "readback.json").is_file():
             raise ValueError("upload required")
         self.name = name
         self.open_editor(page, row)
         self.guard(page)
-        if "已保存" not in page.locator("#algo-save-button").inner_text():
-            raise ValueError("unsaved editor")
+        editor.stable_editor(page)
         doc = editor.read_form(page)
         if op == "bind":
             expected = deployment.archived_form(
                 previous["source"], previous["scenario"], previous["token"]
             )
+            if self.state and self.state.get("failed_form"):
+                expected = self.state["failed_form"]
             if doc["code"] != expected["code"]:
                 raise ValueError("previous editor changed")
+            if self.state and doc["settings"] not in (expected["settings"],self.state.get("defaults")):
+                raise ValueError("previous settings changed")
             self.snapshot = history
             self.recheck_slot(page, doc)
             fixed.evidence(self.out / "template.json", doc)
@@ -460,7 +485,7 @@ class Trial:
                     previous=previous,
                     history=history,
                     name=self.requested,
-                    pending=self.token,
+                    pending=self.token, defaults=doc["settings"],
                 )
                 fixed.checkpoint(self, state)
             if self.name != self.requested:
@@ -492,13 +517,23 @@ class Trial:
             and doc != read(self.out / "template.json")
         ):
             raise ValueError("editor changed")
-        if op == "submit" and (
-            doc["code"] != self.form["code"]
-            or doc["settings"]
-            not in (self.form["settings"], read(self.out / "template.json")["settings"])
-        ):
-            raise ValueError("saved form changed")
         self.snapshot = history
+        self.saved_settings = doc["settings"]
+        if op in ("compile","compile-status","compile-close","submit"):
+            allowed = [self.form["settings"], read(self.out/"template.json")["settings"]]
+            if self.compile_intent.exists():
+                allowed.append(read(self.compile_intent)["report"]["settings"])
+            if (doc["code"] != self.form["code"] or doc["settings"] not in allowed
+                    or read(self.out/"readback.json") != self.form):
+                raise ValueError("saved form changed")
+            if op in ("compile-status","compile-close"):
+                return run_stage.status(self,page,history,doc)
+            if op == "compile":
+                return run_stage.compile_run(self,page)
+            review = run_stage.require_review(self,page)
+            self.budget = run_stage.estimate(self,page,self.form["settings"],review)
+            if not run_stage.approved(self,self.budget):
+                return
         return self.apply_operation(page, op, doc)
 
     def recheck_slot(self, page, expected=None):
@@ -513,11 +548,16 @@ class Trial:
             fresh = editor.read_form(probe)
             expected_form = expected or self.form
             settings = [expected_form["settings"]]
+            if self.compile_intent.exists():
+                settings.append(read(self.compile_intent)["report"]["settings"])
+            if hasattr(self,"saved_settings"):
+                settings.append(self.saved_settings)
             if expected is None:
                 settings.append(read(self.out / "template.json")["settings"])
+            editor.stable_editor(probe)
+            editor.stable_editor(page)
             if (
-                "已保存" not in probe.locator("#algo-save-button").inner_text()
-                or fresh["code"] != expected_form["code"]
+                fresh["code"] != expected_form["code"]
                 or fresh["settings"] not in settings
                 or editor.inspect(page, None, self.guard) != expected_form
             ):
@@ -578,7 +618,7 @@ class Trial:
             ):
                 raise ValueError("auto_save_mismatch")
             if self.slot:
-                self.require_empty_log(page)
+                self.check_logs(page)
                 if doc["settings"] not in (expected["settings"],read(self.out/"template.json")["settings"]):
                     raise ValueError("saved settings changed")
             editor.apply_settings(page, expected["settings"])
@@ -596,14 +636,19 @@ class Trial:
             return
         self.write_trial(page, op, doc)
 
-    def require_empty_log(self, page,create=False):
+    def check_logs(self, page,create=False, completed=False, formal=None):
         from .research_cloud import _research_frame, _FILE_JS
 
         other = page.context.new_page()
         try:
             frame = _research_frame(other)
             if self.slot:
-                return fixed.log_file(self,frame,create)
+                if not self.short_path:
+                    raise ValueError("missing isolated compile path")
+                actual = fixed.log_file(self,frame,create,completed=formal is not None)
+                if formal is not None and actual != formal:
+                    raise ValueError("formal log changed")
+                return fixed.log_file(self,frame,create,short=True,completed=completed)
             result = frame.evaluate(_FILE_JS, {"path": self.path, "remove": False})
             if self.shared:
                 if not result.get("ok") or result.get("content") != "":
@@ -624,7 +669,8 @@ class Trial:
         if (self.out / "submit-intent.json").exists():
             raise ValueError("never_resubmit")
         self.log(quota=editor.quota(page))
-        self.require_empty_log(page,create=op=="upload")
+        if op=="upload":
+            self.check_logs(page,create=True)
         if op == "upload":
             if doc["code"] != read(self.out / "template.json")["code"]:
                 raise ValueError("unexpected_template")
@@ -678,7 +724,12 @@ class Trial:
         if self.slot:
             rows=self.recheck_slot(page)
             intent["free"]=editor.confirm_free(page)
-            intent.update(before=rows,count=len(rows),slot=self.slot.name,
+            review = run_stage.require_review(self,page)
+            report = run_stage.estimate(self,page,self.form["settings"],review)
+            if report != self.budget or not run_stage.approved(self,report):
+                raise ValueError("approval changed")
+            intent.update(report=report, approval=self.args.approve,
+                          before=rows,count=len(rows),slot=self.slot.name,
                           owner=fingerprint(read(self.out/"ownership.json")))
             # Reserve the click before the local journal. A copied worktree
             # cannot repeat it, even if the browser loses its redirect.
@@ -745,6 +796,8 @@ class Trial:
         if code.replace("\r\n", "\n").strip() != self.form["code"].strip():
             raise ValueError("executed_source_mismatch")
         self.log(source_match=True)
+        if self.slot and "report" in intent:
+            run_stage.settle(self, page, intent, targets)
         if not previous.exists():
             self.save("target.json", item)
         if op == "status":
@@ -791,6 +844,10 @@ class Trial:
                     raise ValueError("receipt_mismatch")
                 links.update(fixed.aliases([saved_item]))
             _, checked=fixed.check_links(self, final, links)
+            if "report" in intent:
+                raw = (self.out/"audit.jsonl").read_bytes()
+                short = self.check_logs(page, completed=True, formal=raw)
+                run_stage.check_pair(self, intent, short)
         proof.update(target=self.name,ordinal=item["page_ordinal"],receipt=receipt,offline=False,
             executed_sha256=executed,receipt_binding=saved["binding"])
         if self.shared:

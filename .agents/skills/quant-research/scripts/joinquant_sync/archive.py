@@ -202,6 +202,12 @@ def detect_attribution_writer(code: str) -> dict[str, object]:
         (value for name, value in constants.items() if name.endswith("AUDIT_PATH")),
         "",
     )
+    if shared and "JQ_COMPILE_LOG" in shared:
+        direct_path = shared.get("JQ_AUTO_AUDIT_PATH", "")
+        short = shared["JQ_COMPILE_LOG"]
+        if (not isinstance(short, str) or not re.fullmatch(r"jq93[a-f0-9]{32}[.]jsonl", short)
+                or short in (direct_path, shared.get("JQ_LIVE_LOG"))):
+            raise IntegrityError("invalid compile path")
     path = direct_path or (
         f"{directory.rstrip('/')}/{token}.jsonl" if token and directory else ""
     )

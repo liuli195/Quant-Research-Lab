@@ -75,7 +75,7 @@ description: Use when 用户或 Agent 需要行情导入与选版、参数展开
 - `backtest prepare --run <执行编号> --study <研究编号> --account <账号显示名> --archive <历史回测目录> [--scenario <场景文件>]` 先用本地研究命令登记与策略对应的问题。离线核对源码、日期、资金和参数，生成差异和独立日志路径。资料位于 `.local/backtest-<执行编号>/`。
 - `backtest rehearse --run <执行编号>` 使用同一份源码与设置，在断网浏览器内演练上传、提交和查询。模拟回执不能当真实结果。
 - 线上操作须先说明对象、风险、额度并取得批准。下列每个动作都需要 `--live --account <账号显示名> --run <执行编号>`。先用 `backtest preflight` 核对账号、积分及列表。项目部署只能用 `backtest bind --target <【测试】开头的固定名称> --anchor <原首场执行凭据>` 认领已批准的测试副本，后续动作沿用完整名称。旧归档模式仅在明确批准新建时允许 `backtest create`。见[固定策略操作](references/commands.md#固定测试策略)。
-- `backtest inspect` 核对模板，`backtest upload` 上传和回读，`backtest submit` 复核参数后仅提交一次，`backtest status` 查询，`backtest collect` 提取免费研究数据并校验归因。提取会创建研究空间导出文件。超时后查现有记录，禁止换编号重提。设置重置时仅允许恢复到已准备的设置，禁止覆盖变化的源码。若创建或采集中断，先核实现场。
+- `backtest inspect` 核对模板，`backtest upload` 上传和回读，`backtest compile` 短编译一次，`backtest compile-status` 查程序错误和性能，两项均经审查通过才可 `backtest submit` 正式提交一次。编译和正式各有独占日志，每次耗时操作单独预报和取得用户批准，`backtest status` 查询，`backtest collect` 提取免费研究数据并校验归因。提取会创建研究空间导出文件。超时后查现有记录，禁止换编号重提。设置重置时仅允许恢复到已准备的设置，禁止覆盖变化的源码。若创建或采集中断，先核实现场。
 - 完整归档另用已有 `sync-backtest --strategy <测试策略名> --target <查询返回的详情链接> --repository <隔离仓库>`，按原归档和付费授权规则执行。清理前先列出资料并取得批准。
 
 ### 归档核对

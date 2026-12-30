@@ -19,7 +19,9 @@ HTML = """<!doctype html><meta charset="utf-8">
 <input id="startTime"><input id="endTime"><input id="daily_backtest_capital_base_box">
 <input type="hidden" id="frequency"><div id="edit-pyVersion"><select><option value="3">Python3</option></select></div>
 <div class="run-time-popover-html">今日已运行时长：0.25分钟 免费可用时长：60分钟</div>
-<button id="algo-save-button">保存</button><a id="full-backtest-button"><div id="daily-new-backtest-button">运行回测</div></a>
+<button id="algo-save-button">保 存</button>
+<button id="compile-button">编译运行</button><div id="daily-errors-tab"></div>
+<div id="daily-logs-tab"></div><button hidden id="cancel-daily-backtest-button">取消</button><a id="full-backtest-button"><div id="daily-new-backtest-button">运行回测</div></a>
 <div id="jobs"></div><a id="download" download="sample.zip">下载</a></main>
 <script>
 const el=id=>document.getElementById(id);
@@ -49,6 +51,10 @@ function values(){
 el("algo-save-button").onclick=async()=>{
   await saveFixture(values());
   el("algo-save-button").textContent="已保存";
+};
+el("compile-button").onclick=()=>{
+  el("cancel-daily-backtest-button").hidden=false;
+  setTimeout(()=>{el("cancel-daily-backtest-button").hidden=true;},550);
 };
 el("full-backtest-button").onclick=async()=>{
   const id=await startFixture(values());
@@ -131,7 +137,7 @@ def fixture(state, fault, log, stats):
         if fault == "simulation":
             body = body.replace('data-kind="backtest"', 'data-kind="simulation"')
         if fault == "quota":
-            body = body.replace("0.25分钟", "59.9分钟")
+            body = body.replace("0.25分钟", "60分钟")
         if fault == "no-quota":
             body = body.replace("免费可用时长", "未知")
         if fault == "fee":
