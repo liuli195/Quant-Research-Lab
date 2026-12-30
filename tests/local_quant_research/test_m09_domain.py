@@ -328,3 +328,21 @@ def test_outward_and_purchase_order(repo_root,monkeypatch):
             assert [(o['j'],o['method'],o['qty']) for o in plan['orders']]==[
                 (first,'ordinary',100*scale),(3-first,'finance',100*scale)]
             assert plan['solution']['tiers']==1
+
+
+def test_shared_dual_wallet(repo_root,monkeypatch):
+    m = Host(repo_root,monkeypatch).app['m09']
+    cfg = m.Settings(dict(parameters=dict(Bank=0,Commission=0,Minimum=0,Slippage=0,
+                                          Stamp=0,TransferFee=0)))
+    b = m.Accounts(cfg=cfg,calendar=('2025-01-02','2025-01-03','2025-01-06','2025-07-02'))
+    b.begin('2025-01-02',[])
+    b.pos = [[0]+[100]*5 for _ in range(2)]
+    b.cash = [0.,0.]
+    b.weights = [1/11]+[2/11]*5
+    b.open([1.]*6)
+    model = m.TargetModel(b,[[1.,1.,False,2.,0.]]*6,1101,evidence=[])
+    plan = {}
+    model.solve(plan)
+    assert plan['solution']['net_lots']==[1,0,0,0,0,0]
+    assert len(plan['orders'])==3
+    assert 0<model.resources.pattern_checks<=10

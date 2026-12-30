@@ -771,7 +771,7 @@ class TradeResources:
         self.b = b
         self.slices = {}
         self.integer_rules = {}
-        self.patterns = None
+        self.pattern_checks = 0
         self.trace = None
         self.limits = []
         cfg = b.cfg
@@ -830,34 +830,11 @@ class TradeResources:
                                  if self.finance[i] else 0.)
         self.ordinary = b.cash[0]+sum(p*q*h for p,q,h in zip(self.prices,b.pos[0],cfg.haircuts))
 
-    def sale_patterns(self):
-        if self.patterns is None:
-            self.patterns = tuple((j,o) for j,(p,_,paused,high,low) in enumerate(self.bars)
-                                  if self.finance[j] and not paused and low<p<high
-                                  for o in (ORDINARY,CREDIT)
-                                  if self.b.pos[o][j]>=self.b.cfg.lots[j])
-        return self.patterns
-
-    def groups(self, pattern=(), start=0):
-        yield pattern
-        keys = self.sale_patterns()
-        for i in range(start,len(keys)):
-            for child in self.groups(pattern+(keys[i],),i+1):
-                yield child
-
-    def compatible(self, low, high, patterns):
-        # Joint budget / sale partition. Even the smallest target may
-        # require mandatory sales. All larger targets share their upper
-        # bound on mandatory volume, and the same replacement choices.
-        if patterns is None:
-            # Only materialize a small frontier. Larger domains continue
-            # lazily with every choice retained.
-            if len(self.sale_patterns())>8:
-                return None
-            patterns = self.groups()
-        b = self.b
-        allowed = []
-        for group in patterns:
+    def compatible(self, interval, group):
+        low,high,memo = interval
+        if group not in memo:
+            self.pattern_checks += 1
+            b = self.b
             sales = []
             for j,unit in enumerate(self.units):
                 left = 0 if restriction(self.bars[j],low[j]) else low[j]
@@ -871,11 +848,10 @@ class TradeResources:
                         maximum += b.pos[o][j]*self.prices[j]
                 sales.append([required,maximum,ordinary])
             steps = [] if self.trace is not None else None
-            if self.possible(low,high,sales,steps):
-                allowed.append(group)
-            elif self.trace is not None:
+            memo[group] = self.possible(low,high,sales,steps)
+            if not memo[group] and self.trace is not None:
                 self.trace.append(("pattern",low,high,group,steps))
-        return allowed
+        return memo[group]
 
     def accepts(self, orders):
         if not self.limits:
@@ -1113,20 +1089,31 @@ def plan_sales_for_cash(account, book, bars, needed, orders, model):
     def rank(group):
         return (len(set(mandatory).union(group))+len(buys.union(i for i,_ in group)),
                 sum(debts[j] for j,o in group if o),group)
-    if patterns is None:
-        patterns = (sorted(resources.groups(),key=rank) if len(resources.sale_patterns())<=8
-                    else resources.groups())
-    else:
-        patterns = sorted(patterns,key=rank)
-    for group in patterns:
-        if not group or not set(group).issubset(possible):
-            continue
-        count = rank(group)[0]
+    from heapq import heappop, heappush
+    interval = patterns if patterns is not None else (net_lots,net_lots,{})
+    # Adding a leg can only increase or preserve the number of orders.
+    # Generate children from this account's tradable residuals only.
+    # Adjacent tiers with identical order incidence share both the open
+    # frontier and its ordered prefix. A cutoff leaves later groups pending
+    # for siblings that may have a different incumbent.
+    shape = ("frontier",tuple(possible),tuple(sorted(mandatory)),tuple(sorted(buys)))
+    prefix,frontier = interval[2].setdefault(shape,([],[(rank(()),0)]))
+    index = 0
+    while index<len(prefix) or frontier:
+        key = prefix[index] if index<len(prefix) else frontier[0][0]
+        count,_,group = key
         if best and count>best[0][0]:
             if resources.trace is not None:
                 resources.trace.append(("orders",net_lots,group,count,best[0]))
-            continue
-        search(group,count)
+            break
+        if index==len(prefix):
+            _,start = heappop(frontier)
+            prefix.append(key)
+            for i in range(start,len(possible)):
+                heappush(frontier,(rank(group+(possible[i],)),i+1))
+        index += 1
+        if group and resources.compatible(interval,group):
+            search(group,count)
     return best[1] if best else None
 
 
@@ -1239,9 +1226,8 @@ class TargetModel:
             if low!=high:
                 # Branch patterns before the individual tiers. The empty
                 # pattern represents the direct settlement, without churn.
-                if (patterns is None and any(a>0 and not ok for a,ok in
-                        zip(low,self.resources.finance)) and sum(high)-sum(low)<=8):
-                    patterns = self.resources.compatible(low,high,patterns)
+                if patterns is None and sum(high)-sum(low)<=max(2,self.cfg.n*2):
+                    patterns = (low,high,{})
                 i = max(range(self.cfg.n),key=lambda j:(high[j]-low[j])*self.units[j])
                 first = (low[i]+high[i]+1)//2
                 jump = self.edge(i,first if first>0 else first-1)
