@@ -1,0 +1,200 @@
+"""Independent finite ledger in whole lots and 100-yuan units."""
+from itertools import product
+from time import perf_counter
+
+import pytest
+
+from test_m09_platform import Host
+
+pytestmark = pytest.mark.real
+
+
+def possible_orders(prices, holdings, wallets, changes, cap):
+    n = len(prices)
+    mandatory = {}
+    available = {}
+    for j, delta in enumerate(changes):
+        left = max(0, -delta)
+        for owner in range(2):
+            held = holdings[owner*n+j]
+            sale = min(left, held)
+            if sale:
+                mandatory[j, owner] = sale
+                left -= sale
+            if j and held > sale:
+                available[j, owner] = held-sale
+    # With zero fees, switching is permitted only for a cash-only shortage.
+    shortage = max(0,changes[0]) > sum(
+        (wallets[o]+sum(prices[j]*v for (j,k),v in mandatory.items() if k == o))//prices[0]
+        for o in range(2))
+    if not shortage:
+        available.clear()
+    for extra in product(*(range(k+1) for k in available.values())):
+        sales = mandatory.copy()
+        need = [max(0,x) for x in changes]
+        for (j,o), count in zip(available, extra):
+            if count:
+                sales[j,o] = sales.get((j,o),0)+count
+                need[j] += count
+        cash = list(wallets)
+        credit_value = sum(p*q for p,q in zip(prices, holdings[n:]))
+        orders = []
+        for (j,o), q in sorted(sales.items()):
+            cash[o] += prices[j]*q
+            if o:
+                credit_value -= prices[j]*q
+            orders.append((j,o,-q,'sell'))
+        for indices in ([0], range(1,n)):
+            for o in range(2):
+                for j in indices:
+                    q = min(need[j], cash[o]//prices[j])
+                    if q:
+                        cash[o] -= prices[j]*q
+                        if o:
+                            credit_value += prices[j]*q
+                        need[j] -= q
+                        orders.append((j,o,q,'collateral' if o else 'ordinary'))
+        debt = 0
+        for j,q in enumerate(need):
+            if not q:
+                continue
+            debt += q*prices[j]
+            if not j or debt > cap or 10*debt > 10*cash[1]+9*credit_value:
+                break
+            orders.append((j,1,q,'finance'))
+        else:
+            yield tuple(orders)
+
+
+def oracle(prices, holdings, wallets, weights, cap, limit):
+    # Weights in halves, prices 1 or 2. All edges are integers.
+    # Half-unit probes cover every open interval as well as both endpoints.
+    n = len(prices)
+    seen = set()
+    for half in range(2*limit,-1,-1):
+        changes = tuple(int((half*w/(4*p))-holdings[i]-holdings[i+n])
+                        for i,(w,p) in enumerate(zip(weights,prices)))
+        if changes in seen:
+            continue
+        seen.add(changes)
+        choices = list(possible_orders(prices,holdings,wallets,changes,cap))
+        def rank(orders):
+            return (len(orders),sum(abs(q)*prices[j] for j,o,q,_ in orders),
+                    tuple((j,o,abs(q)) for j,o,q,_ in orders))
+        yield changes, min(choices,key=rank) if choices else None
+
+
+def compare(actual, expected, context):
+    assert actual == expected, (context, actual, expected)
+
+
+@pytest.mark.parametrize('n,total,empty', [(2,15360,60),(3,4608,18)])
+def test_all_lot_plans(repo_root,monkeypatch,n,total,empty):
+    m = Host(repo_root,monkeypatch).app["m09"]
+    cfg = m.Settings(dict(universe=list(m.Settings().codes[:n]),
+                          parameters=dict(Bank=0,Commission=0,Slippage=0,Minimum=0)))
+    universe = product(product((1,2) if n==2 else (1,), repeat=n),
+                       product(range(2),repeat=2*n),
+                       product(range(4 if n==2 else 2),repeat=2),
+                       (w for w in product(range(3),repeat=n) if sum(w)==2),
+                       range(5 if n==2 else 3))
+    count = zero = probes = 0
+    start = perf_counter()
+    for case in universe:
+        prices,held,wallets,w,cap = case
+        count += 1
+        assets = sum(wallets)+sum(x*p for x,p in zip(held,prices*2))
+        if not assets:
+            zero += 1
+            continue
+        b = m.Accounts(cfg=cfg,limits={'broker':cap*100},calendar=('2025-01-02','2025-01-03','2025-01-06','2025-07-02'))
+        b.begin('2025-01-02',[])
+        b.pos = [[100*x for x in held[i:i+n]] for i in (0,n)]
+        b.cash = [100.*x for x in wallets]
+        b.weights = [x/2 for x in w]
+        bars = [[p,p,0,3,0] for p in prices]
+        b.open(list(prices))
+        limit = assets+cap
+        plan = {}
+        m.TargetModel(b,bars,limit*100).solve(plan)
+        winner = None
+        for delta, expected in oracle(*case,limit):
+            probes += 1
+            orders,_,ok = m.attempt(b,bars,None,targets=delta)
+            compare(signature(orders) if ok else None,expected,(case,delta))
+            if winner is None and expected is not None:
+                winner = delta,expected
+        compare((tuple(plan['solution']['net_lots']),signature(plan['orders'])),winner,case)
+    print(n,count,zero,probes,perf_counter()-start)
+    assert (count,zero)==(total,empty)
+
+
+def signature(orders):
+    return tuple((o['j'],o['owner'],o['qty']//100,o['method']) for o in orders)
+
+
+def test_oracle_rejects_mutations():
+    best = next(oracle((1,1),(0,0,0,0),(2,0),(1,1),0,2))
+    for mutant in (None, ((0,0),best[1]),(best[0],best[1][::-1])):
+        with pytest.raises(AssertionError):
+            compare(mutant,best,'mutation')
+
+
+def replay_case(m,c,cfg):
+    opening = c['opening']
+    b = m.Accounts(cfg=cfg,limits={'broker':opening['broker_ceiling']},
+                   calendar=c['calendar'])
+    # Snapshot after direct payments. Contract calendar supplied by caller.
+    b.begin(c.get('trade_day',c['day']),[])
+    b.pos,b.cash,b.loans = opening['positions'],opening['cash'],opening['contracts']
+    b.due,b.paid = opening['due'],opening['paid']
+    b.interest[1] = b.due[1]+sum(x[4] for x in b.loans)
+    b.weights = c['target']
+    b.open_prices = c['prices']
+    bars = c.get('bars') or [[p,p,False,float('inf'),0] for p in c['prices']]
+    plan = {}
+    start = perf_counter()
+    m.TargetModel(b,bars,c['budget']).solve(plan)
+    elapsed = perf_counter()-start
+    result = plan['solution']
+    print(c['day'],c['stage'],elapsed,result['ranges'],result['tiers'],result['settlements'],flush=True)
+    assert result['net_lots']==c['lots']
+    assert [list(x) for x in signature(plan['orders'])]==[
+        [j,o,q//100,method] for j,o,q,method,_ in c['orders']]
+    assert [x['fee'] for x in plan['orders']]==pytest.approx([x[-1] for x in c['orders']],abs=1e-8)
+    return elapsed,result
+
+
+def test_timing_archive(repo_root,monkeypatch):
+    import json
+    from pathlib import Path
+    import pandas as pd
+    m = Host(repo_root,monkeypatch).app['m09']
+    calendar = tuple(pd.bdate_range('2024-01-01','2027-12-31').strftime('%Y-%m-%d'))
+    cases = json.loads((Path(__file__).parent/'fixtures/m09_timing.json').read_bytes())
+    for c in cases:
+        elapsed,result = replay_case(m,dict(c,calendar=calendar),m.Settings())
+        assert result['settlements'] <= c['prior']
+
+
+def test_seeded_growth(repo_root,monkeypatch):
+    from random import Random
+    rng = Random(704)
+    m = Host(repo_root,monkeypatch).app['m09']
+    for n in (2,3,6):
+        cfg = m.Settings(dict(universe=list(m.Settings().codes[:n]),parameters=dict(Bank=0)))
+        for size in (1,10,100,1000):
+            for shift in (-.001,0,.001):
+                b = m.Accounts(cfg=cfg,limits={'broker':100*size},
+                               calendar=('2025-01-02','2025-01-03','2025-01-06','2025-07-02'))
+                b.begin('2025-01-02',[])
+                b.cash = [0.,100.*size]
+                b.pos[1][1] = size*100
+                b.loans = [[1,20.*size,size*20,'2025-07-02',0.,'2025-01-02']]
+                prices = [1.+shift]+[float(rng.randrange(1,4)) for _ in range(n-1)]
+                bars = [[p,p,False,p*1.1,p*.9] for p in prices]
+                plan = m.plan(b,bars,[1./n]*n)
+                assert plan['solution']['ranges'] < 1000, (n,size,shift)
+                for o in plan['orders']:
+                    b.fill(o)
+                assert min(b.cash)>=0 and b.debt()<=b.ceiling
