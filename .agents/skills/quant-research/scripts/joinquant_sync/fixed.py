@@ -102,29 +102,29 @@ def current_row(job, intent, rows):
     old = [row for row in rows if row["created_at"] != item["created_at"]]
     excluded = remember(job, [*intent["before"], *old])
     local = job.out / "receipt.json"
-    incoming = aliases([item]) | set(job.state.get("current_ids", []))
     if job.shared_receipt.exists():
-        receipt = read(job.shared_receipt)
-        evidence(local, receipt)
-        incoming.add(receipt["url"].split("=")[-1])
+        evidence(local, read(job.shared_receipt))
     elif local.exists():
         raise ValueError("receipt_mismatch")
-    if incoming.intersection(excluded):
-        raise ValueError("receipt_mismatch")
-    LinkOwners(job.slot).claim(item, incoming)
+    check_links(job, item, excluded=excluded)
     return item
 
 
-def confirm(job, item, extra=()):
+def check_links(job, item, extra=(), excluded=()):
     incoming = aliases([item]) | set(job.state.get("current_ids", [])) | set(extra)
     if job.shared_receipt.exists():
         incoming.add(read(job.shared_receipt)["url"].split("=")[-1])
-    if incoming.intersection(job.state.get("known_ids", [])):
+    if incoming.intersection(job.state.get("known_ids", [])) or incoming.intersection(excluded):
         raise ValueError("receipt_mismatch")
     owners = LinkOwners(job.slot)
     owners.claim(item, incoming)
+    return owners, sorted(incoming)
+
+
+def confirm(job, item, extra=()):
+    owners, incoming = check_links(job, item, extra)
     owners.save()
-    checkpoint(job, dict(job.state, current_ids=sorted(incoming)))
+    checkpoint(job, dict(job.state, current_ids=incoming))
 
 
 def editor_row(rows, name, history):

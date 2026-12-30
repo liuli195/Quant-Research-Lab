@@ -407,6 +407,7 @@ def test_existing_strategy_new_run_and_disconnect(
         call("status", reason="executed_source_mismatch")
     state = reservation.parents[1] / "state.json"
     assert "3" * 32 not in json.loads(state.read_bytes()).get("current_ids", [])
+    assert "3" * 32 not in json.loads(state.with_name("link-owners.json").read_bytes())
     with monkeypatch.context() as patch:
         patch.setitem(new, "detail_url", receipt[:-32] + "8" * 32)
         patch.setitem(new, "aliases", ["8" * 32])
@@ -445,12 +446,46 @@ def test_existing_strategy_new_run_and_disconnect(
     )
 
     assert "2" * 32 in json.loads(state.read_bytes())["current_ids"]
+
+    def rotate(target, digit):
+        target.update(detail_url=receipt[:-32] + digit * 32, aliases=[digit * 32])
+
+    # The receipt stays valid, but an old row takes the first collection URL.
+    shared.write_text(json.dumps(dict(
+        url=new["detail_url"], binding=trial.fingerprint([
+            new["detail_url"], plan["token"], deployment.digest(plan["form"]["code"].strip())
+        ])
+    )))
+    rotate(new, "4")
+    with monkeypatch.context() as patch:
+        def cross_links(*args):
+            rotate(row, "4")
+            rotate(new, "a")
+
+        patch.setattr(trial.Trial, "collect", cross_links)
+        call("collect", reason="receipt_mismatch")
+    assert not first.with_name("submitted-history.json").exists()
+    assert not first.with_name("execution.json").exists()
+    call("status")
+    assert "a" * 32 in json.loads(state.read_bytes())["current_ids"]
+    assert "4" * 32 not in json.loads(state.read_bytes())["current_ids"]
     monkeypatch.setattr(jq_sync, "open_authenticated_context", trial.open_authenticated_context)
     monkeypatch.setattr(pipeline, "discover_history_targets", lambda *a: history)
     monkeypatch.setattr(pipeline, "fetch_backtest_browser_evidence",
                         lambda *a: pytest.fail("crossed history downloaded"))
-    # Only one earlier poll saw this link on the anchor.
-    new.update(detail_url=receipt[:-32] + "6" * 32, aliases=["6" * 32])
+    # A third run is waiting. Only one poll sees link b on the second run.
+    pending = SimpleNamespace(slot=state.parent, state=dict(
+        json.loads(state.read_bytes()), history=history, pending="third",
+    ))
+    rotate(new, "b")
+    trial.fixed.observe(pending, history)
+    rotate(new, "c")
+    trial.fixed.observe(pending, history)
+    third = dict(new, created_at="2026-12-31 13:00:00", page_ordinal="3")
+    rotate(third, "d")
+    history.append(third)
+    rotate(row, "b")
+    assert json.loads(state.with_name("link-owners.json").read_bytes())["b" * 32][0] == new["created_at"]
     assert jq_sync.main([
         "sync-backtest", "--strategy", name, "--target", receipt,
         "--repository", str(tmp_path), "--execution", str(anchor),

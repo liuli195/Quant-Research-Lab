@@ -776,8 +776,16 @@ class Trial:
             if (final["status"]!="done" or deployment.history_identity(final)!=identity
                     or latest.replace("\r\n","\n").strip()!=code.replace("\r\n","\n").strip()):
                 raise ValueError("history changed during collection")
-            if not (self.out/"submitted-history.json").exists():
-                self.save("submitted-history.json",current)
+            frozen=self.out/"execution.json"
+            prior=read(frozen)["history"] if frozen.exists() else None
+            links=fixed.aliases([item]) | set((prior or {}).get("observed_ids", []))
+            submitted=self.out/"submitted-history.json"
+            if submitted.exists():
+                saved_item=fixed.current_row(self,intent,read(submitted))
+                if deployment.history_identity(saved_item)!=identity:
+                    raise ValueError("receipt_mismatch")
+                links.update(fixed.aliases([saved_item]))
+            _, checked=fixed.check_links(self, final, links)
         proof.update(target=self.name,ordinal=item["page_ordinal"],receipt=receipt,offline=False,
             executed_sha256=executed,receipt_binding=saved["binding"])
         if self.shared:
@@ -787,23 +795,21 @@ class Trial:
             proof["history"] = dict(identity, account=fingerprint(plan["account"]),
                                     audit=hashlib.sha256(raw).hexdigest(), facts=facts)
             if self.slot:
-                frozen=self.out/"execution.json"
-                observed = read(frozen)["history"] if frozen.exists() else dict(
-                    prior_ids=self.state["known_ids"], observed_ids=sorted(
-                        set(self.state.get("current_ids", [])) | fixed.aliases([item, final])
-                        | {receipt.split("=")[-1]}))
+                observed = prior or dict(prior_ids=self.state["known_ids"], observed_ids=checked)
                 proof["history"]["prior_ids"]=observed["prior_ids"]
                 if "observed_ids" in observed:
                     proof["history"]["observed_ids"]=observed["observed_ids"]
             proof["history_binding"] = deployment.history_signature(proof)
             deployment.archive_target(proof, item, code.replace("\r\n","\n"))
+        if self.slot and not submitted.exists():
+            self.save("submitted-history.json",current)
         path=self.out/"execution.json"
         if not path.exists():
             self.save("execution.json",proof)
         elif read(path)!=proof:
             raise ValueError("execution_conflict")
         if self.slot:
-            fixed.confirm(self,final,fixed.aliases([item]))
+            fixed.confirm(self,final,checked)
 
     def collect(self, page, identity):
         from .research_cloud import fetch_research_backtest
