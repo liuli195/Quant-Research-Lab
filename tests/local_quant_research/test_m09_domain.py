@@ -229,6 +229,8 @@ def replay_case(m,c,cfg):
     start = perf_counter()
     m.TargetModel(b,bars,c['budget']).solve(plan)
     elapsed = perf_counter()-start
+    if 'fee_warning' in c:
+        assert plan.get('fee_cash_shortage',False) is c['fee_warning']
     result = plan['solution']
     print(c['day'],c['stage'],elapsed,result['ranges'],result['tiers'],result['settlements'],flush=True)
     assert result['net_lots']==c['lots']
@@ -346,3 +348,27 @@ def test_shared_dual_wallet(repo_root,monkeypatch):
     assert plan['solution']['net_lots']==[1,0,0,0,0,0]
     assert len(plan['orders'])==3
     assert 0<model.resources.pattern_checks<=10
+
+
+def test_dual_wallet_across_tiers(repo_root,monkeypatch):
+    # Two 100 purchases would require replacing at least two 130 lots,
+    # but the credit ceiling funds only one. Check the next tier independently.
+    m = Host(repo_root,monkeypatch).app['m09']
+    cfg = m.Settings(dict(parameters=dict(Bank=0,Commission=0,Minimum=0,Slippage=0,
+                                          Stamp=0,TransferFee=0)))
+    b = m.Accounts(cfg=cfg,calendar=('2025-01-02','2025-01-03','2025-01-06','2025-07-02'))
+    b.begin('2025-01-02',[])
+    b.pos = [[0]+[100]*5 for _ in range(2)]
+    b.cash = [0.,0.]
+    b.weights = [200/1500]+[260/1500]*5
+    b.ceiling=200
+    prices=[1.]+[1.3]*5
+    b.open(prices)
+    model = m.TargetModel(b,[[p,p,False,2.,0.] for p in prices],1501,evidence=[])
+    plan = {}
+    model.solve(plan)
+    assert model.audit['tiers']==2
+    assert model.audit['net_lots']==[1,0,0,0,0,0]
+    assert [(r['owner'],r['j'],r['qty'],r['method']) for r in plan['orders']]==[
+        (0,1,-100,'sell'), (0,0,100,'ordinary'), (1,1,100,'finance')]
+    assert 0<model.resources.pattern_checks<=2**10-1

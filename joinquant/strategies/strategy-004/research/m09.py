@@ -1240,8 +1240,14 @@ class TargetModel:
                                         model=self,targets=high)
             if ok:
                 self.audit["restrictions"] = [[i,restriction(self.bars[i],high[i])] for i in blocked]
-                if high!=full:
-                    plan.update(warning)
+                if high!=full and warning:
+                    # Legacy buy-only notice concerns credit capacity before
+                    # inventory limits. Test that relaxation after settlement,
+                    # never use it to reject or rank an executable trade.
+                    capacity = [(0.,cap,self.book.pos[ORDINARY][i]*self.prices[i])
+                                for i,cap in enumerate(self.resources.max_draw)]
+                    if self.resources.possible(full,full,capacity):
+                        plan.update(warning)
                 plan.update(orders=orders,blocked=blocked,budget=self.describe(high),solution=dict(self.audit))
                 return
             counts = self.audit["excluded"]
