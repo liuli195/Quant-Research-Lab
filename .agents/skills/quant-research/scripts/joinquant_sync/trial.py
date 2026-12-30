@@ -768,7 +768,11 @@ class Trial:
         executed=hashlib.sha256(code.replace("\r\n","\n").strip().encode()).hexdigest()
         if saved.get("binding") != fingerprint([receipt, self.token, executed]):
             raise ValueError("receipt_mismatch")
-        self.collect(page, item["aliases"][0])
+        origin = None
+        if self.slot:
+            origin = dict(token=self.token, history=identity, id=item["aliases"][0],
+                          links=sorted(fixed.aliases([item])))
+        collected = self.collect(page, item["aliases"][0], origin)
         if self.slot:
             current=self.fixed_history(page,self.name)
             final=fixed.current_row(self,intent,current)
@@ -778,7 +782,8 @@ class Trial:
                 raise ValueError("history changed during collection")
             frozen=self.out/"execution.json"
             prior=read(frozen)["history"] if frozen.exists() else None
-            links=fixed.aliases([item]) | set((prior or {}).get("observed_ids", []))
+            links=set(collected["links"]) | set(origin["links"])
+            links.update((prior or {}).get("observed_ids", []))
             submitted=self.out/"submitted-history.json"
             if submitted.exists():
                 saved_item=fixed.current_row(self,intent,read(submitted))
@@ -811,14 +816,14 @@ class Trial:
         if self.slot:
             fixed.confirm(self,final,checked)
 
-    def collect(self, page, identity):
+    def collect(self, page, identity, origin=None):
         from .research_cloud import fetch_research_backtest
         from .archive import validate_attribution
 
         if not (self.out / "facts.json").exists():
             if (self.out / "collect-intent.json").exists():
                 raise ValueError("partial_collection_review_required")
-            self.save("collect-intent.json", dict(time=time.time()))
+            self.save("collect-intent.json", dict(time=time.time(), origin=origin))
             result = fetch_research_backtest(
                 page, identity, attribution_path=self.path, retain_export=True
             )
@@ -831,6 +836,13 @@ class Trial:
             with (self.out / "facts.json").open("xb") as stream:
                 stream.write(result["raw"])
         bundle = read(self.out / "facts.json")
+        if self.slot:
+            # Cached results belong to the original fetch even after a URL rotation.
+            collected = read(self.out / "collect-intent.json")["origin"]
+            if (collected["token"] != self.token or collected["history"] != origin["history"]
+                    or collected["id"] not in collected["links"]
+                    or bundle["metadata"]["backtest_id"] != collected["id"]):
+                raise ValueError("receipt_mismatch")
         params = bundle["params"]
         if params["name"] != self.name or bundle["status"] != "done":
             raise ValueError("wrong_result")
@@ -849,7 +861,7 @@ class Trial:
                            detect_attribution_writer(self.form["code"]),
                            settings["start_date"], settings["end_date"], bundle["balances"][-1])
             self.log(audit="complete",rows=len(daily["results"]))
-            return
+            return collected if self.slot else None
         audit = validate_attribution(
             (self.out / "audit.jsonl").read_bytes().splitlines(),
             "done",

@@ -458,12 +458,29 @@ def test_existing_strategy_new_run_and_disconnect(
     )))
     rotate(new, "4")
     with monkeypatch.context() as patch:
-        def cross_links(*args):
+        from joinquant_sync import shared_log
+
+        def cross_links(page, backtest_id, **kwargs):
+            assert backtest_id == "4" * 32
             rotate(row, "4")
             rotate(new, "a")
+            bundle = dict(
+                metadata=dict(backtest_id=backtest_id), status="done", balances=[{}],
+                params=dict(name=name, start_date=dates["start_date"], end_date=dates["end_date"],
+                            initial_cash=dates["capital"], frequency=dates["frequency"]),
+            )
+            return dict(raw=json.dumps(bundle).encode(), attribution=b"offline", export_path="fixture")
 
-        patch.setattr(trial.Trial, "collect", cross_links)
+        # Browser reads return independent snapshots.
+        patch.setattr(trial, "discover_history_targets", lambda *a: [dict(r) for r in history])
+        patch.setattr(research_cloud, "fetch_research_backtest", cross_links)
+        patch.setattr(shared_log, "replay", lambda *args: dict(results=[]))
         call("collect", reason="receipt_mismatch")
+        cached = first.with_name("facts.json")
+        original_cache = cached.read_bytes()
+        assert json.loads(original_cache)["metadata"]["backtest_id"] == "4" * 32
+        call("collect", reason="receipt_mismatch")
+        assert cached.read_bytes() == original_cache
     assert not first.with_name("submitted-history.json").exists()
     assert not first.with_name("execution.json").exists()
     call("status")
