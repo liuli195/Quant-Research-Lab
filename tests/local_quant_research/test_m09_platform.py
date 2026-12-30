@@ -1189,3 +1189,22 @@ def test_live_cutoff(repo_root,monkeypatch,minute,known):
     h.dates=pd.DatetimeIndex(["2026-12-31","2027-01-04"])
     api["refresh_calendar"](h.g.book,"2026-12-31")
     assert h.g.next_day==known
+
+
+def test_partial_compile_identity(repo_root, monkeypatch):
+    import json
+    from scripts.joinquant_sync.shared_log import check_rows
+    h=Host(repo_root,monkeypatch)
+    h.context.run_params.type="simple_backtest"
+    h.prepare("2025-12-30")
+    api=h.callbacks["open"].__globals__
+    writer=dict(path=h.g.audit_path,shared={name:api[name] for name in
+        ("JQ_COMPILE_LOG","JQ_NATIVE_AUDIT","JQ_LIBRARY_SHA","JQ_LOG_RELEASE")})
+    head=h.files[h.g.audit_path].splitlines(keepends=True)[0].encode()
+    row=json.loads(head)
+    conflict=dict(row,token=row["audit_token"],audit_token="foreign")
+    with pytest.raises(ValueError,match="identity"):
+        check_rows((json.dumps(conflict)+"\n").encode(),writer,"2025-12-29",partial_compile=True)
+    assert check_rows(head,writer,"2025-12-29",partial_compile=True)=="2025-12-29"
+    with pytest.raises(ValueError):
+        check_rows(head,writer,"2025-12-29")

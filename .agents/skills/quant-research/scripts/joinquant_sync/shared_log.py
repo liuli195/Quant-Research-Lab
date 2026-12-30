@@ -119,8 +119,14 @@ def check_rows(raw, writer, start, *, partial_compile=False):
         prefix = b"".join(lines[:n])
         if len(prefix) != meta["JQ_FIXED_BYTES"] or sha(prefix) != meta["JQ_FIXED_SHA"]:
             raise ValueError("migrated prefix changed")
+    compile_path = meta.get("JQ_COMPILE_LOG")
+    compiling = not live and compile_path and writer["path"] == compile_path
     for i, line in enumerate(lines[n:]):
         row = json.loads(line)
+        if compiling and isinstance(row,dict):
+            token = compile_path[:-6]
+            if row.get("audit_token") != token or row.get("token",token) != token:
+                raise ValueError("compile log identity mismatch")
         if (
             not isinstance(row, dict)
             or row.get("library_sha256") != meta["JQ_LIBRARY_SHA"]
@@ -142,7 +148,7 @@ def check_rows(raw, writer, start, *, partial_compile=False):
                 ):
                     raise ValueError("missing first activation")
                 start = day
-    if partial_compile and (live or writer["path"] != meta.get("JQ_COMPILE_LOG")
+    if partial_compile and (not compiling
                             or any(json.loads(line).get("event")=="run_end" for line in lines)):
         raise ValueError("invalid partial compile")
     if not live and meta.get("JQ_COMPILE_LOG"):
@@ -155,6 +161,11 @@ def check_rows(raw, writer, start, *, partial_compile=False):
             raise ValueError("wrong native audit version")
         if live and json.loads(lines[0]).get("owner")!=writer.get("owner"):
             raise ValueError("simulation identity mismatch")
+        if partial_compile and len(lines)==1:
+            # Failure before the first daily batch has no ledger to reconstruct.
+            if json.loads(lines[0]).get("event") != "run_start":
+                raise ValueError("missing compile start")
+            return start
         try:
             restore_daily(raw, active=live or partial_compile)
         except (TypeError, KeyError, IndexError, ZeroDivisionError) as exc:
