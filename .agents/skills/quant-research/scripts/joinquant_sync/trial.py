@@ -768,12 +768,12 @@ class Trial:
         executed=hashlib.sha256(code.replace("\r\n","\n").strip().encode()).hexdigest()
         if saved.get("binding") != fingerprint([receipt, self.token, executed]):
             raise ValueError("receipt_mismatch")
-        origin = None
-        if self.slot:
+        if not self.slot:
+            self.collect(page, item["aliases"][0])
+        else:
             origin = dict(token=self.token, history=identity, id=item["aliases"][0],
                           links=sorted(fixed.aliases([item])))
-        collected = self.collect(page, item["aliases"][0], origin)
-        if self.slot:
+            collected = self.collect(page, item["aliases"][0], origin)
             current=self.fixed_history(page,self.name)
             final=fixed.current_row(self,intent,current)
             latest,_=read_backtest_source(page,final["detail_url"])
@@ -823,7 +823,10 @@ class Trial:
         if not (self.out / "facts.json").exists():
             if (self.out / "collect-intent.json").exists():
                 raise ValueError("partial_collection_review_required")
-            self.save("collect-intent.json", dict(time=time.time(), origin=origin))
+            intent = dict(time=time.time())
+            if self.slot:
+                intent["origin"] = origin
+            self.save("collect-intent.json", intent)
             result = fetch_research_backtest(
                 page, identity, attribution_path=self.path, retain_export=True
             )

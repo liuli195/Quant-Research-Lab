@@ -151,9 +151,9 @@ def test_fixed_target_requires_project_and_anchor(tmp_path, monkeypatch, capsys)
     assert json.loads(capsys.readouterr().out)["reason"] == "prepare_required"
 
 
-@pytest.mark.parametrize("replace_log", [True, False])
+@pytest.mark.parametrize("replace_log, cross_run", [(True, False), (False, True), (False, False)])
 def test_existing_strategy_new_run_and_disconnect(
-    tmp_path, monkeypatch, capsys, replace_log
+    tmp_path, monkeypatch, capsys, replace_log, cross_run
 ):
     from test_deploy import setup_project, prepare
     from joinquant_sync import trial, research_cloud
@@ -462,7 +462,8 @@ def test_existing_strategy_new_run_and_disconnect(
 
         def cross_links(page, backtest_id, **kwargs):
             assert backtest_id == "4" * 32
-            rotate(row, "4")
+            if cross_run:
+                rotate(row, "4")
             rotate(new, "a")
             bundle = dict(
                 metadata=dict(backtest_id=backtest_id), status="done", balances=[{}],
@@ -475,6 +476,21 @@ def test_existing_strategy_new_run_and_disconnect(
         patch.setattr(trial, "discover_history_targets", lambda *a: [dict(r) for r in history])
         patch.setattr(research_cloud, "fetch_research_backtest", cross_links)
         patch.setattr(shared_log, "replay", lambda *args: dict(results=[]))
+        if not cross_run:
+            call("collect")
+            cached = first.with_name("facts.json")
+            proof_file = first.with_name("execution.json")
+            proof_bytes = proof_file.read_bytes()
+            assert set(json.loads(proof_bytes)["history"]["observed_ids"]) >= {"4"*32, "a"*32}
+            rotate(new, "e")
+            call("collect")
+            assert proof_file.read_bytes() == proof_bytes
+            data = json.loads(cached.read_bytes())
+            data["metadata"]["backtest_id"] = "5"*32
+            cached.write_text(json.dumps(data))
+            call("collect", reason="receipt_mismatch")
+            assert proof_file.read_bytes() == proof_bytes
+            return
         call("collect", reason="receipt_mismatch")
         cached = first.with_name("facts.json")
         original_cache = cached.read_bytes()
