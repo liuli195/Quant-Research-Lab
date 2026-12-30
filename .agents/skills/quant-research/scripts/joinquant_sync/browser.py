@@ -342,16 +342,9 @@ def discover_history_targets(page: Page, strategy_name: str) -> list[dict[str, o
     if count_match is None:
         raise TargetDiscoveryError("history total count is missing")
     expected_count = int(count_match.group(1))
-    page_urls = {
-        page.url,
-        *[
-            urljoin("https://www.joinquant.com", href)
-            for href in page.locator("ul#yw0 li.page a").evaluate_all(
-                "elements => elements.map(link => link.getAttribute('href') || '')"
-            )
-            if href
-        ],
-    }
+    pending = [page.url]
+    visited = set()
+    history_path = urlsplit(page.url).path
     row_script = """
         elements => elements.map(row => {
           const cells = row.querySelectorAll('td');
@@ -372,11 +365,39 @@ def discover_history_targets(page: Page, strategy_name: str) -> list[dict[str, o
         })
         """
     all_rows: list[dict[str, object]] = []
-    for page_url in sorted(page_urls):
+    seen = set()
+    while pending:
+        page_url = pending.pop(0)
+        if page_url in visited:
+            continue
+        if len(visited) > expected_count + 1:
+            raise TargetDiscoveryError("unbounded history pagination")
+        visited.add(page_url)
         if page.url != page_url:
             page.goto(page_url, wait_until="networkidle")
             ensure_authenticated(page)
-        all_rows.extend(page.locator("tr.backtest-tr").evaluate_all(row_script))
+        total = re.search(r"共有\s*(\d+)\s*个回测", page.locator("body").inner_text())
+        if not total or int(total[1]) != expected_count:
+            raise TargetDiscoveryError("history total changed")
+        rows = page.locator("tr.backtest-tr").evaluate_all(row_script)
+        for row in parse_history_rows(rows):
+            if row["detail_url"] in seen:
+                raise TargetDiscoveryError("repeated history across pages")
+            seen.add(row["detail_url"])
+        all_rows.extend(rows)
+        if len(seen) >= expected_count:
+            break
+        for href in page.locator("ul#yw0 li.page:not(.selected):not(.active) a, ul#yw0 li.next a").evaluate_all(
+            "elements => elements.map(link => link.getAttribute('href') || '')"
+        ):
+            if not href or href.startswith("#"):
+                continue
+            url = urljoin(page.url, href)
+            parts = urlsplit(url)
+            if parts.scheme != "https" or parts.netloc != "www.joinquant.com" or parts.path != history_path:
+                raise TargetDiscoveryError("unexpected history pagination link")
+            if url not in visited and url not in pending:
+                pending.append(url)
     targets = parse_history_rows(all_rows)
     if len(targets) != expected_count:
         raise TargetDiscoveryError(

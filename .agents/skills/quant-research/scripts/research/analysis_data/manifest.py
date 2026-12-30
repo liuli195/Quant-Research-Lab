@@ -220,7 +220,7 @@ def _validate_local_files(root: Path, document: Mapping[str, object]) -> None:
             raise AnalysisManifestError(f"datasets.{name} row count mismatch")
 
 def _validate_joinquant_document(
-    document: Mapping[str, object], *, snapshot_id: str | None
+    document: Mapping[str, object], *, snapshot_id: str | None, root: Path
 ) -> str:
     _validate_schema(document, _JOINQUANT_SCHEMA, "joinquant manifest")
     object_identity = cast(Mapping[str, object], document["object"])
@@ -236,6 +236,18 @@ def _validate_joinquant_document(
     allowed_exceptions = {"attribution_log:missing_at_source"}
     if object_kind == "simulation":
         allowed_exceptions.add("performance_profile:unsupported_api_version")
+    if (object_kind == "backtest" and gate_exceptions == ["performance_profile:missing_at_source"]
+            and _object(document.get("source"), "source").get("history_binding")):
+        # A project can deliberately omit the optional profiler. Validate the
+        # archived source and attribution before accepting that sole exception.
+        from scripts.joinquant_sync.archive import verify_existing_manifest, IntegrityError
+        try:
+            checked = verify_existing_manifest(root)
+        except IntegrityError as error:
+            raise AnalysisManifestError("invalid project archive") from error
+        if (checked == document and checked["datasets"]["attribution_log"]["status"] == "complete"
+                and checked["datasets"]["performance_profile"]["evidence"]["enable_profile_call"] is False):
+            allowed_exceptions.add("performance_profile:missing_at_source")
     if gate.get("status") != "pass" or any(
         item not in allowed_exceptions for item in gate_exceptions
     ):
@@ -347,7 +359,7 @@ def open_analysis_source(
         raise AnalysisManifestError("analysis manifest must be an object")
     version = document.get("schema_version")
     if version == 1 and not isinstance(version, bool):
-        object_kind = _validate_joinquant_document(document, snapshot_id=snapshot_id)
+        object_kind = _validate_joinquant_document(document, snapshot_id=snapshot_id, root=root)
         data_prefix = "data"
         if object_kind == "simulation":
             assert snapshot_id is not None

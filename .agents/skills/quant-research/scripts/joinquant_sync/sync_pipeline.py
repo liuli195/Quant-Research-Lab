@@ -1775,25 +1775,40 @@ def sync_selected_backtest(
     attribution_path: str = "",
     execution: Path | None = None,
 ) -> dict[str, object]:
-    strategy = fetch_strategy_default_code(page, strategy_name)
+    strategy = None if execution else fetch_strategy_default_code(page, strategy_name)
     targets = discover_history_targets(page, strategy_name)
     if execution:
         from scripts.research.deployment import archive_target, require_history
         from scripts.research.delivery import read
         proof = read(execution)
-        if len(targets) != 1 or targets[0]["page_ordinal"] != "1":
-            raise IntegrityError("ambiguous isolated trial")
-        if target_selector == proof["receipt"]:
-            target_selector = proof["ordinal"]
-    if target_selector.isdigit():
-        matches = [item for item in targets if item["page_ordinal"] == target_selector]
-    else:
-        matches = [item for item in targets if item["detail_url"] == target_selector]
-    if len(matches) != 1:
-        raise TargetDiscoveryError(
-            "explicit history target did not resolve exactly once"
-        )
-    target = matches[0]
+    def select(rows, *, initial=False):
+        if execution and "history" in proof:
+            history = proof["history"]
+            matches = [row for row in rows if row["created_at"] == history["created_at"]
+                       and row["date_range"] == history["date_range"]]
+            if len(matches) != 1 or matches[0]["status"] != "done":
+                raise IntegrityError("ambiguous or missing execution history")
+            current = matches[0]
+            if (any(r is not current and r["detail_url"]==proof["receipt"] for r in rows)
+                    or current["name"] not in (strategy_name, proof["target"])
+                    or target_selector not in (proof["receipt"], current["detail_url"], current["page_ordinal"])
+                    and initial):
+                raise IntegrityError("wrong history selection")
+            # Freeze the original label and ordinal only after resolving the observed row.
+            # Full source, account, audit and result checks below remain mandatory.
+            return dict(current, name=proof["target"], page_ordinal=proof["ordinal"])
+        if execution:
+            if (len(rows) != 1 or rows[0]["page_ordinal"]!="1"
+                    or target_selector not in (proof["receipt"],proof["ordinal"])):
+                raise IntegrityError("ambiguous legacy trial")
+            return rows[0]
+        key = "page_ordinal" if target_selector.isdigit() else "detail_url"
+        matches = [row for row in rows if row[key] == target_selector]
+        if len(matches) != 1:
+            raise TargetDiscoveryError("explicit history target did not resolve exactly once")
+        return matches[0]
+
+    target = select(targets, initial=True)
     before = _target_fingerprint(target)
     index_path = repository / "joinquant" / "strategies" / "strategy_index.csv"
     browser = fetch_backtest_browser_evidence(page, str(target["detail_url"]))
@@ -1832,7 +1847,7 @@ def sync_selected_backtest(
                 verify_archived(proof, proof["scenario"], existing, object_dir)
             except (OSError, ValueError, KeyError, TypeError) as error:
                 raise IntegrityError("conflicting existing project archive") from error
-        if contract_current:
+        if contract_current and not execution:
             existing = _ensure_queryable_attribution(object_dir, existing)
         source = existing.get("source")
         if isinstance(source, dict):
@@ -1877,15 +1892,13 @@ def sync_selected_backtest(
     )
     def refresh():
         rows = discover_history_targets(page, strategy_name)
-        matches = [row for row in rows if row["page_ordinal"] == target["page_ordinal"]]
-        if len(matches) != 1 or (execution and len(rows) != 1):
-            raise IntegrityError("ambiguous history during synchronization")
+        current = select(rows)
         if execution:
             try:
-                require_history(proof, matches[0])
+                require_history(proof, current)
             except ValueError as error:
                 raise IntegrityError("history identity drift") from error
-        return matches[0]
+        return current
 
     refreshed = refresh()
     if refreshed is None or _target_fingerprint(refreshed) != before:
@@ -1993,12 +2006,14 @@ def sync_selected_backtest(
                 aliases = existing["source"]["aliases"]
                 additions = [item for item in manifest["source"]["aliases"] if item not in aliases]
                 if additions:
-                    # Publish only the extended alias list. Keep every original file and source URL.
-                    existing["source"]["aliases"] = aliases + additions
-                    commit_manifest(object_dir, existing, [])
-            _update_backtest_params_pointer(object_dir, existing)
-            _cleanup_unreferenced_backtest_files(object_dir, existing)
+                    observations = staging_root / "observations" / local_id
+                    with object_lock(observations):
+                        with (observations/"aliases.jsonl").open("a", encoding="utf8") as stream:
+                            print(json.dumps(dict(observed_at=_now(), history=proof["history_binding"],
+                                                  aliases=additions)), file=stream)
             if not execution:
+                _update_backtest_params_pointer(object_dir, existing)
+                _cleanup_unreferenced_backtest_files(object_dir, existing)
                 _update_strategy_latest(
                     index_path,
                     strategy_id,
@@ -2011,6 +2026,8 @@ def sync_selected_backtest(
                 "backtest_id": object_dir.name,
                 "manifest": existing,
             }
+        if execution and existing:
+            raise IntegrityError("refusing to replace a frozen execution")
         partial = manifest["gate"]["status"] != "pass"
         commit_manifest(
             object_dir,

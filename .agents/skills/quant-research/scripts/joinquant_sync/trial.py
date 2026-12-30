@@ -10,7 +10,7 @@ import uuid
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import backtest_editor as editor, rehearsal, readiness
+from . import backtest_editor as editor, rehearsal, readiness, fixed
 from .archive import object_lock, detect_attribution_writer
 from .browser import (
     open_authenticated_context,
@@ -22,13 +22,17 @@ from .rehearsal import read, fingerprint
 
 BASE = "https://www.joinquant.com"
 LIST = BASE + "/algorithm/index/list"
-REMOTE = ("preflight", "create", "inspect", "upload", "submit", "status", "collect")
+REMOTE = ("preflight", "create", "bind", "inspect", "upload", "submit", "status", "collect")
 
 
 def register(commands):
     p = commands.add_parser("backtest", help="独立回测，默认离线，线上须明确授权")
     sub = p.add_subparsers(dest="operation", required=True)
     sub.add_parser("check", help="仅离线检查策略文件").add_argument("--source", type=Path, required=True)
+    finish = sub.add_parser("finish", help="本地核实单场归档后释放固定测试位置")
+    finish.add_argument("--run",required=True)
+    finish.add_argument("--target",required=True)
+    finish.add_argument("--repository",type=Path,required=True)
     for op in ("prepare", "rehearse", *REMOTE):
         a = sub.add_parser(op)
         a.add_argument("--run", required=True)
@@ -40,6 +44,8 @@ def register(commands):
             a.add_argument("--study", required=True)
             a.add_argument("--account", required=True)
         elif op in REMOTE:
+            if op == "bind":
+                a.add_argument("--anchor", type=Path, required=True)
             a.add_argument("--live", action="store_true", required=True)
             a.add_argument("--account", required=True)
             if op not in ("preflight", "create"):
@@ -94,6 +100,7 @@ class Trial:
     def __init__(self, out):
         self.out = out
         self.shared = False
+        self.slot = None
 
     def execute(self, args, profile):
         op = args.operation
@@ -188,9 +195,11 @@ class Trial:
             raise ValueError("plan_changed")
         if op == "rehearse":
             return self.rehearse()
-        if not args.live or args.account != plan["account"]:
+        if op!="finish" and (not args.live or args.account != plan["account"]):
             raise ValueError("account_mismatch")
-        if op not in ("preflight", "create"):
+        if op=="create" and self.shared:
+            raise ValueError("project requires fixed test strategy")
+        if op not in ("preflight", "create","bind"):
             if (
                 op in ("submit", "upload")
                 and (self.out / "submit-intent.json").exists()
@@ -202,9 +211,20 @@ class Trial:
                 raise ValueError("mixed target")
             if args.target != self.name:
                 raise ValueError("wrong_target")
+            if binding.get("fixed"):
+                return fixed.dispatch(self,args,plan,profile())
         if op == "create" and (self.out / "create-intent.json").exists():
             raise ValueError("creation_already_requested")
-        with open_authenticated_context(profile(), headless=True) as context:
+        if op=="bind":
+            self.requested=args.target
+            return fixed.dispatch(self,args,plan,profile())
+        if op=="finish":
+            raise ValueError("fixed binding required")
+        return self.remote(args,profile())
+
+    def remote(self,args,profile):
+        op=args.operation
+        with open_authenticated_context(profile, headless=True) as context:
             page = context.pages[0]
             page.set_default_timeout(12000)
             self.log(request=op, credits=self.account(page, args.account))
@@ -213,6 +233,12 @@ class Trial:
                 if not (self.out / "before.json").exists():
                     self.save("before.json", rows)
                 self.log(strategies=len(rows))
+            elif self.slot:
+                if op in ("status","collect"):
+                    self.rows=rows
+                    self.history(page,op)
+                else:
+                    self.fixed_editor(page,rows,op)
             elif op == "create":
                 self.create(page, rows)
             else:
@@ -357,6 +383,129 @@ class Trial:
         if "正在模拟交易" in page.locator("body").inner_text()[:170]:
             raise ValueError("simulation_not_allowed")
 
+    def fixed_history(self, page, name):
+        from scripts.research import deployment
+
+        anchor = self.anchor if self.state is None else self.state["anchor"]
+        history = discover_history_targets(page, name)
+        fixed.index(history)
+        found = [
+            row
+            for row in history
+            if row["created_at"] == anchor["history"]["created_at"]
+        ]
+        if (
+            len(found) != 1
+            or found[0]["name"] not in (name, anchor["target"])
+            or found[0]["status"] != "done"
+        ):
+            raise ValueError("missing anchor")
+        row = found[0]
+        code, _ = read_backtest_source(page, row["detail_url"])
+        deployment.archive_target(
+            anchor,
+            dict(row, name=anchor["target"], page_ordinal=anchor["ordinal"]),
+            code.replace("\r\n", "\n"),
+        )
+        return history
+
+    def fixed_editor(self, page, rows, op):
+        from scripts.research import deployment
+
+        binding = self.out / "binding.json"
+        if op == "bind" and not self.state and self.anchor["target"] != self.name:
+            if any(r["name"] == self.name for r in rows):
+                raise ValueError("new name already in use")
+            name = self.anchor["target"]
+        else:
+            name = self.name
+        history = self.fixed_history(page, name)
+        row = fixed.editor_row(rows, name, history)
+        previous = self.state["previous"] if self.state else self.anchor
+        if (
+            not self.state
+            and len(history) != 1
+            or self.state
+            and fixed.index(history) != fixed.index(self.state["history"])
+            or any(r["status"] != "done" for r in history)
+        ):
+            raise ValueError("slot history changed")
+        if op == "submit" and not (self.out / "readback.json").is_file():
+            raise ValueError("upload required")
+        self.name = name
+        self.open_editor(page, row)
+        self.guard(page)
+        if "已保存" not in page.locator("#algo-save-button").inner_text():
+            raise ValueError("unsaved editor")
+        doc = editor.read_form(page)
+        if op == "bind":
+            expected = deployment.archived_form(
+                previous["source"], previous["scenario"], previous["token"]
+            )
+            if doc["code"] != expected["code"]:
+                raise ValueError("previous editor changed")
+            fixed.evidence(self.out / "template.json", doc)
+            if not self.state or not self.state["pending"]:
+                state = dict(
+                    anchor=self.anchor,
+                    previous=previous,
+                    history=history,
+                    name=self.requested,
+                    pending=self.token,
+                )
+                fixed.checkpoint(self, state)
+            if self.name != self.requested:
+                self.log(
+                    backup_verified=True,
+                    next="rename separately after approval, then repeat bind",
+                )
+                raise ValueError("rename_required")
+            fixed.evidence(
+                binding,
+                dict(
+                    name=name,
+                    identity=fingerprint([self.token, name]),
+                    fixed=self.slot.name,
+                    template=fingerprint(doc),
+                ),
+            )
+            self.log(bound=name, history_count=len(history))
+            return
+        if (
+            read(binding)["fixed"] != self.slot.name
+            or fingerprint(read(self.out / "template.json"))
+            != read(binding)["template"]
+        ):
+            raise ValueError("wrong slot binding")
+        if (
+            op == "upload"
+            and not (self.out / "upload.json").exists()
+            and doc != read(self.out / "template.json")
+        ):
+            raise ValueError("editor changed")
+        if op == "submit" and (
+            doc["code"] != self.form["code"]
+            or doc["settings"]
+            not in (self.form["settings"], read(self.out / "template.json")["settings"])
+        ):
+            raise ValueError("saved form changed")
+        self.snapshot = history
+        return self.apply_operation(page, op, doc)
+
+    def recheck_slot(self, page):
+        probe = page.context.new_page()
+        try:
+            rows = self.listing(probe)
+            current = self.fixed_history(probe, self.name)
+            fixed.editor_row(rows, self.name, current)
+            if fixed.index(current) != fixed.index(self.snapshot):
+                raise ValueError("concurrent history change")
+            if editor.inspect(page, None, self.guard) != self.form:
+                raise ValueError("concurrent editor change")
+            return current
+        finally:
+            probe.close()
+
     def handle(self, page, op, matches):
         if (
             len(matches) != 1
@@ -377,6 +526,10 @@ class Trial:
             raise ValueError("prior_run")
         if row["counts"] != ["0", "0"]:
             raise ValueError("unexpected_history")
+        self.open_editor(page,row)
+        return self.apply_operation(page,op,editor.read_form(page))
+
+    def open_editor(self,page,row):
         page.goto(row["url"], wait_until="networkidle")
         self.guard(page)
         notices = page.locator(".modal:visible")
@@ -387,7 +540,8 @@ class Trial:
         ):
             notices.get_by_text("确定", exact=True).click()
             notices.wait_for(state="hidden")
-        doc = editor.read_form(page)
+
+    def apply_operation(self,page,op,doc):
         self.log(settings=doc["settings"], size=len(doc["code"]))
         if op == "inspect":
             self.log(
@@ -403,6 +557,10 @@ class Trial:
                 or read(self.out / "upload.json") != expected
             ):
                 raise ValueError("auto_save_mismatch")
+            if self.slot:
+                self.require_empty_log(page)
+                if doc["settings"] not in (expected["settings"],read(self.out/"template.json")["settings"]):
+                    raise ValueError("saved settings changed")
             editor.apply_settings(page, expected["settings"])
             actual = editor.inspect(page, None, self.guard)
             if actual != expected:
@@ -412,16 +570,20 @@ class Trial:
                     raise ValueError("readback_conflict")
             else:
                 self.save("readback.json", actual)
+            if self.slot:
+                self.recheck_slot(page)
             self.log(recovered=True, settings=actual["settings"])
             return
         self.write_trial(page, op, doc)
 
-    def require_empty_log(self, page):
+    def require_empty_log(self, page,create=False):
         from .research_cloud import _research_frame, _FILE_JS
 
         other = page.context.new_page()
         try:
             frame = _research_frame(other)
+            if self.slot:
+                return fixed.log_file(self,frame,create)
             result = frame.evaluate(_FILE_JS, {"path": self.path, "remove": False})
             if self.shared:
                 if not result.get("ok") or result.get("content") != "":
@@ -442,7 +604,7 @@ class Trial:
         if (self.out / "submit-intent.json").exists():
             raise ValueError("never_resubmit")
         self.log(quota=editor.quota(page))
-        self.require_empty_log(page)
+        self.require_empty_log(page,create=op=="upload")
         if op == "upload":
             if doc["code"] != read(self.out / "template.json")["code"]:
                 raise ValueError("unexpected_template")
@@ -451,6 +613,8 @@ class Trial:
             actual = editor.inspect(page, None, self.guard)
             if actual["code"] != expected["code"]:
                 raise ValueError("not_verified")
+            if self.slot:
+                self.recheck_slot(page)
             self.save("readback.json", actual)
         elif op == "submit":
             if (
@@ -475,23 +639,40 @@ class Trial:
                 None,
                 self.guard,
                 expected,
-                lambda: self.save(
-                    "submit-intent.json", dict(strategy=self.name, time=time.time(),
-                        binding=self.submission_binding())
-                ),
+                lambda: self.record_intent(page),
             )
             executed = hashlib.sha256(self.form["code"].replace("\r\n", "\n").strip().encode()).hexdigest()
             self.save("receipt.json", dict(url=page.url,
                       binding=fingerprint([page.url, self.token, executed])))
             self.log(detail=page.url.split("?")[0])
 
+    def record_intent(self,page):
+        intent=dict(strategy=self.name,time=time.time(),binding=self.submission_binding())
+        if self.slot:
+            rows=self.recheck_slot(page)
+            intent.update(before=rows,count=len(rows),slot=self.slot.name,
+                          owner=fingerprint(read(self.out/"ownership.json")))
+        self.save("submit-intent.json",intent)
+
     def history(self, page, op):
         if not (self.out / "submit-intent.json").exists():
             raise ValueError("missing_trial")
-        targets = discover_history_targets(page, self.name)
-        if len(targets) != 1 or targets[0]["page_ordinal"] != "1":
-            raise ValueError("unconfirmed_history")
-        (item,) = targets
+        if self.slot:
+            intent=read(self.out/"submit-intent.json")
+            if (intent["slot"]!=self.slot.name or intent["count"]!=len(intent["before"])
+                    or fixed.index(intent["before"])!=fixed.index(self.state["history"])
+                    or intent["owner"]!=fingerprint(read(self.out/"ownership.json"))):
+                raise ValueError("submission evidence changed")
+            targets=self.fixed_history(page,self.name)
+            fixed.editor_row(self.rows,self.name,targets)
+            item=fixed.new_row(intent["before"],targets)
+            if item["status"] not in ("running","done"):
+                raise ValueError("trial failed or unknown")
+        else:
+            targets = discover_history_targets(page, self.name)
+            if len(targets) != 1 or targets[0]["page_ordinal"] != "1":
+                raise ValueError("unconfirmed_history")
+            (item,) = targets
         dates = self.form["settings"]
         if (
             re.findall(r"\d{4}-\d{2}-\d{2}", item["date_range"])
@@ -521,7 +702,7 @@ class Trial:
             detail_url=item["detail_url"], aliases=item["aliases"],
             ordinal=item["page_ordinal"],
             dates=item["date_range"],
-            row=page.locator("tr.backtest-tr").first.inner_text()[:200],
+            created_at=item["created_at"],
         )
         if not previous.exists() and item["status"] != "done":
             self.save("target.json", item)
@@ -555,6 +736,15 @@ class Trial:
         if saved.get("binding") != fingerprint([receipt, self.token, executed]):
             raise ValueError("receipt_mismatch")
         self.collect(page, item["aliases"][0])
+        if self.slot:
+            current=self.fixed_history(page,self.name)
+            final=fixed.new_row(intent["before"],current)
+            latest,_=read_backtest_source(page,final["detail_url"])
+            if (final["status"]!="done" or deployment.history_identity(final)!=identity
+                    or latest.replace("\r\n","\n").strip()!=code.replace("\r\n","\n").strip()):
+                raise ValueError("history changed during collection")
+            if not (self.out/"submitted-history.json").exists():
+                self.save("submitted-history.json",current)
         proof.update(target=self.name,ordinal=item["page_ordinal"],receipt=receipt,offline=False,
             executed_sha256=executed,receipt_binding=saved["binding"])
         if self.shared:
@@ -564,7 +754,7 @@ class Trial:
             proof["history"] = dict(identity, account=fingerprint(plan["account"]),
                                     audit=hashlib.sha256(raw).hexdigest(), facts=facts)
             proof["history_binding"] = deployment.history_signature(proof)
-            deployment.archive_target(proof, item, code)
+            deployment.archive_target(proof, item, code.replace("\r\n","\n"))
         path=self.out/"execution.json"
         if not path.exists():
             self.save("execution.json",proof)

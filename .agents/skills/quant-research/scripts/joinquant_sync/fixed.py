@@ -1,0 +1,227 @@
+"""One approved project test slot, shared by all local worktrees on this machine."""
+
+import json
+import os
+import re
+import uuid
+
+from .archive import object_lock
+from .rehearsal import fingerprint, read
+
+
+def evidence(path, value):
+    """Append-only checkpoint. Never adopt an unexpected object."""
+    if not path.exists():
+        with path.open("x", encoding="utf8") as stream:
+            json.dump(value, stream, ensure_ascii=False)
+            stream.flush()
+            os.fsync(stream.fileno())
+    if read(path) != value:
+        raise ValueError("checkpoint changed: " + path.name)
+
+
+def index(rows):
+    result = {}
+    for row in rows:
+        key = row["created_at"]
+        if not key or not row["date_range"] or key in result:
+            raise ValueError("unconfirmed_history")
+        result[key] = (row["date_range"], row["status"])
+    return result
+
+
+def new_row(before, rows):
+    old, now = index(before), index(rows)
+    added = now.keys() - old.keys()
+    if len(added) != 1 or not old.items() <= now.items():
+        raise ValueError("unconfirmed_history")
+    return next(row for row in rows if row["created_at"] in added)
+
+
+def editor_row(rows, name, history):
+    matches = [r for r in rows if r["name"] == name]
+    if len(matches) != 1 or matches[0]["counts"] != ["0", str(len(history))]:
+        raise ValueError("slot missing, changed or simulation present")
+    url = matches[0]["url"]
+    if not re.fullmatch(
+        r"https://www[.]joinquant[.]com/algorithm/index/edit[?]algorithmId=[a-fA-F0-9]{32}&backtest="
+        + str(len(history)),
+        url,
+    ):
+        raise ValueError("unexpected editor")
+    return matches[0]
+
+
+def log_file(job, frame, create):
+    """Run in the existing research workspace. Exclusive create or read-only stat."""
+    from .research_cloud import workspace, _EXECUTE_JS, _FILE_JS
+    from scripts.project_paths import project_root
+
+    library = frame.evaluate(_FILE_JS, dict(path="JQAuditLog.py", remove=False))
+    if not library.get("ok") or library["content"].replace("\r\n", "\n") != (
+        project_root() / "joinquant/libraries/JQAuditLog.py"
+    ).read_text("utf8"):
+        raise ValueError("unverified audit library")
+    if not re.fullmatch(r"jq93[a-f0-9]{32}[.]jsonl", job.path):
+        raise ValueError("invalid log name")
+    owner = job.out / "ownership.json"
+    space = fingerprint(workspace(frame))
+    create = create and not owner.exists()
+    if create:
+        prior = frame.evaluate(_FILE_JS, dict(path=job.path, remove=False))
+        if prior.get("ok") or prior.get("status") != 404:
+            raise ValueError("log exists or absence not verified")
+        job.save(
+            "creation-intent.json", dict(path=job.path, space=space, token=job.token)
+        )
+    elif not owner.exists():
+        raise ValueError("missing log ownership")
+    code = f"""import os,json,stat
+p={job.path!r}
+with open(p,{"'xb'" if create else "'rb'"}) as f:
+    s=os.fstat(f.fileno())
+    if not stat.S_ISREG(s.st_mode) or s.st_nlink!=1 or os.path.islink(p) or not os.path.samestat(s,os.lstat(p)):
+        raise ValueError("unsafe file")
+    print(json.dumps(dict(dev=s.st_dev,ino=s.st_ino,ctime=s.st_ctime_ns,size=s.st_size)))"""
+    result = frame.evaluate(_EXECUTE_JS, dict(code=code))
+    if not result.get("ok"):
+        raise ValueError("exclusive log operation failed")
+    file = json.loads(result["stdout"])
+    if (
+        set(file) != {"dev", "ino", "ctime", "size"}
+        or not file["ino"]
+        or file["size"] != 0
+    ):
+        raise ValueError("empty log changed")
+    doc = dict(
+        space=space, path=job.path, file=file, token=job.token, slot=job.slot.name
+    )
+    current = frame.evaluate(_FILE_JS, dict(path=job.path, remove=False))
+    if not current.get("ok") or current.get("content") != "":
+        raise ValueError("log readback changed")
+    evidence(owner, doc)
+    job.log(exclusive=job.path)
+
+
+def finish(job, repository):
+    from scripts.research import deployment
+    from .backup import inspect
+
+    proof = read(job.out / "execution.json")
+    if proof["token"] != job.token or proof["target"] != job.name:
+        raise ValueError("wrong execution")
+    project = proof["baseline"]["project_id"]
+    folder = (
+        repository.resolve()
+        / "joinquant"
+        / "strategies"
+        / project
+        / "backtests"
+        / deployment.folder_id(job.token)
+    )
+    if (
+        folder.resolve() != folder
+        or project != read(job.out / "plan.json")["baseline"]["project_id"]
+    ):
+        raise ValueError("wrong project")
+    info, raw, _ = inspect(folder)
+    deployment.verify_archived(
+        proof, proof["scenario"], read(folder / "manifest.json"), folder
+    )
+    if raw != (job.out / "audit.jsonl").read_bytes():
+        raise ValueError("archive log changed")
+    owner = read(job.out / "ownership.json")
+    creation = read(job.out / "creation-intent.json")
+    intent = read(job.out / "submit-intent.json")
+    history = read(job.out / "submitted-history.json")
+    current = new_row(job.state["history"], history)
+    if (
+        creation != dict(token=job.token, space=owner["space"], path=job.path)
+        or intent["owner"] != fingerprint(owner)
+        or intent["binding"] != job.submission_binding()
+        or intent["slot"] != job.slot.name
+        or intent["count"] != len(intent["before"])
+        or index(intent["before"]) != index(job.state["history"])
+        or deployment.history_identity(current)
+        != deployment.history_identity(proof["history"])
+        or current["status"] != "done"
+        or proof["history"]["account"]
+        != fingerprint(read(job.out / "plan.json")["account"])
+        or owner["token"] != job.token
+        or owner["slot"] != job.slot.name
+        or owner["path"] != info["source"]
+    ):
+        raise ValueError("ownership changed")
+    record = dict(
+        ownership=owner,
+        archive=info,
+        history=proof["history_binding"],
+        account=proof["history"]["account"],
+        strategy=job.name,
+        finished=True,
+    )
+    evidence(job.out / "archived.json", record)
+    evidence(job.slot / (job.token + ".json"), record)
+    # Keep the last verified source and history for the next use.
+    return dict(
+        anchor=job.state["anchor"],
+        name=job.name,
+        previous=proof,
+        history=history,
+        pending=None,
+    )
+
+
+def checkpoint(job, state):
+    tmp = job.slot / (uuid.uuid4().hex + ".tmp")
+    evidence(tmp, state)
+    os.replace(tmp, job.slot / "state.json")
+    job.state = state
+
+
+def dispatch(job, args, plan, profile):
+    if (
+        not job.shared
+        or not args.target.startswith("【测试】")
+        or not args.target[4:].strip()
+    ):
+        raise ValueError("explicit project test target required")
+    job.name = args.target
+    account = fingerprint(plan["account"])
+    job.slot = (
+        profile.parent
+        / "joinquant-fixed"
+        / fingerprint([account, plan["baseline"]["project_id"]])
+    )
+    if job.slot.resolve() != job.slot.absolute():
+        raise ValueError("unsafe slot")
+    with object_lock(job.slot):
+        path = job.slot / "state.json"
+        job.state = read(path) if path.exists() else None
+        if job.state and (
+            job.state["name"] != job.name
+            or job.state["pending"] not in (None, job.token)
+        ):
+            raise ValueError("pending or different fixed strategy")
+        if args.operation == "bind":
+            anchor = read(args.anchor)
+            if (
+                anchor["history"]["account"] != account
+                or anchor["baseline"]["project_id"] != plan["baseline"]["project_id"]
+                or anchor["offline"] is not False
+                or anchor["ordinal"] != "1"
+                or (job.state and job.state["anchor"] != anchor)
+            ):
+                raise ValueError("wrong fixed anchor")
+            if (job.out / "upload.json").exists() or (
+                job.out / "create-intent.json"
+            ).exists():
+                raise ValueError("already bound")
+            job.anchor = anchor
+        elif not job.state or job.state["pending"] != job.token:
+            raise ValueError("no matching reservation")
+        if args.operation == "finish":
+            checkpoint(job, finish(job, args.repository))
+            job.log(archived=True)
+            return
+        job.remote(args, profile)

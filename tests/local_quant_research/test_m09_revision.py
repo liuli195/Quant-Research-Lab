@@ -649,11 +649,15 @@ def test_same_session_inputs(allocation,repo_root,monkeypatch,tier,request):
         balance = research["bundle"]["balances"][-1]
         balance[key] = round(balance[key], 2)
     research["raw"]=json.dumps(research["bundle"]).encode()
-    target.update(name="004-offline",aliases=["offline"])
+    research["bundle"]["params"]["name"]="【测试】004-offline"
+    research["raw"]=json.dumps(research["bundle"]).encode()
+    target.update(name="【测试】004-offline",aliases=["offline"])
     target["detail_url"]=target["detail_url"].replace("=offline","="+prepared["token"][4:36])
     browser.update(normal_log=b'{"offset":0,"text":"line"}\n',normal_log_rows=1,
                    normal_log_raw_pages=[dict(cursor=0,response=dict(data=dict(logArr=["line"])))])
-    browser.update(performance_profile_surface_supported=True,performance_profile=b"Timer unit: 1 s\nTotal time: 1 s\nLine #")
+    # This deployment has profiling disabled, so the browser has no profile payload.
+    assert "enable_profile(" not in browser["code"]
+    browser.update(performance_profile_surface_supported=True,performance_profile=b"")
     if tier==2:
         research["bundle"]["orders"][0]["price"]+=.1
         research["raw"]=json.dumps(research["bundle"]).encode()
@@ -712,6 +716,7 @@ def test_same_session_inputs(allocation,repo_root,monkeypatch,tier,request):
         archive_target(fake,offline,browser["code"])
     result=pipeline.sync_selected_backtest(None,root,target["name"],proof["receipt"],execution=path)
     target.update(detail_url=receipt.split("=")[0]+"="+"c"*32,aliases=["c"*32])
+    assert result["status"]=="committed", [(k,v["status"],v.get("evidence")) for k,v in result["manifest"]["datasets"].items() if v["status"]!="complete"]
     saved_manifest = (folder/"manifest.json").read_bytes()
     wrong_time = json.loads(saved_manifest)
     wrong_time["source"]["created_at"] = "2026-12-30 05:42:50"
@@ -728,9 +733,40 @@ def test_same_session_inputs(allocation,repo_root,monkeypatch,tier,request):
     (folder/"manifest.json").write_bytes(saved_manifest)
     repeat = pipeline.sync_selected_backtest(None,root,target["name"],"1",execution=path)
     assert repeat["status"]=="unchanged"
-    aliases = json.loads((folder/"manifest.json").read_bytes())["source"]["aliases"]
-    assert {"b"*32, "c"*32} <= {v["remote_id"] for v in aliases}
+    assert (folder/"manifest.json").read_bytes() == saved_manifest
+    assert "c"*32 in (root/".local"/"joinquant-sync"/"observations"/folder.name/"aliases.jsonl").read_text()
+    # The previous receipt must still resolve after another run becomes row one.
+    newer = dict(target, created_at="2026-12-31 05:42:49", aliases=["e"*32],
+                 detail_url=receipt.split("=")[0]+"="+"e"*32)
+    target.update(page_ordinal="2")
+    monkeypatch.setattr(pipeline,"discover_history_targets",lambda *a:[dict(newer),dict(target)])
+    with pytest.raises(pipeline.IntegrityError):
+        pipeline.sync_selected_backtest(None,root,target["name"],"1",execution=path)
+    assert pipeline.sync_selected_backtest(None,root,target["name"],proof["receipt"],execution=path)["status"]=="unchanged"
+    assert (folder/"manifest.json").read_bytes() == saved_manifest
     assert result["strategy_id"]=="strategy-004" and result["backtest_id"]==folder.name
+    # Resume a pending run locally. A missing creation receipt cannot release the slot.
+    with monkeypatch.context() as patch:
+        patch.setenv("LOCALAPPDATA",str(root/"device"))
+        key=trial.fingerprint([proof["history"]["account"],"strategy-004"])
+        slot=root/"device"/"QuantResearchLab"/"joinquant-fixed"/key
+        slot.mkdir(parents=True)
+        previous=dict(target,created_at="2026-12-29 05:42:49")
+        state=dict(name=obj.name,anchor=proof,pending=obj.token,history=[previous])
+        (slot/"state.json").write_text(json.dumps(state))
+        obj.save("binding.json",dict(name=obj.name,fixed=key,identity=trial.fingerprint([obj.token,obj.name])))
+        obj.save("submitted-history.json",[previous,dict(target,page_ordinal="1")])
+        owner=dict(token=obj.token,slot=key,path=obj.path,space="b"*64,file=dict(ino=2,dev=1,ctime=1,size=0))
+        obj.save("ownership.json",owner)
+        plan.with_name("submit-intent.json").write_text(json.dumps(dict(strategy=obj.name,
+            binding=obj.submission_binding(),slot=key,owner=trial.fingerprint(owner),before=[previous],count=1)))
+        finish=("backtest","finish","--run","matching","--target",obj.name,"--repository",root)
+        assert command(root,*finish,status=2)["stopped"]=="finish"
+        assert json.loads((slot/"state.json").read_bytes())["pending"]==obj.token
+        obj.save("creation-intent.json",dict(token=obj.token,path=obj.path,space=owner["space"]))
+        assert command(root,*finish)["archived"]
+        assert json.loads((slot/"state.json").read_bytes())["pending"] is None
+        assert json.loads((slot/(obj.token+".json")).read_bytes())["archive"]["rows"]["results"]==2
     command(root,"verify","--object",folder)
     import gzip
     doc=json.loads((folder/"manifest.json").read_bytes())

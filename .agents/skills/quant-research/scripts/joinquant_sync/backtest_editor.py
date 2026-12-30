@@ -89,7 +89,12 @@ def upload(page, account, target, before, expected):
     if actual["code"] != expected["code"]:
         raise ValueError("saved_content_mismatch")
     if actual["settings"] != expected["settings"]:
-        raise ValueError("saved_content_mismatch")
+        if not callable(target) or actual["settings"] != before["settings"]:
+            raise ValueError("saved_content_mismatch")
+        # The platform may restore the previously observed defaults on reload.
+        apply_settings(page, expected["settings"])
+        if inspect(page,account,target)!=expected:
+            raise ValueError("saved_content_mismatch")
 
 
 def apply_settings(page, cfg):

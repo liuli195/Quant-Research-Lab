@@ -1,0 +1,338 @@
+"""Exercise the command boundary without opening a signed-in browser."""
+
+import json
+from contextlib import nullcontext
+from types import SimpleNamespace
+
+import pytest
+import jq_sync
+from joinquant_sync import sync_pipeline as pipeline
+
+
+def test_reject_wrong_row_before_downloading(tmp_path, monkeypatch, capsys):
+    proof = tmp_path / "proof.json"
+    receipt = (
+        "https://www.joinquant.com/algorithm/backtest/detail?backtestId=" + "a" * 32
+    )
+    proof.write_text(
+        json.dumps(
+            dict(
+                ordinal="1",
+                receipt=receipt,
+                target="sample",
+                history=dict(created_at="before", date_range="window"),
+            )
+        )
+    )
+    monkeypatch.setattr(
+        jq_sync,
+        "open_authenticated_context",
+        lambda *a, **kw: nullcontext(SimpleNamespace(pages=[None])),
+    )
+    monkeypatch.setattr(pipeline, "fetch_strategy_default_code", lambda *a: {})
+    rows = [
+        dict(
+            page_ordinal="1",
+            created_at="now",
+            date_range="window",
+            name="sample",
+            status="done",
+            detail_url=receipt[:-32] + "b" * 32,
+        )
+    ]
+    monkeypatch.setattr(pipeline, "discover_history_targets", lambda *a: rows)
+
+    def download(*args):
+        raise AssertionError("wrong row downloaded")
+
+    monkeypatch.setattr(pipeline, "fetch_backtest_browser_evidence", download)
+    assert (
+        jq_sync.main(
+            [
+                "sync-backtest",
+                "--strategy",
+                "sample",
+                "--target",
+                receipt,
+                "--repository",
+                str(tmp_path),
+                "--execution",
+                str(proof),
+            ]
+        )
+        == 3
+    )
+    assert "history" in json.loads(capsys.readouterr().out)["message"]
+
+
+def test_paginated_history_command(monkeypatch, capsys):
+    from joinquant_sync import browser
+
+    class Page:
+        def goto(self, url, **kwargs):
+            self.url = url
+
+        def locator(self, selector):
+            i = int(self.url[-1]) if self.url[-1].isdigit() else 0
+
+            def values(script):
+                if selector == "tr.algorithm_list":
+                    return [
+                        dict(
+                            name="sample", history_url="/algorithm/backtest/list?page=1"
+                        )
+                    ]
+                if selector == "tr.backtest-tr":
+                    return [
+                        dict(
+                            page_ordinal=str(i),
+                            name="sample",
+                            detail_id=str(i),
+                            status_text="完成",
+                            created_at=str(i),
+                            date_range="a b",
+                        )
+                    ]
+                return ["/algorithm/backtest/list?page=" + str(i + 1)] if i < 3 else []
+
+            return SimpleNamespace(
+                inner_text=lambda: "共有3个回测", evaluate_all=values
+            )
+
+    monkeypatch.setattr(browser, "ensure_authenticated", lambda *_: None)
+    monkeypatch.setattr(
+        jq_sync,
+        "open_authenticated_context",
+        lambda *a, **kw: nullcontext(SimpleNamespace(pages=[Page()])),
+    )
+    assert jq_sync.main(["list-targets", "--strategy", "sample"]) == 0
+    assert "page_ordinal" in capsys.readouterr().out
+
+
+def test_fixed_target_requires_project_and_anchor(tmp_path, monkeypatch, capsys):
+    from joinquant_sync import trial
+
+    monkeypatch.setattr(trial.rehearsal, "LOCAL", tmp_path)
+    monkeypatch.setattr(trial, "open_authenticated_context", lambda *a, **kw: 1 / 0)
+    assert (
+        jq_sync.main(
+            [
+                "backtest",
+                "bind",
+                "--live",
+                "--account",
+                "offline",
+                "--run",
+                "not-prepared",
+                "--anchor",
+                str(tmp_path / "missing"),
+                "--target",
+                "【测试】sample",
+            ]
+        )
+        == 2
+    )
+    assert json.loads(capsys.readouterr().out)["reason"] == "prepare_required"
+
+
+@pytest.mark.parametrize("replace_log", [True, False])
+def test_existing_strategy_new_run_and_disconnect(
+    tmp_path, monkeypatch, capsys, replace_log
+):
+    from test_deploy import setup_project, prepare
+    from joinquant_sync import trial, research_cloud
+    from scripts.research import deployment
+    from unittest.mock import Mock
+
+    home = setup_project(tmp_path)
+    monkeypatch.setenv("QUANT_PROJECT_ROOT", str(tmp_path))
+    monkeypatch.setattr(trial.rehearsal, "LOCAL", tmp_path / ".local")
+    monkeypatch.setattr(jq_sync, "_profile_path", lambda *_: tmp_path / "browser")
+    old, first, second = [
+        prepare(tmp_path, home, k, 1) for k in ("old", "first", "second")
+    ]
+    original, plan, other = [json.loads(p.read_bytes()) for p in (old, first, second)]
+    assert len({original["token"], plan["token"], other["token"]}) == 3
+    name = "【测试】sample"
+    base = "https://www.joinquant.com/algorithm/"
+    receipt = base + "backtest/detail?backtestId=" + "1" * 32
+    dates = original["form"]["settings"]
+    prior_name = "original"
+    row = dict(
+        name=prior_name,
+        page_ordinal="1",
+        created_at="2026-12-30 18:35:56",
+        status="done",
+        date_range=dates["start_date"] + " " + dates["end_date"],
+        detail_url=receipt,
+        aliases=["1" * 32],
+    )
+    history = [row]
+    anchor = old.with_name("execution.json")
+    proof = {
+        k: original[k]
+        for k in ("study", "run", "source", "baseline", "scenario", "token")
+    }
+    sha = deployment.digest(original["form"]["code"].strip())
+    proof.update(
+        target=prior_name,
+        ordinal="1",
+        receipt=receipt,
+        offline=False,
+        executed_sha256=sha,
+        receipt_binding=trial.fingerprint([receipt, proof["token"], sha]),
+        history=dict(
+            deployment.history_identity(row),
+            account=trial.fingerprint("offline"),
+            audit="a" * 64,
+            facts="b" * 64,
+        ),
+    )
+    proof["history_binding"] = deployment.history_signature(proof)
+    anchor.write_text(json.dumps(proof))
+    page = Mock()
+    page.locator.return_value.count.return_value = 0
+    page.locator.return_value.inner_text.return_value = "已保存"
+    page.context.new_page.return_value = page
+    page.locator.return_value.evaluate_all.return_value = []
+    monkeypatch.setattr(
+        trial,
+        "open_authenticated_context",
+        lambda *a, **kw: nullcontext(SimpleNamespace(pages=[page])),
+    )
+    monkeypatch.setattr(trial.Trial, "account", lambda *a, **kw: 0)
+    listing = dict(
+        name=prior_name,
+        counts=["0", "1"],
+        url=base + "index/edit?algorithmId=" + "a" * 32 + "&backtest=1",
+    )
+    monkeypatch.setattr(trial.Trial, "listing", lambda *a: [listing])
+    monkeypatch.setattr(trial.Trial, "guard", lambda *a: None)
+    monkeypatch.setattr(trial, "discover_history_targets", lambda *a: history)
+    monkeypatch.setattr(
+        trial,
+        "read_backtest_source",
+        lambda p, url: (
+            original["form"]["code"] if url == receipt else plan["form"]["code"],
+            None,
+        ),
+    )
+    defaults = dict(dates, capital="100000", start_date="2019-01-01")
+    doc = dict(original["form"], settings=defaults)
+    monkeypatch.setattr(trial.editor, "read_form", lambda *a: dict(doc))
+    monkeypatch.setattr(trial.editor, "quota", lambda *a: {})
+    monkeypatch.setattr(trial.editor, "upload", lambda *a: doc.update(plan["form"]))
+    monkeypatch.setattr(
+        trial.editor, "apply_settings", lambda _, cfg: doc.update(settings=cfg)
+    )
+
+    def call(op, run="first", reason=None):
+        args = [
+            "backtest",
+            op,
+            "--live",
+            "--account",
+            "offline",
+            "--target",
+            name,
+            "--run",
+            run,
+        ]
+        if op == "bind":
+            args.extend(["--anchor", str(anchor)])
+        rc = jq_sync.main(args)
+        output = capsys.readouterr().out
+        assert rc == (2 if reason else 0), output
+        if reason:
+            assert reason in output, output
+
+    listing.update(counts=["1", "1"])
+    call("bind", reason="simulation")
+    listing.update(counts=["0", "1"])
+    call("bind", reason="rename_required")
+    assert json.loads(first.with_name("template.json").read_bytes()) == doc
+    assert not first.with_name("binding.json").exists()
+    listing["name"] = name
+    call("bind")
+    call("bind", "second", "pending")
+    call("submit", reason="upload")
+    frame = Mock(url="https://example.test/user/unit/tree")
+    monkeypatch.setattr(research_cloud, "_research_frame", lambda *_: frame)
+    # A pre-existing empty file is not an ownership credential.
+    fs = tmp_path / "space"
+    fs.mkdir()
+    monkeypatch.chdir(fs)
+    log = fs / (plan["token"] + ".jsonl")
+    log.touch()
+
+    def execute(script, arg):
+        if script == research_cloud._FILE_JS:
+            if arg["path"] == "JQAuditLog.py":
+                return dict(
+                    ok=True,
+                    content=(tmp_path / "joinquant/libraries/JQAuditLog.py").read_text(
+                        "utf8"
+                    ),
+                )
+            return (
+                dict(ok=True, content="")
+                if log.exists()
+                else dict(ok=False, status=404)
+            )
+        import io
+        import contextlib
+
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            exec(arg["code"], {})
+        return dict(ok=True, stdout=output.getvalue())
+
+    frame.evaluate.side_effect = execute
+    call("upload", reason="exists")
+    assert log.read_bytes() == b"" and not first.with_name("ownership.json").exists()
+    log.unlink()
+    call("upload")
+    assert doc == plan["form"]
+    doc.update(settings=defaults)
+    if replace_log:
+        log.rename(fs / "original")
+        log.touch()
+        call("submit", reason="changed")
+        assert not first.with_name("submit-intent.json").exists()
+        return
+    clicks = []
+
+    def timeout(*args):
+        args[-1]()
+        clicks.append(True)
+        raise TimeoutError("disconnect")
+
+    monkeypatch.setattr(trial.editor, "submit", timeout)
+    call("submit", reason="disconnect")
+    call("submit", reason="already_requested")
+    assert len(clicks) == 1
+    call("status", reason="unconfirmed")
+    new = dict(
+        row,
+        name=name,
+        detail_url=receipt[:-32] + "2" * 32,
+        created_at="2026-12-31 12:00:00",
+        aliases=["2" * 32],
+    )
+    row.update(page_ordinal="2")
+    history.insert(0, new)
+    listing.update(counts=["0", "2"], url=listing["url"][:-1] + "2")
+    history.append(dict(new, created_at="other"))
+    listing.update(counts=["0", "3"], url=listing["url"][:-1] + "3")
+    call("status", reason="unconfirmed")
+    history.pop()
+    listing.update(counts=["0", "2"], url=listing["url"][:-1] + "2")
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            trial, "read_backtest_source", lambda *a: (original["form"]["code"], None)
+        )
+        call("status", reason="executed_source_mismatch")
+    call("status")
+    assert (
+        json.loads(first.with_name("target.json").read_bytes())["created_at"]
+        == new["created_at"]
+    )
