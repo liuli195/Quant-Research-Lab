@@ -346,6 +346,7 @@ def test_existing_strategy_new_run_and_disconnect(
     assert not short.read_bytes() and not log.read_bytes()
     clicks = []
     monkeypatch.setattr(trial.editor, "compile_control", lambda p: None)
+    monkeypatch.setattr(trial.editor,"compile_state",lambda p:dict(running=False))
     def do_compile(p, persist):
         persist()
         clicks.append("compile")
@@ -357,10 +358,11 @@ def test_existing_strategy_new_run_and_disconnect(
                         run_type="simple_backtest", log_release=meta["JQ_LOG_RELEASE"],
                         library_sha256=meta["JQ_LIBRARY_SHA"])
                    for i,(event,date_key) in enumerate([("run_start","start_date"),("run_end","end_date")])]
+        records[0].update(config_json=json.dumps(plan["scenario"]), source_sha256=plan["baseline"]["logic_sha256"])
         records[-1]["performance"] = dict(seconds=4., timings={"example":[2,3.]},settings={k:v for k,v in doc["settings"].items() if k!="py_version"})
         short.write_bytes(b"".join(json.dumps(row).encode()+b"\n" for row in records))
         usage.update(used=1.06, remaining=58.94)
-        return dict(running=False, errors="ValueError" if replace_log=="error" else "", log="compile-complete "+short.name)
+        return dict(running=False, errors="ValueError" if replace_log=="error" else "", log="" if replace_log=="error" else "compile-complete "+short.name)
     monkeypatch.setattr(trial.editor, "compile_once", do_compile)
     from joinquant_sync import shared_log
     monkeypatch.setattr(shared_log, "restore_daily", lambda *a, **kw: dict(results=[1]))
@@ -379,6 +381,8 @@ def test_existing_strategy_new_run_and_disconnect(
     approved = [*dry,"--approve",report["approval"]]
     if replace_log=="error":
         call("compile",reason="compile error",extra=approved)
+        call("compile-status",reason="termination unconfirmed")
+        assert not first.with_name("compile-checked.json").exists()
         short_cfg=doc["settings"]
         history.insert(0,dict(row, status="failed",name=name,created_at="2026-12-31 10:00:00",
             date_range=short_cfg["start_date"]+" "+short_cfg["end_date"],
@@ -395,10 +399,16 @@ def test_existing_strategy_new_run_and_disconnect(
         assert clicks==["compile"]
         return
     with monkeypatch.context() as patch:
+        patch.setattr(trial.editor,"compile_state",lambda p:dict(running=True))
+        before=dict(doc)
+        call("compile",reason="already running",extra=approved)
+        assert before==doc and not clicks
+    with monkeypatch.context() as patch:
         credits = iter([0,1])
         patch.setattr(trial.Trial,"account",lambda *a,**kw: next(credits))
         call("compile",reason="credits changed",extra=approved)
         assert not clicks
+    doc.update(settings=defaults)  # fresh editor after the refused attempt
     call("compile",extra=approved)
     call("compile",reason="already_requested",extra=approved)
     assert clicks == ["compile"] and not log.read_bytes()
@@ -421,6 +431,12 @@ def test_existing_strategy_new_run_and_disconnect(
     saved_result.unlink()
     shared_result.write_bytes(original_result)
     original_log=short.read_bytes()
+    for key,value in (("source_sha256","wrong"),("config_json","{}")):
+        start,rest=original_log.split(b"\n",1)
+        changed=json.loads(start)
+        changed[key]=value
+        short.write_bytes(json.dumps(changed).encode()+b"\n"+rest)
+        call("compile-status",reason="executed configuration or source changed")
     short.write_bytes(original_log.replace(b'"frequency": "day"',b'"frequency": "minute"'))
     call("compile-status",reason="runtime settings changed")
     short.write_bytes(original_log)

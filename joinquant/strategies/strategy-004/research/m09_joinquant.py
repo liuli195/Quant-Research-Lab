@@ -983,6 +983,7 @@ FeishuRelayTools = None
 # Provision distinct, empty files before starting a run. Never truncate them.
 JQ_AUTO_AUDIT_PATH = "jq93UNSET.jsonl"
 JQ_COMPILE_LOG = "jq93COMPILEUNSET.jsonl"
+JQ_SOURCE_SHA = ""
 JQ_LIVE_LOG = "jq93LIVEUNSET.jsonl"
 JQ_LOG_RELEASE = "2.0.0"
 JQ_LIBRARY_SHA = "eab83c6e652ca5dc47a26afd91fdd4c64078d36663fa5b4ef1e89fbbebdf3dd2"
@@ -1067,7 +1068,7 @@ def _start(context):
     if g.live and (not JQ_LIVE_OWNER or JQ_ORIGINAL_START != (g.activation or str(context.current_dt.date()))):
         raise ValueError("missing simulation ownership")
     _append(context, "run_start", log_activation=True, schema=JQ_NATIVE_AUDIT, run_type=mode,
-            owner=JQ_LIVE_OWNER if g.live else "", config_json=json.dumps(g.cfg.data,allow_nan=False))
+            source_sha256=JQ_SOURCE_SHA, owner=JQ_LIVE_OWNER if g.live else "", config_json=json.dumps(g.cfg.data,allow_nan=False))
 
 
 def flush(context):

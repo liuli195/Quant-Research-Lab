@@ -98,6 +98,8 @@ def compile_run(job, page):
     report = estimate(job, page, settings)
     if not approved(job, report):
         return
+    if editor.compile_state(page)["running"]:
+        raise ValueError("already running")
     editor.apply_settings(page, settings)
     actual = dict(job.form, settings=settings)
     if editor.inspect(page, None, job.guard) != actual:
@@ -120,16 +122,7 @@ def compile_run(job, page):
         fixed.evidence(job.compile_intent, intent)
         fixed.evidence(job.out / "compile-intent.json", intent)
 
-    try:
-        result = editor.compile_once(page, reserve)
-    except Exception:
-        # Only undo our own pre-click date change. Never touch a possibly running job.
-        if (
-            not job.compile_intent.exists()
-            and editor.inspect(page, None, job.guard) == actual
-        ):
-            editor.apply_settings(page, job.saved_settings)
-        raise
+    result = editor.compile_once(page, reserve)
     fixed.evidence(job.slot / (job.token + ".result.json"), result)
     fixed.evidence(job.out / "compile-result.json", result)
     if result["errors"] is None or result["log"] is None:
@@ -159,7 +152,13 @@ def performance(raw, job, settings):
     )
     if not raw.endswith(b"\n"):
         raise ValueError("truncated compile log")
-    last = json.loads(lines[-1])
+    first, last = json.loads(lines[0]), json.loads(lines[-1])
+    plan = read(job.out / "plan.json")
+    if (
+        first.get("source_sha256") != plan["baseline"]["logic_sha256"]
+        or json.loads(first.get("config_json", "null")) != plan["scenario"]
+    ):
+        raise ValueError("executed configuration or source changed")
     shared_log.check_rows(
         raw, dict(job.writer, path=job.short_path), settings["start_date"]
     )
@@ -277,7 +276,8 @@ def compile_receipt(job, page, rows):
     elif errors(result):
         receipt["failure"] = "compile error"
         if not added and marker not in result["log"]:
-            receipt["unconfirmed_end"] = True
+            job.log(pending_termination=True, evidence=receipt)
+            raise ValueError("compile error; termination unconfirmed")
     elif marker not in result["log"]:
         raise ValueError("missing compile completion marker")
     else:
@@ -327,8 +327,7 @@ def status(job, page, rows, doc):
         job.snapshot = rows
         job.recheck_slot(page, doc)
         if (
-            receipt.get("unconfirmed_end")
-            or editor.compile_state(page)["running"]
+            editor.compile_state(page)["running"]
             or job.check_logs(page, completed=True) != raw
         ):
             raise ValueError("compile termination unconfirmed")
