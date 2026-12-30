@@ -38,6 +38,41 @@ def new_row(before, rows):
     return next(row for row in rows if row["created_at"] in added)
 
 
+def aliases(rows):
+    return {
+        value
+        for row in rows
+        for value in [row["detail_url"].split("=")[-1], *row["aliases"]]
+    }
+
+
+def remember(job, rows, *receipts):
+    return sorted(
+        set((job.state or {}).get("known_ids", []))
+        | aliases(rows)
+        | {url.split("=")[-1] for url in receipts}
+    )
+
+
+def current_row(job, intent, rows):
+    item = new_row(intent["before"], rows)
+    old = [row for row in rows if row["created_at"] != item["created_at"]]
+    excluded = remember(job, [*intent["before"], *old])
+    local = job.out / "receipt.json"
+    incoming = aliases([item]) | set(job.state.get("current_ids", []))
+    if job.shared_receipt.exists():
+        receipt = read(job.shared_receipt)
+        evidence(local, receipt)
+        incoming.add(receipt["url"].split("=")[-1])
+    elif local.exists():
+        raise ValueError("receipt_mismatch")
+    if incoming.intersection(excluded):
+        raise ValueError("receipt_mismatch")
+    # Observations must survive a refresh, a timeout and a worktree switch.
+    checkpoint(job, dict(job.state, known_ids=excluded, current_ids=sorted(incoming)))
+    return item
+
+
 def editor_row(rows, name, history):
     matches = [r for r in rows if r["name"] == name]
     if len(matches) != 1 or matches[0]["counts"] != ["0", str(len(history))]:
@@ -147,9 +182,15 @@ def finish(job, repository):
         raise ValueError("archive log changed")
     owner = read(job.out / "ownership.json")
     creation = read(job.out / "creation-intent.json")
-    submission(job)
+    intent = submission(job)
     history = read(job.out / "submitted-history.json")
-    current = new_row(job.state["history"], history)
+    current = current_row(job, intent, history)
+    receipt = read(job.shared_receipt)
+    if (
+        receipt["url"] != proof["receipt"]
+        or receipt["binding"] != proof["receipt_binding"]
+    ):
+        raise ValueError("receipt_mismatch")
     if (
         creation != dict(token=job.token, space=owner["space"], path=job.path)
         or deployment.history_identity(current)
@@ -178,13 +219,12 @@ def finish(job, repository):
         name=job.name,
         previous=proof,
         known_ids=sorted(
-            set(job.state.get("known_ids", []))
-            | {proof["receipt"].split("=")[-1]}
+            set(remember(job, history, proof["receipt"]))
+            | set(job.state["current_ids"])
             | {
                 a["remote_id"]
                 for a in read(folder / "manifest.json")["source"]["aliases"]
             }
-            | {a for row in history for a in row["aliases"]}
         ),
         history=history,
         pending=None,
@@ -222,6 +262,7 @@ def dispatch(job, args, plan, profile):
             or job.state["pending"] not in (None, job.token)
         ):
             raise ValueError("pending or different fixed strategy")
+        job.shared_receipt = job.slot / (job.token + ".receipt.json")
         job.shared_intent = job.slot / (job.token + ".submit.json")
         if job.shared_intent.exists():
             if args.operation in ("bind", "upload", "submit"):

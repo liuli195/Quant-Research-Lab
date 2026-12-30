@@ -455,9 +455,7 @@ class Trial:
             if not self.state or not self.state["pending"]:
                 state = dict(
                     anchor=self.anchor,
-                    known_ids=sorted(set((self.state or {}).get("known_ids",[])) |
-                                     {self.anchor["receipt"].split("=")[-1], previous["receipt"].split("=")[-1]} |
-                                     {a for row in history for a in row["aliases"]}),
+                    known_ids=fixed.remember(self,history,self.anchor["receipt"],previous["receipt"]),
                     previous=previous,
                     history=history,
                     name=self.requested,
@@ -665,9 +663,14 @@ class Trial:
                 lambda: self.record_intent(page),
             )
             executed = hashlib.sha256(self.form["code"].replace("\r\n", "\n").strip().encode()).hexdigest()
-            self.save("receipt.json", dict(url=page.url,
+            self.record_receipt(dict(url=page.url,
                       binding=fingerprint([page.url, self.token, executed])))
             self.log(detail=page.url.split("?")[0])
+
+    def record_receipt(self, receipt):
+        if self.slot:
+            fixed.evidence(self.shared_receipt,receipt)
+        self.save("receipt.json",receipt)
 
     def record_intent(self,page):
         intent=dict(strategy=self.name,time=time.time(),binding=self.submission_binding())
@@ -691,9 +694,7 @@ class Trial:
             intent=fixed.submission(self)
             targets=self.fixed_history(page,self.name)
             fixed.editor_row(self.rows,self.name,targets)
-            item=fixed.new_row(intent["before"],targets)
-            if set(item["aliases"]).intersection(self.state["known_ids"]):
-                raise ValueError("receipt_mismatch")
+            item=fixed.current_row(self,intent,targets)
             if item["status"] not in ("running","done"):
                 raise ValueError("trial failed or unknown")
         else:
@@ -722,12 +723,6 @@ class Trial:
         if self.shared:
             if (self.out/"receipt.json").exists():
                 saved = read(self.out/"receipt.json")
-                if self.slot:
-                    old_ids={alias for r in [*intent["before"],*targets]
-                             if r["created_at"]!=item["created_at"] for alias in r["aliases"]}
-                    old_ids.update(self.state["known_ids"])
-                    if saved["url"].split("=")[-1] in old_ids:
-                        raise ValueError("receipt_mismatch")
                 executed = hashlib.sha256(self.form["code"].replace("\r\n","\n").strip().encode()).hexdigest()
                 if saved.get("binding") != fingerprint([saved["url"],self.token,executed]):
                     raise ValueError("receipt_mismatch")
@@ -762,7 +757,7 @@ class Trial:
                     not url.startswith(BASE + "/algorithm/backtest/detail?backtestId=")):
                 raise ValueError("missing_submission_receipt")
             recovered = hashlib.sha256(self.form["code"].strip().encode()).hexdigest()
-            self.save("receipt.json", dict(url=url, recovered=True,
+            self.record_receipt(dict(url=url, recovered=True,
                       binding=fingerprint([url, self.token, recovered])))
         saved = read(self.out / "receipt.json")
         receipt = saved["url"]
@@ -773,7 +768,7 @@ class Trial:
         self.collect(page, item["aliases"][0])
         if self.slot:
             current=self.fixed_history(page,self.name)
-            final=fixed.new_row(intent["before"],current)
+            final=fixed.current_row(self,intent,current)
             latest,_=read_backtest_source(page,final["detail_url"])
             if (final["status"]!="done" or deployment.history_identity(final)!=identity
                     or latest.replace("\r\n","\n").strip()!=code.replace("\r\n","\n").strip()):

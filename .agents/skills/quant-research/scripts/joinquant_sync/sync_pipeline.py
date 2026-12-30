@@ -178,7 +178,20 @@ def _read_strategy_index(index_path: Path) -> list[dict[str, str]]:
         return list(csv.DictReader(stream))
 
 
-def _strategy_id(index_path: Path, name: str, url: str) -> str:
+def _require_legacy_identity(existing, target):
+    stored = existing["source"]
+    if stored.get("created_at"):
+        matched = (stored["created_at"] == target.get("created_at")
+                   and stored.get("date_range") == target.get("date_range"))
+    else:
+        known = {a["remote_id"] for a in stored.get("aliases", [])}
+        known.add(stored["url"].split("=")[-1])
+        matched = bool(known.intersection(target["aliases"]))
+    if stored.get("history_binding") or not matched:
+        raise IntegrityError("conflicting legacy archive identity")
+
+
+def _strategy_id(index_path: Path, name: str, url: str, *, backtest=None) -> str:
     index_path.parent.mkdir(parents=True, exist_ok=True)
     with object_lock(index_path.parent):
         rows = _read_strategy_index(index_path)
@@ -216,6 +229,11 @@ def _strategy_id(index_path: Path, name: str, url: str) -> str:
                     "updated_at": _now(),
                 }
             )
+        if backtest is not None:
+            folder = index_path.parent / strategy_id / "backtests" / backtest["page_ordinal"]
+            if (folder / "manifest.json").exists():
+                previous, _ = _load_existing_for_sync(folder)
+                _require_legacy_identity(previous, backtest)
         for row in rows:
             if row.get("strategy_id") == strategy_id:
                 row["updated_at"] = _now()
@@ -1860,13 +1878,15 @@ def sync_selected_backtest(
         if object_dir.resolve()!=object_dir.absolute():
             raise IntegrityError("unsafe deployment destination")
     else:
-        strategy_id = _strategy_id(index_path, strategy_name, str(strategy["edit_url"]))
+        strategy_id = _strategy_id(index_path, strategy_name, str(strategy["edit_url"]), backtest=target)
         strategy_dir = repository / "joinquant" / "strategies" / strategy_id
         _write_strategy(strategy_dir, strategy)
         object_dir = strategy_dir / "backtests" / str(target["page_ordinal"])
     existing: dict[str, object] | None = None
     if (object_dir / "manifest.json").is_file():
         existing, contract_current = _load_existing_for_sync(object_dir)
+        if not execution:
+            _require_legacy_identity(existing, target)
         if execution and (existing["source"].get("history_binding") != proof.get("history_binding")
                           or ("history" not in proof and existing["source"]["url"]!=proof["receipt"])
                           or existing["object"]["local_id"]!=local_id):
@@ -2011,6 +2031,8 @@ def sync_selected_backtest(
         manifest, staged = _build_backtest_batch(
             Path(directory), target, browser, research, attribution
         )
+        if not execution and target.get("created_at"):
+            manifest["source"].update(created_at=target["created_at"],date_range=target["date_range"])
         if execution:
             if "history" in proof:
                 history = proof["history"]

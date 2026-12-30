@@ -755,7 +755,8 @@ def test_same_session_inputs(allocation,repo_root,monkeypatch,tier,request):
         key=trial.fingerprint([proof["history"]["account"],"strategy-004"])
         slot=root/"device"/"QuantResearchLab"/"joinquant-fixed"/key
         slot.mkdir(parents=True)
-        previous=dict(target,created_at="2026-12-29 05:42:49")
+        previous=dict(target,created_at="2026-12-29 05:42:49",aliases=["d"*32],
+                      detail_url=receipt.split("=")[0]+"="+"d"*32)
         state=dict(name=obj.name,anchor=proof,pending=obj.token,history=[previous])
         (slot/"state.json").write_text(json.dumps(state))
         obj.save("binding.json",dict(name=obj.name,fixed=key,identity=trial.fingerprint([obj.token,obj.name])))
@@ -765,6 +766,7 @@ def test_same_session_inputs(allocation,repo_root,monkeypatch,tier,request):
         plan.with_name("submit-intent.json").write_text(json.dumps(dict(strategy=obj.name,
             binding=obj.submission_binding(),slot=key,owner=trial.fingerprint(owner),before=[previous],count=1)))
         (slot/(obj.token+".submit.json")).write_bytes(plan.with_name("submit-intent.json").read_bytes())
+        (slot/(obj.token+".receipt.json")).write_bytes(plan.with_name("receipt.json").read_bytes())
         finish=("backtest","finish","--run","matching","--target",obj.name,"--repository",root)
         assert command(root,*finish,status=2)["stopped"]=="finish"
         assert json.loads((slot/"state.json").read_bytes())["pending"]==obj.token

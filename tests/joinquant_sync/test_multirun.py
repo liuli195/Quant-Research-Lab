@@ -371,7 +371,9 @@ def test_existing_strategy_new_run_and_disconnect(
         )
         call("submit", reason="concurrent")
         assert not clicks
+    row.update(detail_url=receipt[:-32] + "8" * 32, aliases=["8" * 32])
     call("submit", reason="disconnect")
+    row.update(detail_url=receipt[:-32] + "7" * 32, aliases=["7" * 32])
     call("submit", reason="already_requested")
     # A copied, pre-click workspace has no local submission file.
     local = first.with_name("submit-intent.json")
@@ -399,6 +401,10 @@ def test_existing_strategy_new_run_and_disconnect(
             trial, "read_backtest_source", lambda *a: (original["form"]["code"], None)
         )
         call("status", reason="executed_source_mismatch")
+    with monkeypatch.context() as patch:
+        patch.setitem(new, "detail_url", receipt[:-32] + "8" * 32)
+        patch.setitem(new, "aliases", ["8" * 32])
+        call("status", reason="receipt_mismatch")
     wrong = first.with_name("receipt.json")
     wrong.write_text(
         json.dumps(
@@ -415,9 +421,76 @@ def test_existing_strategy_new_run_and_disconnect(
         )
     )
     call("status", reason="receipt_mismatch")
+    shared = reservation.parents[1] / (plan["token"] + ".receipt.json")
+    shared.write_bytes(wrong.read_bytes())
     wrong.unlink()
+    call("status", reason="receipt_mismatch")
+    shared.unlink()
+    wrong.unlink(missing_ok=True)
     call("status")
     assert (
         json.loads(first.with_name("target.json").read_bytes())["created_at"]
         == new["created_at"]
     )
+
+
+def test_ordinary_archive_collision(tmp_path, monkeypatch, capsys):
+    from joinquant_sync import rehearsal
+    import shutil
+
+    obj = tmp_path / "joinquant/strategies/strategy-001/backtests/115"
+    shutil.copytree(rehearsal.SOURCE, obj)
+    manifest = (obj / "manifest.json").read_bytes()
+    url = "https://www.joinquant.com/algorithm/backtest/detail?backtestId=" + "a" * 32
+    name = "sample"
+    monkeypatch.setattr(
+        jq_sync,
+        "open_authenticated_context",
+        lambda *a, **kw: nullcontext(SimpleNamespace(pages=[None])),
+    )
+    monkeypatch.setattr(
+        pipeline,
+        "fetch_strategy_default_code",
+        lambda *a: dict(
+            code="old",
+            edit_url="https://www.joinquant.com/algorithm/index/edit",
+            name=name,
+            page_ordinal="1",
+        ),
+    )
+    monkeypatch.setattr(
+        pipeline,
+        "discover_history_targets",
+        lambda *a: [
+            dict(
+                name=name,
+                page_ordinal="115",
+                created_at="new",
+                date_range="other",
+                status="done",
+                detail_url=url,
+                aliases=["a" * 32],
+            )
+        ],
+    )
+    monkeypatch.setattr(
+        pipeline, "fetch_backtest_browser_evidence", lambda *a: dict(code="new")
+    )
+    assert (
+        jq_sync.main(
+            [
+                "sync-backtest",
+                "--strategy",
+                name,
+                "--target",
+                url,
+                "--repository",
+                str(tmp_path),
+            ]
+        )
+        == 3
+    )
+    assert "legacy archive identity" in capsys.readouterr().out
+    assert (obj / "manifest.json").read_bytes() == manifest
+    assert not (obj.parents[1]/"manifest.json").exists()
+    assert not (obj.parents[2]/"strategy_index.csv").exists()
