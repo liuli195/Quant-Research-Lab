@@ -1135,10 +1135,16 @@ def on_strategy_end(context):
     extra = {}
     if context.run_params.type == "simple_backtest":
         from datetime import datetime, timezone
-        extra["performance"] = dict(seconds=(datetime.now(timezone.utc)-g.started_at).total_seconds(),
+        params = context.run_params
+        actual = dict(start_date=str(params.start_date),end_date=str(params.end_date),
+                      frequency=params.frequency,
+                      capital=str(int(context.portfolio.starting_cash)))
+        extra["performance"] = dict(settings=actual,seconds=(datetime.now(timezone.utc)-g.started_at).total_seconds(),
                                     timings=g.timings, query_rows=g.query_rows, empty_queries=g.empty_queries)
     _append(context,"run_end",run_type=context.run_params.type,total_value=float(context.portfolio.total_value),
             cash=float(context.portfolio.cash), event_count=g.sequence, days=g.sessions, **extra)
+    if context.run_params.type=="simple_backtest":
+        log.info("compile-complete "+g.audit_path)
     if context.run_params.type=="full_backtest":
         log.info(str((g.timings,g.query_rows,g.empty_queries)))
 

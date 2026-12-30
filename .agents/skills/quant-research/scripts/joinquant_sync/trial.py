@@ -453,7 +453,10 @@ class Trial:
             or self.state
             and op not in ("compile-status","compile-close")
             and fixed.index(history) != fixed.index(self.state["history"])
-            or any(r["status"] != "done" for r in history)
+            or any(r["status"] != "done" and not (
+                r["status"] == "failed" and (op in ("compile-status","compile-close")
+                or r["created_at"] in (self.state or {}).get("closed_failures", []))
+            ) for r in history)
         ):
             raise ValueError("slot history changed")
         if op in ("compile","compile-status","compile-close","submit") and not (self.out / "readback.json").is_file():
@@ -486,6 +489,7 @@ class Trial:
                     history=history,
                     name=self.requested,
                     pending=self.token, defaults=doc["settings"],
+                    closed_failures=(self.state or {}).get("closed_failures",[]),
                 )
                 fixed.checkpoint(self, state)
             if self.name != self.requested:
@@ -723,6 +727,7 @@ class Trial:
         intent=dict(strategy=self.name,time=time.time(),binding=self.submission_binding())
         if self.slot:
             rows=self.recheck_slot(page)
+            run_stage.recheck_credits(self,page)
             intent["free"]=editor.confirm_free(page)
             review = run_stage.require_review(self,page)
             report = run_stage.estimate(self,page,self.form["settings"],review)

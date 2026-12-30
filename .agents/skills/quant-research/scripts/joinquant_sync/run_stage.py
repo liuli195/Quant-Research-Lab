@@ -84,6 +84,15 @@ def approved(job, report):
     return True
 
 
+def recheck_credits(job, page):
+    probe = page.context.new_page()
+    try:
+        if job.account(probe, job.args.account) != job.credits:
+            raise ValueError("credits changed")
+    finally:
+        probe.close()
+
+
 def compile_run(job, page):
     settings = editor.short_settings(job.form["settings"], today())
     report = estimate(job, page, settings)
@@ -97,6 +106,7 @@ def compile_run(job, page):
     def reserve():
         before = job.recheck_slot(page, actual)
         job.check_logs(page)
+        recheck_credits(job, page)
         if estimate(job, page, settings) != report or not approved(job, report):
             raise ValueError("approval changed")
         intent = dict(
@@ -110,7 +120,16 @@ def compile_run(job, page):
         fixed.evidence(job.compile_intent, intent)
         fixed.evidence(job.out / "compile-intent.json", intent)
 
-    result = editor.compile_once(page, reserve)
+    try:
+        result = editor.compile_once(page, reserve)
+    except Exception:
+        # Only undo our own pre-click date change. Never touch a possibly running job.
+        if (
+            not job.compile_intent.exists()
+            and editor.inspect(page, None, job.guard) == actual
+        ):
+            editor.apply_settings(page, job.saved_settings)
+        raise
     fixed.evidence(job.slot / (job.token + ".result.json"), result)
     fixed.evidence(job.out / "compile-result.json", result)
     if result["errors"] is None or result["log"] is None:
@@ -140,13 +159,16 @@ def performance(raw, job, settings):
     )
     if not raw.endswith(b"\n"):
         raise ValueError("truncated compile log")
-    first, last = json.loads(lines[0]), json.loads(lines[-1])
-    if any(row.get("run_type") != "simple_backtest" for row in (first, last)):
-        raise ValueError("incorrect compile log mode")
+    last = json.loads(lines[-1])
     shared_log.check_rows(
         raw, dict(job.writer, path=job.short_path), settings["start_date"]
     )
     perf = last.get("performance") or {}
+    # Runtime exposes dates, frequency and starting cash. The editor verifies the interpreter.
+    if perf.get("settings") != {
+        key: settings[key] for key in ("start_date", "end_date", "frequency", "capital")
+    }:
+        raise ValueError("compile runtime settings changed")
     timings = perf.get("timings")
     if (
         not positive(perf.get("seconds"))
@@ -174,14 +196,18 @@ def compilation_history(job, page, intent, rows):
     added = fixed.new_row(before, rows)
     cfg = intent["report"]["settings"]
     if (
-        added["status"] != "done"
+        added["status"] not in ("done", "failed")
         or added["name"] != job.name
         or re.findall(r"\d{4}-\d{2}-\d{2}", added["date_range"])
         != [cfg["start_date"], cfg["end_date"]]
         or fixed.aliases([added]).intersection(fixed.aliases(before))
     ):
         raise ValueError("ambiguous compile history")
-    code, _ = read_backtest_source(page, added["detail_url"])
+    probe = page.context.new_page()
+    try:
+        code, _ = read_backtest_source(probe, added["detail_url"])
+    finally:
+        probe.close()
     if code.replace("\r\n", "\n").strip() != job.form["code"].strip():
         raise ValueError("wrong compile source")
     owners = fixed.LinkOwners(job.slot)
@@ -193,7 +219,9 @@ def compilation_history(job, page, intent, rows):
 def assess(perf, minutes, limit):
     # Keep the platform quota delta distinct from the strategy clock.
     charged = round(minutes * 60, 6)
-    elapsed = max(perf["seconds"], charged)
+    elapsed = max(
+        perf["seconds"], charged, max(pair[1] for pair in perf["timings"].values())
+    )
     decision = "stop" if elapsed > limit else "investigate" if elapsed > 3 else "review"
     return dict(
         decision=decision,
@@ -219,33 +247,9 @@ def compile_receipt(job, page, rows):
     if shared.exists():
         fixed.evidence(path, read(shared))
     if not shared.exists():
-        # Require a matching historical execution to recover a lost browser response.
-        from .browser import fetch_backtest_browser_evidence
-
-        probe = page.context.new_page()
-        try:
-            added = compilation_history(job, probe, intent, rows)
-            if not added:
-                raise ValueError(
-                    "missing compile result; inspect original execution, never retry"
-                )
-            evidence = fetch_backtest_browser_evidence(probe, added["detail_url"])
-            if (
-                evidence["normal_log_status"] != "complete"
-                or evidence["code"].replace("\r\n", "\n").strip()
-                != job.form["code"].strip()
-            ):
-                raise ValueError("incomplete compile recovery")
-            recovered = dict(
-                running=False,
-                errors="",
-                log=evidence["normal_log"].decode(),
-                recovered=True,
-            )
-            fixed.evidence(shared, recovered)
-            fixed.evidence(path, recovered)
-        finally:
-            probe.close()
+        raise ValueError(
+            "missing compile result; never infer a clean error panel or retry"
+        )
     result = read(path)
     if result["running"] or result["errors"] is None or result["log"] is None:
         raise ValueError("compile evidence incomplete")
@@ -265,8 +269,17 @@ def compile_receipt(job, page, rows):
         usage=usage,
         credits=job.credits,
     )
-    if errors(result):
+    added = compilation_history(job, page, intent, rows)
+    marker = "compile-complete " + job.short_path
+    if added and added["status"] == "failed":
+        receipt["failed_row"] = added["created_at"]
         receipt["failure"] = "compile error"
+    elif errors(result):
+        receipt["failure"] = "compile error"
+        if not added and marker not in result["log"]:
+            receipt["unconfirmed_end"] = True
+    elif marker not in result["log"]:
+        raise ValueError("missing compile completion marker")
     else:
         perf = performance(raw, job, report["settings"])
         receipt["performance"] = perf
@@ -281,7 +294,6 @@ def compile_receipt(job, page, rows):
 def status(job, page, rows, doc):
     receipt, raw = compile_receipt(job, page, rows)
     intent = read(job.compile_intent)
-    compilation_history(job, page, intent, rows)
     path = job.out / "compile-audit.jsonl"
     if not path.exists():
         with path.open("xb") as stream:
@@ -314,6 +326,17 @@ def status(job, page, rows, doc):
             raise ValueError("confirmed failed compile only")
         job.snapshot = rows
         job.recheck_slot(page, doc)
+        if (
+            receipt.get("unconfirmed_end")
+            or editor.compile_state(page)["running"]
+            or job.check_logs(page, completed=True) != raw
+        ):
+            raise ValueError("compile termination unconfirmed")
+        if "failed_row" in receipt:
+            current["closed_failures"] = [
+                *current.get("closed_failures", []),
+                receipt["failed_row"],
+            ]
         fixed.evidence(job.slot / (job.token + ".closed.json"), receipt)
         current.update(pending=None, failed_form=doc)
     fixed.checkpoint(job, current)

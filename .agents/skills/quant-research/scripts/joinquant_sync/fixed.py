@@ -361,6 +361,7 @@ def finish(job, repository):
         anchor=job.state["anchor"],
         name=job.name,
         previous=proof, defaults=job.state.get("defaults"),
+        closed_failures=job.state.get("closed_failures", []),
         known_ids=sorted(
             set(remember(job, history, proof["receipt"]))
             | set(job.state["current_ids"])

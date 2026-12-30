@@ -357,10 +357,10 @@ def test_existing_strategy_new_run_and_disconnect(
                         run_type="simple_backtest", log_release=meta["JQ_LOG_RELEASE"],
                         library_sha256=meta["JQ_LIBRARY_SHA"])
                    for i,(event,date_key) in enumerate([("run_start","start_date"),("run_end","end_date")])]
-        records[-1]["performance"] = dict(seconds=4., timings={"example":[2,3.]})
+        records[-1]["performance"] = dict(seconds=4., timings={"example":[2,3.]},settings={k:v for k,v in doc["settings"].items() if k!="py_version"})
         short.write_bytes(b"".join(json.dumps(row).encode()+b"\n" for row in records))
         usage.update(used=1.06, remaining=58.94)
-        return dict(running=False, errors="ValueError" if replace_log=="error" else "", log="completed")
+        return dict(running=False, errors="ValueError" if replace_log=="error" else "", log="compile-complete "+short.name)
     monkeypatch.setattr(trial.editor, "compile_once", do_compile)
     from joinquant_sync import shared_log
     monkeypatch.setattr(shared_log, "restore_daily", lambda *a, **kw: dict(results=[1]))
@@ -379,13 +379,26 @@ def test_existing_strategy_new_run_and_disconnect(
     approved = [*dry,"--approve",report["approval"]]
     if replace_log=="error":
         call("compile",reason="compile error",extra=approved)
+        short_cfg=doc["settings"]
+        history.insert(0,dict(row, status="failed",name=name,created_at="2026-12-31 10:00:00",
+            date_range=short_cfg["start_date"]+" "+short_cfg["end_date"],
+            detail_url=receipt[:-32]+"c"*32,aliases=["c"*32]))
+        listing.update(counts=["0","2"],url=listing["url"][:-1]+"2")
+        from joinquant_sync import run_stage
+        monkeypatch.setattr(run_stage,"read_backtest_source",trial.read_backtest_source)
         rejected = call("compile-status",reason="compile error")
         digest = next(item["review"] for item in rejected if "review" in item)
-        call("submit",reason="compile required")
-        call("compile-close",reason="confirmed failed compile only")
+        call("submit",reason="slot history changed")
+        call("compile-close",reason="confirmed failed compile only",extra=["--confirm-failure","wrong"])
+        monkeypatch.setattr(trial.editor, "compile_state", lambda p: dict(running=False))
         call("compile-close",extra=["--confirm-failure",digest])
         assert clicks==["compile"]
         return
+    with monkeypatch.context() as patch:
+        credits = iter([0,1])
+        patch.setattr(trial.Trial,"account",lambda *a,**kw: next(credits))
+        call("compile",reason="credits changed",extra=approved)
+        assert not clicks
     call("compile",extra=approved)
     call("compile",reason="already_requested",extra=approved)
     assert clicks == ["compile"] and not log.read_bytes()
@@ -396,6 +409,21 @@ def test_existing_strategy_new_run_and_disconnect(
         log.touch()
         call("compile-status", reason="changed")
         return
+    saved_result = first.with_name("compile-result.json")
+    shared_result = reservation.parents[1] / (plan["token"] + ".result.json")
+    shared_result.rename(shared_result.with_suffix(".bak"))
+    call("compile-status", reason="missing compile result")
+    shared_result.with_suffix(".bak").rename(shared_result)
+    saved_result.unlink()
+    original_result=shared_result.read_bytes()
+    shared_result.write_text(json.dumps(dict(running=False,errors="",log="old result")))
+    call("compile-status",reason="missing compile completion marker")
+    saved_result.unlink()
+    shared_result.write_bytes(original_result)
+    original_log=short.read_bytes()
+    short.write_bytes(original_log.replace(b'"frequency": "day"',b'"frequency": "minute"'))
+    call("compile-status",reason="runtime settings changed")
+    short.write_bytes(original_log)
     checked = next(r for r in call("compile-status") if "review" in r)
     assert checked["performance"]["seconds"] == 4
     assert checked["decision"] == "investigate" and checked["slowest"] == "example"
@@ -696,3 +724,8 @@ def test_compile_clock(seconds, charged, decision):
     perf = dict(seconds=seconds, timings={"load": [10, .1], "run": [1, .9]})
     result = assess(perf, charged / 60, 5)
     assert result["decision"] == decision and result["slowest"] == "run"
+
+
+def test_slow_operation_blocks_compile():
+    from joinquant_sync.run_stage import assess
+    assert assess(dict(seconds=2,timings={"slow":[1,6]}), .01, 5)["decision"]=="stop"

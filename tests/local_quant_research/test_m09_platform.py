@@ -31,11 +31,12 @@ class Host:
         self.app = runpy.run_path(str(root/"m09_joinquant.py"), init_globals=self.api)
         import uuid
         key = "jq93"+uuid.uuid4().hex
-        self.files = {key+".jsonl":"",key+"live.jsonl":"",key+"compile.jsonl":""}
+        compile_path = "jq93"+uuid.uuid4().hex+".jsonl"
+        self.files = {key+".jsonl":"",key+"live.jsonl":"",compile_path:""}
         def write(path,text,append):
             assert append
             self.files[path] += text
-        self.app["initialize"].__globals__.update(JQ_AUTO_AUDIT_PATH=key+".jsonl", JQ_COMPILE_LOG=key+"compile.jsonl",
+        self.app["initialize"].__globals__.update(JQ_AUTO_AUDIT_PATH=key+".jsonl", JQ_COMPILE_LOG=compile_path,
             JQ_LIVE_LOG=key+"live.jsonl", JQ_LIVE_OWNER="offline", read_file=self.files.__getitem__,
             write_file=write)
         self.app["initialize"].__globals__["update_events"] = lambda day: []  # legacy injected events
@@ -583,7 +584,7 @@ def test_archive_replay(repo_root, monkeypatch):
     from scripts.joinquant_sync.shared_log import replay
     raw = h.files[h.g.audit_path].encode()
     code = (repo_root/"joinquant/strategies/strategy-004/research/m09_joinquant.py").read_text(encoding="utf8")
-    writer = detect_attribution_writer(code.replace("jq93UNSET.jsonl",h.g.audit_path).replace("jq93COMPILEUNSET.jsonl","jq93"+"a"*32+".jsonl"))
+    writer = detect_attribution_writer(code.replace("jq93UNSET.jsonl",h.g.audit_path).replace("jq93COMPILEUNSET.jsonl",h.app["initialize"].__globals__["JQ_COMPILE_LOG"]))
     tables = replay(raw, writer, "2025-12-29", day, dict(total_value=100.,cash=12.))
     assert len(tables["balances"]) == len(tables["results"]) == 2
     assert len(tables["orders"]) == len(h.orders)
@@ -618,7 +619,7 @@ def test_archive_limits(repo_root,monkeypatch):
     first.prepare("2025-12-30")
     api = first.callbacks["open"].__globals__
     source = (repo_root/"joinquant/strategies/strategy-004/research/m09_joinquant.py").read_text(encoding="utf8")
-    for name in ("JQ_AUTO_AUDIT_PATH","JQ_LIVE_LOG","JQ_LIVE_OWNER","JQ_ORIGINAL_START"):
+    for name in ("JQ_AUTO_AUDIT_PATH","JQ_COMPILE_LOG","JQ_LIVE_LOG","JQ_LIVE_OWNER","JQ_ORIGINAL_START"):
         import re
         source = re.sub("^"+name+" = .*",name+" = "+repr(api[name]),source,flags=re.M)
     writer = detect_simulation_attribution_writer([dict(code=source,add_time="2025-12-29")],
@@ -685,7 +686,7 @@ def archive_and_query(repo_root,tmp_path,h,raw,days,live=False,legacy=False,miss
     import json
     from scripts.joinquant_sync import shared_log, archive, sync_pipeline, query
     start,day=days[0],days[-1]
-    code=(repo_root/"joinquant/strategies/strategy-004/research/m09_joinquant.py").read_text(encoding="utf8").replace("jq93UNSET.jsonl",h.g.audit_path).replace("jq93COMPILEUNSET.jsonl","jq93"+"a"*32+".jsonl")
+    code=(repo_root/"joinquant/strategies/strategy-004/research/m09_joinquant.py").read_text(encoding="utf8").replace("jq93UNSET.jsonl",h.g.audit_path).replace("jq93COMPILEUNSET.jsonl",h.app["initialize"].__globals__["JQ_COMPILE_LOG"])
     if prepared:
         code=prepared["form"]["code"]
     target=dict(status="done",page_ordinal="1",detail_url="https://www.joinquant.com/algorithm/backtest/detail?backtestId=offline",date_range=start+" "+day,fence=dict(before_sha256="a"*64,after_sha256="a"*64),collection_fence=dict(collection_before_sha256="b"*64,collection_after_sha256="b"*64))
@@ -721,7 +722,7 @@ def archive_and_query(repo_root,tmp_path,h,raw,days,live=False,legacy=False,miss
     if live:
         import re
         api=h.callbacks["open"].__globals__
-        for name in ("JQ_AUTO_AUDIT_PATH","JQ_LIVE_LOG","JQ_LIVE_OWNER","JQ_ORIGINAL_START"):
+        for name in ("JQ_AUTO_AUDIT_PATH","JQ_COMPILE_LOG","JQ_LIVE_LOG","JQ_LIVE_OWNER","JQ_ORIGINAL_START"):
             code=re.sub("^"+name+" = .*",name+" = "+repr(api[name]),code,flags=re.M)
         versions=[dict(code=code,add_time=start,history_ordinal=1,source_backtest_id="offline")]
         writer=archive.detect_simulation_attribution_writer(versions,current_code=code,start_date=start,owner="offline")
@@ -816,12 +817,15 @@ def test_history_delivery(repo_root,monkeypatch,switch,expected,mode):
     h.orders[1].filled=0
     for time in ("15:30","15:40","15:40"):
         h.call("2025-12-30",time)
-    h.context.portfolio=NS(total_value=100.,cash=12.)
+    h.context.portfolio=NS(total_value=100.,cash=12.,starting_cash=1000.)
+    h.context.run_params=NS(type=mode,start_date="2025-12-29",end_date="2025-12-30",frequency="day")
     api["on_strategy_end"](h.context)
     if mode=="simple_backtest":
         import json
         perf = json.loads(h.files[h.g.audit_path].splitlines()[-1])["performance"]
         assert perf["seconds"] > 0 and perf["timings"]["day_write"][0] > 0
+        assert "compile-complete "+h.g.audit_path in h.logs
+        assert perf["settings"]["capital"] == "1000"
     records=[e["payload"] for e in restore_daily(h.files[h.g.audit_path].encode())["events"] if e["event"]=="notice"]
     assert len(sent)==expected+bool(expected)
     assert [e["content"]["text"] for e in records if e["status"] in ("failed","sent")]==[m["text"] for m in sent]
