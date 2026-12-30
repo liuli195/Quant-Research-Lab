@@ -120,9 +120,9 @@ def test_all_lot_plans(repo_root,monkeypatch,n,total,empty):
         limit = assets+cap
         plan = {}
         excluded = []
-        m.TargetModel(b,bars,limit*100,evidence=excluded).solve(plan)
+        model = m.TargetModel(b,bars,limit*100,evidence=excluded)
+        model.solve(plan)
         winner = None
-        model = m.TargetModel(b,bars,limit*100)
         reference = list(oracle(*case,limit))
         check_partition(model,reference,limit)
         for lo,hi,proof in excluded:
@@ -135,9 +135,43 @@ def test_all_lot_plans(repo_root,monkeypatch,n,total,empty):
             compare(signature(orders) if ok else None,raw(expected),(case,delta))
             if winner is None and expected is not None:
                 winner = delta,raw(expected)
+        for kind,*args in model.resources.trace:
+            check_discard(kind,args,case,reference,winner)
         compare((tuple(plan['solution']['net_lots']),signature(plan['orders'])),winner,case)
     print(n,count,zero,probes,perf_counter()-start)
     assert (count,zero)==(total,empty)
+
+
+def check_discard(kind,args,case,reference,winner):
+    prices,held,wallets,_,cap = case
+    if kind=='pattern':
+        lo,hi,group,steps = args
+        assert steps
+    else:
+        lo = hi = args[0]
+        group = args[1]
+        if kind=='box':
+            assert args[-1]
+    for delta,_,choice in reference:
+        if choice is None or not all(a<=x<=b for x,a,b in zip(delta,lo,hi)):
+            continue
+        for orders in possible_orders(prices,held,wallets,delta,cap):
+            extra = {}
+            for j,o,q,_ in orders:
+                if q<0:
+                    mandatory = max(0,-delta[j]-(held[j] if o else 0))
+                    if -q>mandatory:
+                        extra[j,o] = -q-mandatory
+            if set(extra)!=set(group):
+                continue
+            if kind in ('box','turnover') and not all(
+                    a<=extra[key]<=b for a,key,b in zip(args[2],group,args[3])):
+                continue
+            # Infeasibility cuts may not contain a feasible point. For
+            # objective cuts the independently selected winner must survive.
+            assert kind!='pattern'
+            assert kind!='box' or args[4]
+            assert (delta,raw(orders))!=winner
 
 
 def signature(orders):
@@ -211,7 +245,7 @@ def test_timing_archive(repo_root,monkeypatch):
     cases = json.loads((Path(__file__).parent/'fixtures/m09_timing.json').read_bytes())
     for c in cases:
         elapsed,result = replay_case(m,c,m.Settings())
-        assert elapsed < 2 and result['settlements'] <= 100
+        assert elapsed < 2 and result['settlements'] <= min(100,c['prior'])
 
 
 def test_seeded_growth(repo_root,monkeypatch):
@@ -242,26 +276,32 @@ def test_declared_exposure(repo_root,monkeypatch):
     m = Host(repo_root,monkeypatch).app['m09']
     codes = list(m.Settings().codes[:3])
     cfg = m.Settings(dict(universe=codes,parameters=dict(Bank=0,Commission=0,Minimum=5,Slippage=0)))
-    for price,exposures,limit in product((.999,1.,1.001),((0,1,2),(0,2,1)),(None,2,3,4,6)):
-        b = m.Accounts(cfg=cfg,limits=dict(broker=700),
+    for price,reverse,limit,size in product((.999,1.,1.001),(False,True),(None,2,3,4,6),(1,3)):
+        exposures = (0,2,1) if reverse else (0,1,2)
+        b = m.Accounts(cfg=cfg,limits=dict(broker=700*size),
                        calendar=('2025-01-02','2025-01-03','2025-01-06','2025-07-02'))
         b.begin('2025-01-02',[])
-        b.pos[1][0] = 1000
+        b.pos[1][0] = 1000*size
         b.cash = [0.,10.]
         b.weights = [0.,.5,.5]
         bars = [[1.,1.,True,2.,0.],[price,price,0,2.,0.],[1.,1.,0,2.,0.]]
-        b.open([1.,price,1.])
+        if reverse:
+            bars[1],bars[2] = bars[2],bars[1]
+        b.open([v[0] for v in bars])
         rules = [] if limit is None else [(exposures,limit)]
         plan,proof = {},[]
-        m.TargetModel(b,bars,800,limits=rules,evidence=proof).solve(plan)
+        m.TargetModel(b,bars,800*size,limits=rules,evidence=proof).solve(plan)
         feasible = set()
-        for step in range(8001):
+        for step in range(8000*size+1):
             a = step*5//round(price*10000)
             z = step//2000
+            if reverse:
+                a,z = z,a
             fees = 5*((a>0)+(z>0))
-            if fees<=10 and a*100*price+z*100+5<=700 and (
+            if fees<=10 and a*100*bars[1][0]+z*100*bars[2][0]+5<=700*size and (
                     limit is None or exposures[1]*a+exposures[2]*z<=limit):
                 feasible.add((a,z))
+        assert plan['solution']['tiers']<=2 and plan['solution']['settlements']==0
         assert tuple(plan['solution']['net_lots'][1:])==max(feasible)
         for lo,hi,steps in proof:
             assert steps and not any(lo[1]<=a<=hi[1] and lo[2]<=z<=hi[2] for a,z in feasible)

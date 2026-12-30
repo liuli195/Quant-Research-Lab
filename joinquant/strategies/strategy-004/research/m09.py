@@ -662,9 +662,15 @@ class LinearDomain:
     Columns are independent decisions. Each option is a list of vertices
     bounding its attainable resource vectors. A row must sum to >= 0.
     """
-    def __init__(self, balances, weights):
-        self.balances = balances
-        self.weights = weights
+    # Integer certificates use 1/100000 yuan. Round contributions up
+    # and consumption down, including an extra unit for the conversion.
+    # Signed row coefficients multiply nonnegative integer lot counts.
+    @staticmethod
+    def outward(x):
+        return int(round(x*100000))+1
+
+    def __init__(self, balances):
+        self.balances = [None if v==float("inf") else self.outward(v) for v in balances]
 
     @staticmethod
     def project(rows, columns):
@@ -686,12 +692,14 @@ class LinearDomain:
     @staticmethod
     def tighten(upper, constraints, epsilon, proof=None):
         # Integer domain propagation for dot(row, lots) <= limit.
+        exact = [([-LinearDomain.outward(-a) if a else 0 for a in row],
+                  LinearDomain.outward(limit+epsilon)) for row,limit in constraints]
         lower = [0]*len(upper)
         changed = True
         while changed:
             changed = False
-            for k,(row,limit) in enumerate(constraints):
-                slack = limit+epsilon-sum(a*(lower[i] if a>0 else upper[i])
+            for k,(row,limit) in enumerate(exact):
+                slack = limit-sum(a*(lower[i] if a>0 else upper[i])
                                           for i,a in enumerate(row))
                 if slack < 0:
                     if proof is not None:
@@ -700,7 +708,7 @@ class LinearDomain:
                 for i,a in enumerate(row):
                     if not a or lower[i]==upper[i]:
                         continue
-                    distance = int(slack/abs(a))
+                    distance = slack//abs(a)
                     if distance < upper[i]-lower[i]:
                         if a>0:
                             upper[i] = lower[i]+distance
@@ -719,6 +727,8 @@ class LinearDomain:
         while changed:
             changed = False
             for k,balance in enumerate(self.balances):
+                if balance is None:
+                    continue
                 maxima = [max(options[i][k] for i in ids)
                           for ids,options in zip(live,domains)]
                 total = balance+sum(maxima)
@@ -743,6 +753,8 @@ class TradeResources:
     def __init__(self, b, bars):
         self.b = b
         self.slices = {}
+        self.patterns = None
+        self.trace = None
         self.limits = []
         cfg = b.cfg
         self.bars = bars
@@ -792,6 +804,47 @@ class TradeResources:
         self.buffer = .00001 + 1.e-12*(self.cash+sum(p*q for p,q in zip(self.prices,b.quantity()))
                                      +self.limit+sum(self.debt))
 
+    def sale_patterns(self):
+        # Each pattern identifies positive additional sales. Build the
+        # discrete choices once per account, before selecting a budget.
+        if self.patterns is None:
+            choices = [()]
+            for j,(p,_,paused,high,low) in enumerate(self.bars):
+                if self.finance[j] and not paused and low < p < high:
+                    for o in (ORDINARY,CREDIT):
+                        if self.b.pos[o][j]>=self.b.cfg.lots[j]:
+                            choices += [g+((j,o),) for g in choices]
+            self.patterns = tuple(choices)
+        return self.patterns
+
+    def compatible(self, low, high, patterns):
+        # Joint budget / sale partition. Even the smallest target may
+        # require mandatory sales. All larger targets share their upper
+        # bound on mandatory volume, and the same replacement choices.
+        if patterns is None:
+            patterns = self.sale_patterns()
+        b = self.b
+        allowed = []
+        for group in patterns:
+            sales = []
+            for j,unit in enumerate(self.units):
+                left = 0 if restriction(self.bars[j],low[j]) else low[j]
+                right = 0 if restriction(self.bars[j],high[j]) else high[j]
+                required = max(0,-right)*unit
+                maximum = max(0,-left)*unit
+                ordinary = b.pos[0][j]*self.prices[j]
+                for o in (ORDINARY,CREDIT):
+                    if (j,o) in group:
+                        required += unit
+                        maximum += b.pos[o][j]*self.prices[j]
+                sales.append([required,maximum,ordinary])
+            steps = [] if self.trace is not None else None
+            if self.possible(low,high,sales,steps):
+                allowed.append(group)
+            elif self.trace is not None:
+                self.trace.append(("pattern",low,high,group,steps))
+        return allowed
+
     def accepts(self, orders):
         if not self.limits:
             return True
@@ -809,7 +862,7 @@ class TradeResources:
         b,cfg = self.b,self.b.cfg
         slip = cfg.Slippage
         buy,sell = 1+slip,1-slip
-        levels = []
+        levels,integral = [],[]
         upper = []
         minimum = []
         outstanding = maximum_bill = self.bill
@@ -838,7 +891,8 @@ class TradeResources:
             minimum.append(max(0,int(round((bottom+left)/unit))))
             upper.append(int((min(cap/buy, max(0.,top+right))+self.buffer)/unit))
             if key in self.slices:
-                levels.append(self.slices[key])
+                levels.append(self.slices[key][0])
+                integral.append(self.slices[key][1])
                 continue
             # Split at the two ledger kinks: buy starts and credit
             # proceeds exceed outstanding principal plus interest.
@@ -878,7 +932,8 @@ class TradeResources:
                         row.append(u*cash+w*margin+gain[j]*min(cap,y*buy))
                     bounds.append(row)
                 options.append(tuple(max(x,y) for x,y in zip(*bounds)))
-            self.slices[key] = options
+            integral.append([tuple(LinearDomain.outward(v) for v in option) for option in options])
+            self.slices[key] = options,integral[-1]
             levels.append(options)
         # No financing requires only the two wallet checks. A positive
         # financing leg must also satisfy both borrowing limits.
@@ -891,7 +946,7 @@ class TradeResources:
         for u,v,w in self.rows:
             balances.append(u*free+v*self.limit+w*(self.margin+self.ordinary+eps)
                             if not w or (self.margin and cfg.Margin>=1.) else float('inf'))
-        if not LinearDomain(balances,self.rows).feasible(levels,proof):
+        if not LinearDomain(balances).feasible(integral,proof):
             return False
         rules = [([-unit*buy for unit in self.units],cash)]+self.prefixes+self.limits
         if self.margin:
@@ -909,7 +964,7 @@ class TradeResources:
             for box in boxes:
                 fixed = [a if z else 0 for a,z in zip(minimum,box)]
                 shifted = [(row,limit-sum(x*y for x,y in zip(row,fixed))) for row,limit in rules]
-                if LinearDomain.tighten([z-a for a,z in zip(fixed,box)],shifted,eps):
+                if LinearDomain.tighten([z-a for a,z in zip(fixed,box)],shifted,eps,proof):
                     return True
             return False
         return True
@@ -918,7 +973,6 @@ class TradeResources:
 
 def plan_sales_for_cash(account, book, bars, needed, orders, model):
     """Search integer boxes of additional sales. Only a settled plan can win."""
-    from heapq import heappop, heappush
     cfg = book.cfg
     prices = [row[0] for row in bars]
     required = cash_need(book, prices, needed)
@@ -978,11 +1032,13 @@ def plan_sales_for_cash(account, book, bars, needed, orders, model):
     def search(group,count):
         nonlocal best
         values = [units[j] for j,o in group]
-        stack = [([1]*len(group),[book.pos[o][j]//cfg.lots[j] for j,o in group])]
+        from heapq import heappop, heappush
+        stack = [(sum(values),[1]*len(group),[book.pos[o][j]//cfg.lots[j] for j,o in group])]
         while stack:
-            lo,hi = stack.pop()
-            total = sum(x*v for x,v in zip(lo,values))
+            total,lo,hi = heappop(stack)
             if best and count==best[0][0] and total > best[2]+.01:
+                if resources.trace is not None:
+                    resources.trace.append(("turnover",net_lots,group,lo,hi,total,best[2]))
                 continue
             sales = [row[:] for row in base]
             for (j,o),l,r,v in zip(group,lo,hi,values):
@@ -992,14 +1048,18 @@ def plan_sales_for_cash(account, book, bars, needed, orders, model):
                     sales[j][2] += r*v
             single = best and (count==best[0][0] or
                                 (count+1==best[0][0] and total>best[2]+.01))
-            if not resources.possible(net_lots,net_lots,sales,single=single):
+            proof = [] if resources.trace is not None else None
+            if not resources.possible(net_lots,net_lots,sales,proof,single=single):
+                if resources.trace is not None:
+                    resources.trace.append(("box",net_lots,group,lo,hi,single,proof))
                 continue
             if lo!=hi:
                 i = max(range(len(group)),key=lambda k:(hi[k]-lo[k])*values[k])
                 mid = (lo[i]+hi[i])//2
                 upper,lower = lo[:],hi[:]
                 upper[i],lower[i] = mid+1,mid
-                stack.extend([(upper,hi),(lo,lower)])
+                heappush(stack,(sum(x*v for x,v in zip(upper,values)),upper,hi))
+                heappush(stack,(total,lo,lower))
                 continue
             result = settle(group,lo)
             if result:
@@ -1008,20 +1068,22 @@ def plan_sales_for_cash(account, book, bars, needed, orders, model):
                          tuple((x["symbol"],x["owner"],abs(x["qty"])) for x in result))
                 if best is None or score < best[0]:
                     best = score,result,total
-    # Adding a sale cannot lower the minimum number of distinct orders.
-    queue = [(0,0.,(),0)]
-    while queue:
-        count,paid,group,start = heappop(queue)
-        if best and count > best[0][0]:
-            break
-        if group:
-            search(group,count)
-        for idx in range(start,len(possible)):
-            j,o = possible[idx]
-            child = group+((j,o),)
-            size = len(set(mandatory).union(child))+len(buys.union(i for i,_ in child))
-            if not best or size <= best[0][0]:
-                heappush(queue,(size,paid+(debts[j] if o else 0.),child,idx+1))
+    # Use only patterns inherited from surviving joint intervals.
+    patterns = getattr(model,"active",None)
+    if patterns is None:
+        patterns = resources.sale_patterns()
+    def rank(group):
+        return (len(set(mandatory).union(group))+len(buys.union(i for i,_ in group)),
+                sum(debts[j] for j,o in group if o),group)
+    for group in sorted(patterns,key=rank):
+        if not group or not set(group).issubset(possible):
+            continue
+        count = rank(group)[0]
+        if best and count>best[0][0]:
+            if resources.trace is not None:
+                resources.trace.append(("orders",net_lots,group,count,best[0]))
+            continue
+        search(group,count)
     return best[1] if best else None
 
 
@@ -1055,6 +1117,7 @@ class TargetModel:
         self.scale = [Fraction(str(w))/Fraction(str(p)) for w,p in zip(account.weights,self.prices)]
         self.resources = TradeResources(account,bars)
         self.evidence = evidence
+        self.resources.trace = [] if evidence is not None else None
         self.resources.limits = list(limits)
         for row,cap in self.resources.limits:
             if len(row)!=cfg.n or any(type(x)!=int or x<0 for x in tuple(row)+(cap,)):
@@ -1118,9 +1181,9 @@ class TargetModel:
             # A buy-only shortfall can be diagnosed on the opening wallet.
             # With sales, only the actual settlement path establishes cash.
             attempt(self.book,self.bars,None,diagnostics=warning,targets=full,direct_only=True)
-        stack = [(self.target(Fraction(0)),full)]
+        stack = [(self.target(Fraction(0)),full,None)]
         while stack:
-            low,high = stack.pop()
+            low,high,patterns = stack.pop()
             self.audit["ranges"] += 1
             certificate = [] if self.evidence is not None else None
             reason = None if self.resources.possible(low,high,proof=certificate) else "resources"
@@ -1131,12 +1194,18 @@ class TargetModel:
                 counts[reason] = counts.get(reason,0)+1
                 continue
             if low!=high:
+                # Branch patterns before the individual tiers. The empty
+                # pattern represents the direct settlement, without churn.
+                if (patterns is None and any(a>0 and not ok for a,ok in
+                        zip(low,self.resources.finance)) and sum(high)-sum(low)<=8):
+                    patterns = self.resources.compatible(low,high,patterns)
                 i = max(range(self.cfg.n),key=lambda j:(high[j]-low[j])*self.units[j])
                 first = (low[i]+high[i]+1)//2
                 jump = self.edge(i,first if first>0 else first-1)
-                stack.append((low,self.target(jump,-1 if first>0 else 0)))
-                stack.append((self.target(jump,0 if first>0 else 1),high))
+                stack.append((low,self.target(jump,-1 if first>0 else 0),patterns))
+                stack.append((self.target(jump,0 if first>0 else 1),high,patterns))
                 continue
+            self.active = patterns
             self.audit["tiers"] += 1
             orders,blocked,ok = attempt(self.book,self.bars,None,diagnostics=plan if high==full else None,
                                         model=self,targets=high)
@@ -1144,7 +1213,7 @@ class TargetModel:
                 self.audit["restrictions"] = [[i,restriction(self.bars[i],high[i])] for i in blocked]
                 if high!=full:
                     plan.update(warning)
-                plan.update(orders=orders,blocked=blocked,budget=self.describe(high),solution=self.audit)
+                plan.update(orders=orders,blocked=blocked,budget=self.describe(high),solution=dict(self.audit))
                 return
             counts = self.audit["excluded"]
             counts["unfunded_lots"] = counts.get("unfunded_lots",0)+1
