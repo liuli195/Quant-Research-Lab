@@ -128,7 +128,8 @@ class Trial:
                                  ensure_ascii=False))
                 return 2
             checks["inputs"].update(status="verified", evidence=[base["project_id"], condition])
-            checks["notice"].update(status="verified", evidence="准备副本已禁用飞书发送")
+            if not args.project:
+                checks["notice"].update(status="verified", evidence="旧版禁发副本已移除通知依赖")
             if args.project:
                 with (self.out/"strategy.py").open("xb") as stream:
                     stream.write(form["code"].encode())
@@ -315,7 +316,7 @@ class Trial:
             )
         print(json.dumps(fields, ensure_ascii=False), flush=True)
 
-    def account(self, page, expected):
+    def account(self, page, expected, *, hashed=False):
         page.goto(
             BASE + "/view/user/floor?type=creditsdesc", wait_until="domcontentloaded"
         )
@@ -324,7 +325,8 @@ class Trial:
         page.wait_for_load_state("networkidle")
         text = page.locator("body").inner_text()
 
-        if expected not in [line.strip() for line in text.splitlines()]:
+        names = [line.strip() for line in text.splitlines()]
+        if expected not in ([fingerprint(n) for n in names] if hashed else names):
             raise ValueError("account_not_verified")
         page.wait_for_function(
             "()=>/可用积分[：:]\\s*\\d+/.test(document.body.innerText)"
@@ -432,6 +434,9 @@ class Trial:
         finally:
             other.close()
 
+    def submission_binding(self):
+        return fingerprint([self.name, self.token, read(self.out/"plan.json")["account"]])
+
     def write_trial(self, page, op, doc):
         expected = self.form
         if (self.out / "submit-intent.json").exists():
@@ -443,7 +448,10 @@ class Trial:
                 raise ValueError("unexpected_template")
             self.save("upload.json", expected)
             editor.upload(page, None, self.guard, doc, expected)
-            self.save("readback.json", editor.inspect(page, None, self.guard))
+            actual = editor.inspect(page, None, self.guard)
+            if actual["code"] != expected["code"]:
+                raise ValueError("not_verified")
+            self.save("readback.json", actual)
         elif op == "submit":
             if (
                 doc["code"] != expected["code"]
@@ -468,7 +476,8 @@ class Trial:
                 self.guard,
                 expected,
                 lambda: self.save(
-                    "submit-intent.json", dict(strategy=self.name, time=time.time())
+                    "submit-intent.json", dict(strategy=self.name, time=time.time(),
+                        binding=self.submission_binding())
                 ),
             )
             executed = hashlib.sha256(self.form["code"].replace("\r\n", "\n").strip().encode()).hexdigest()
@@ -490,30 +499,33 @@ class Trial:
             or item["name"] != self.name
         ):
             raise ValueError("history_mismatch")
-        if (self.out / "target.json").exists() and read(self.out / "target.json")[
-            "created_at"
-        ] != item["created_at"]:
+        from scripts.research import deployment
+        identity = deployment.history_identity(item)
+        previous = self.out/"target.json"
+        if previous.exists() and deployment.history_identity(read(previous)) != identity:
             raise ValueError("receipt_mismatch")
         if self.shared:
-            if read(self.out/"submit-intent.json")["strategy"] != self.name:
+            intent = read(self.out/"submit-intent.json")
+            if not intent.get("binding") or intent["binding"] != self.submission_binding():
+                raise ValueError("unbound submission receipt")
+            if intent["strategy"] != self.name:
                 raise ValueError("wrong target receipt")
             if (self.out/"receipt.json").exists():
                 saved = read(self.out/"receipt.json")
                 executed = hashlib.sha256(self.form["code"].replace("\r\n","\n").strip().encode()).hexdigest()
-                if (saved["url"] != item["detail_url"] or
-                        saved.get("binding") != fingerprint([saved["url"],self.token,executed])):
+                if saved.get("binding") != fingerprint([saved["url"],self.token,executed]):
                     raise ValueError("receipt_mismatch")
         self.log(
             status=item["status"],
             strategy=self.name,
-            detail_url=item["detail_url"],
+            detail_url=item["detail_url"], aliases=item["aliases"],
             ordinal=item["page_ordinal"],
             dates=item["date_range"],
             row=page.locator("tr.backtest-tr").first.inner_text()[:200],
         )
-        if not (self.out / "target.json").exists():
+        if not previous.exists() and item["status"] != "done":
             self.save("target.json", item)
-        if op == "status":
+        if op == "status" and item["status"] != "done":
             return
         if item["status"] != "done":
             raise ValueError("not_completed")
@@ -521,6 +533,10 @@ class Trial:
         if code.replace("\r\n", "\n").strip() != self.form["code"].strip():
             raise ValueError("executed_source_mismatch")
         self.log(source_match=True)
+        if not previous.exists():
+            self.save("target.json", item)
+        if op == "status":
+            return
         plan=read(self.out/"plan.json")
         if not (self.out / "receipt.json").exists():
             # A timeout can lose the redirect. Only recover from the single
@@ -534,8 +550,6 @@ class Trial:
                       binding=fingerprint([url, self.token, recovered])))
         saved = read(self.out / "receipt.json")
         receipt = saved["url"]
-        if self.shared and receipt != item["detail_url"]:
-            raise ValueError("wrong history receipt")
         proof={key:plan[key] for key in ("study","run","source","baseline","scenario","token")}
         executed=hashlib.sha256(code.replace("\r\n","\n").strip().encode()).hexdigest()
         if saved.get("binding") != fingerprint([receipt, self.token, executed]):
@@ -543,6 +557,14 @@ class Trial:
         self.collect(page, item["aliases"][0])
         proof.update(target=self.name,ordinal=item["page_ordinal"],receipt=receipt,offline=False,
             executed_sha256=executed,receipt_binding=saved["binding"])
+        if self.shared:
+            from .sync_pipeline import _research_remote_fingerprint
+            raw = (self.out/"audit.jsonl").read_bytes()
+            facts = _research_remote_fingerprint(dict(bundle=read(self.out/"facts.json"),attribution=raw))
+            proof["history"] = dict(identity, account=fingerprint(plan["account"]),
+                                    audit=hashlib.sha256(raw).hexdigest(), facts=facts)
+            proof["history_binding"] = deployment.history_signature(proof)
+            deployment.archive_target(proof, item, code)
         path=self.out/"execution.json"
         if not path.exists():
             self.save("execution.json",proof)

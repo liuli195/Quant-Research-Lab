@@ -43,6 +43,22 @@ def inspect_module(tree, protected):
 
 
 def assemble(source, scenario, token):
+    return _render(source, scenario, token, legacy=False)
+
+
+def legacy_source(source):
+    spec = json.loads(source)
+    modules = json.dumps([spec["order"], spec["modules"]], sort_keys=True)
+    return digest(modules) == "39a29405bdde48cd8d085240414dec304fe92095c92fcc33733ee24b65fb688e"
+
+
+def archived_form(source, scenario, token):
+    # Read-only reconstruction of 5a67901. Never used by prepare or submission.
+    legacy = legacy_source(source)
+    return _render(source, scenario, token, legacy=legacy)
+
+
+def _render(source, scenario, token, *, legacy):
     if not re.fullmatch("jq93[a-f0-9]{32}", token):
         raise ValueError("invalid shared token")
     spec = json.loads(source)
@@ -63,7 +79,7 @@ def assemble(source, scenario, token):
         raise ValueError("scenario drift")
     config = {"PLATFORM_CAPITAL":int(spec["settings"]["capital"]),"SCENARIO":scenario, "JQ_AUTO_AUDIT_PATH":token+".jsonl",
               "NOTIFY":False, "BACKTEST_NOTIFY":"off"}
-    parts, defined, assigned = [], set(), set()
+    parts, defined, assigned = ([] if legacy else ["from builtins import any, all, sum, divmod"]), set(), set()
     modules = spec["modules"]
     for name in spec["order"]:
         tree = ast.parse(modules[name])
@@ -91,13 +107,6 @@ def assemble(source, scenario, token):
         aliases = {}
         for item in lines:
             for node in ast.walk(item):
-                if isinstance(node, ast.ImportFrom) and node.module not in {
-                        "bisect","copy","datetime","decimal","fractions","jqdata","math","heapq"}:
-                    raise ValueError("unverified dependency: "+str(node.module))
-                if isinstance(node, ast.Import) and any(x.name not in {
-                        "calendar","numpy","pandas","datetime","json","math","hashlib","re","jqdata",
-                        "JQAuditLog","FeishuRelayTools"} for x in node.names):
-                    raise ValueError("unverified dependency")
                 if isinstance(node, ast.Attribute) and isinstance(node.value,ast.Name) and node.value.id in imported:
                     alias = "_shared_"+node.value.id+"_"+node.attr
                     aliases[alias] = node.attr
@@ -112,7 +121,10 @@ def assemble(source, scenario, token):
     if assigned != set(config):
         raise ValueError("missing deployment settings")
     code = "\n".join(parts)+"\n"
-    ast.parse(code, feature_version=(3,6))
+    from scripts.joinquant_sync.readiness import check_disabled
+    tree = ast.parse(code, feature_version=(3,6))
+    if not legacy:
+        check_disabled(tree)
     writer = detect_attribution_writer(code)
     if writer["path"] != token+".jsonl" or writer["shared"]["JQ_LIBRARY_SHA"] != spec["library"]:
         raise ValueError("shared library mismatch")
@@ -166,14 +178,44 @@ def prepare(path, selected):
     return source, dict(project_id=project,logic_sha256=digest(source)), scenario
 
 
+def history_identity(row):
+    keys = ("name", "page_ordinal", "created_at", "date_range")
+    if not all(isinstance(row.get(k), str) and row[k].strip() for k in keys):
+        raise ValueError("missing history identity")
+    return {k:row[k] for k in keys}
+
+
+def history_signature(proof):
+    return digest(json.dumps([proof["receipt_binding"], proof["history"]], sort_keys=True))
+
+
+def require_history(proof, target):
+    url = target["detail_url"]
+    if not re.fullmatch(r"https://www[.]joinquant[.]com/algorithm/backtest/detail[?]backtestId=[0-9a-fA-F]{32}", url):
+        raise ValueError("invalid history URL")
+    if "history" not in proof:
+        if proof["receipt"] != url or "history_binding" in proof or not legacy_source(proof["source"]):
+            raise ValueError("legacy receipt mismatch")
+        return
+    history = proof["history"]
+    dates = json.loads(proof["source"])["settings"]
+    if (proof.get("history_binding") != history_signature(proof)
+            or history_identity(history) != history_identity(target)
+            or history["name"] != proof["target"] or history["page_ordinal"] != proof["ordinal"]
+            or re.findall(r"\d{4}-\d{2}-\d{2}", history["date_range"]) != [dates["start_date"], dates["end_date"]]
+            or not all(re.fullmatch("[a-f0-9]{64}",history[k]) for k in ("account","audit","facts"))):
+        raise ValueError("wrong history identity")
+
+
 def archive_target(proof, target, code):
+    require_history(proof, target)
     token,params = proof["token"],proof["scenario"]
     base = proof["baseline"]
-    expected = assemble(proof["source"],params,token)
+    expected = archived_form(proof["source"],params,token)
     if (proof["offline"] is not False or target["name"]!=proof["target"]
             or not re.fullmatch(r"strategy-[0-9]{3,}",params["project_id"])
             or base["project_id"]!=params["project_id"] or proof["ordinal"]!=target["page_ordinal"]
-            or proof["receipt"]!=target["detail_url"] or not proof["run"] or not proof["study"]
+            or not proof["run"] or not proof["study"]
             or not re.fullmatch(r"https://www[.]joinquant[.]com/algorithm/backtest/detail[?]backtestId=[0-9a-fA-F]{32}", proof["receipt"])
             or identity(base,params,proof["run"],proof["study"])!=token
             or digest(proof["source"])!=base["logic_sha256"]
@@ -188,11 +230,18 @@ def verify_archived(proof, params, doc, raw):
     from .delivery import read, safe
     from scripts.joinquant_sync.shared_log import replay
     token = proof["token"]
-    form = assemble(proof["source"], params, token)
+    form = archived_form(proof["source"], params, token)
     text = safe(raw, doc["code"]["path"]).read_text("utf8").strip()
     info = read(safe(raw, doc["code"]["params"]["path"]))["research_params"]
-    archive_target(proof,dict(name=info["name"],page_ordinal=doc["source"]["page_ordinal"],
-                              detail_url=doc["source"]["url"]),text)
+    source = doc["source"]
+    if proof.get("history_binding") != source.get("history_binding"):
+        raise ValueError("archive history mismatch")
+    if "history" in proof and not {source["url"].split("=")[-1], proof["receipt"].split("=")[-1]} <= {
+            alias["remote_id"] for alias in source["aliases"]}:
+        raise ValueError("archive alias mismatch")
+    archive_target(proof,dict(name=info["name"],page_ordinal=source["page_ordinal"],
+                              created_at=source.get("created_at"), date_range=source.get("date_range"),
+                              detail_url=source["url"]),text)
     if (doc["object"]["status"]!="done" or doc["object"]["local_id"]!=folder_id(token)
             or proof["scenario"]!=params):
         raise ValueError("wrong deployment identity")
@@ -203,6 +252,14 @@ def verify_archived(proof, params, doc, raw):
     log = doc["datasets"]["attribution_log"]
     file, = [safe(raw,f["path"]) for f in log["files"] if f["path"].endswith(".jsonl.gz")]
     payload = gzip.decompress(file.read_bytes())
+    if "history" in proof and hashlib.sha256(payload).hexdigest() != proof["history"]["audit"]:
+        raise ValueError("wrong execution log")
+    if "history" in proof:
+        from scripts.joinquant_sync.sync_pipeline import _research_remote_fingerprint
+        response = safe(raw, doc["research_response"]["path"])
+        bundle = json.loads(gzip.decompress(response.read_bytes()))
+        if _research_remote_fingerprint(dict(bundle=bundle, attribution=payload)) != proof["history"]["facts"]:
+            raise ValueError("trial result changed")
     if log["status"] != "complete" or json.loads(json.loads(payload.splitlines()[0])["config_json"]) != params:
         raise ValueError("wrong frozen scenario")
     replay(payload, detect_attribution_writer(text), form["settings"]["start_date"],form["settings"]["end_date"])

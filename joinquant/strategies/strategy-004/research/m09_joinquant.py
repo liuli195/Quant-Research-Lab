@@ -133,6 +133,23 @@ def field(row, name):
     return None if pd.isna(value) else value
 
 
+# Verified pre-window unit conversions in the archived FUND_DIVIDEND batches.
+# Last date is the first confirmed post-conversion quote, including IPOs.
+OLD_UNITS = {
+    "99335": ("511090.XSHG","2023-05-29","2023-05-30","2023-05-31",.01,"2023-06-13"),
+    "76583": ("512890.XSHG","2021-10-21","2021-10-22","2021-10-25",2.,"2021-10-25"),
+    "79074": ("513100.XSHG","2022-01-12","2022-01-13","2022-01-14",5.,"2022-01-14"),
+    "12195": ("518880.XSHG","2013-07-24","2013-07-25","2013-07-26",.377613556,"2013-07-29"),
+}
+
+
+# STK_XR_XD implementation notices. The 2005 row has no XR date.
+OLD_TRANSFERS = {
+    "141322": ("2005-08-09","2005-08-11",None,"2005-08-17",.421,1.74),
+    "141331": ("2010-07-14","2010-07-19","2010-07-20","2010-07-23",5.,3.2199),
+}
+
+
 def native_events(day,only=None):
     from jqdata import finance, query
     for stock in (False, True):
@@ -164,29 +181,52 @@ def native_events(day,only=None):
                 continue
             if stock:
                 rec, ex, pay = map(stamp,("a_registration_date","a_xr_date","a_bonus_date"))
+                if "取消" in str(field(row,"plan_progress")) and not cancelled:
+                    raise ValueError(code+" 撤销日期缺失")
+                transfer = field(row,"transfer_ratio")
+                shares = field(row,"dividend_ratio")
+                old = OLD_TRANSFERS.get(str(field(row,"id")))
+                if old or transfer or shares:
+                    if (code == "600900.XSHG" and not shares and not cancelled
+                            and field(row,"plan_progress") == "实施方案" and pay and pay < START
+                            and old == (released,rec,ex,pay,transfer,field(row,"bonus_ratio_rmb"))):
+                        continue
+                    raise ValueError(code+" 请核实送转或撤销记录")
+                if rec and ex and pay and released < rec < ex <= pay < START:
+                    continue
                 if not ex and not rec and field(row,"note_of_no_dividend"):
                     continue
-                if (field(row,"transfer_ratio") or field(row,"dividend_ratio")
-                        or ("取消" in str(field(row,"plan_progress")) and not cancelled)):
-                    raise ValueError(code+" 请核实送转或撤销记录")
                 amount = float(field(row,"bonus_ratio_rmb") or 0)/10
                 ratio = None
             else:
-                status = field(row,"process_id")
-                if status is None or (int(status)==405003 and not cancelled):
-                    raise ValueError(code+" 缺少权益状态或撤销日期")
                 rec = stamp("record_date")
                 ex = stamp("ex_date") or stamp("otc_ex_date")
                 pay = stamp("pay_date") or stamp("fund_paid_date")
+                status = field(row,"process_id")
+                old = OLD_UNITS.get(str(field(row,"id")))
+                identity, first_quote = (old[:5], old[5]) if old else (None, None)
+                if (identity == (code, rec, ex, released, field(row,"split_ratio"))
+                        and first_quote <= START and not pay and not cancelled
+                        and field(row,"event_id") in (404002,404003,404004,404005)
+                        and (status is None or int(status) == 405002)):
+                    if first_quote == START:
+                        if field(row,"event_id") != 404003:
+                            raise ValueError(code+" 折算类型不符")
+                        g.check_first_quote = True
+                    continue
+                if status is None or (int(status)==405003 and not cancelled):
+                    raise ValueError(code+" 缺少权益状态或撤销日期")
                 event = field(row,"event_id")
                 if event not in (404001,404002,404003,404004,404005):
                     raise ValueError(code+" 未知权益类型")
+                if event == 404001 and rec and ex and pay and released < rec < ex <= pay < START:
+                    continue
                 amount = float(field(row,"proportion") or 0)
                 ratio = None if event==404001 else float(field(row,"split_ratio") or 0)
                 if ratio is not None:
                     ex = ex or rec
-            if ex and ex<START:
-                continue
+            if ex and ex < START:
+                raise ValueError(code+" 权益跨越预热边界，请核实")
             value = amount if ratio is None else ratio
             if (not ex or not np.isfinite(value) or value<=0 or not field(row,"id")
                     or (ratio is None and (not rec or not pay or not released<rec<ex<=pay))):
@@ -282,7 +322,11 @@ def confirm_splits(day, current=None, bars=None, positions=None, only=None):
 
 
 def observed_sessions():
-    dates = [str(d)[:10] for d in get_all_trade_days() if str(d)[:10] >= START]
+    if PLATFORM_CAPITAL is not None:
+        from jqdata import get_all_trade_days as sessions
+    else:
+        sessions = get_all_trade_days
+    dates = [str(d)[:10] for d in sessions() if str(d)[:10] >= START]
     if not dates or dates != sorted(set(dates)):
         raise ValueError("交易日缺失或重复，请核实聚宽日历")
     return dates
@@ -316,6 +360,7 @@ def initialize(context):
     g.platform_cash = getattr(getattr(context,"portfolio",None),"cash",None)
     g.first_issue = None
     g.fee_difference = 0.
+    g.platform_rights, g.timing_gap, g.tax_total = {}, 0., 0.
     g.hold_buys = False
     g.published = set()
     g.effective_splits, g.confirmed, g.observed_events = {},set(),{}
@@ -329,8 +374,10 @@ def same_week(a, b):
 
 
 def prices(days):
+    columns = ["pre_close","open","close","paused"]
+    check_ex = "600900.XSHG" in g.cfg.codes and "2023-07-21" in days and PLATFORM_CAPITAL is not None
     data = get_price(list(g.cfg.codes), start_date=days[0], end_date=days[-1],
-                     frequency="daily", fields=["pre_close","open","close","paused"],
+                     frequency="daily", fields=columns + (["high_limit","low_limit"] if check_ex else []),
                      skip_paused=False, fq=None, panel=False)
     if len(days) == 1 and list(data["code"]) == list(g.cfg.codes):
         # Do not trust ordering or dates returned by the data provider.
@@ -342,10 +389,24 @@ def prices(days):
     data = data.copy()
     data["time"] = pd.to_datetime(data.time).dt.strftime("%Y-%m-%d")
     frame = data.set_index(["time","code"]).reindex(pd.MultiIndex.from_product([days, g.cfg.codes]))
+    if START in days and getattr(g, "check_first_quote", False):
+        first = frame.loc[(START, "511090.XSHG")]
+        if first["paused"] or first["pre_close"] != 100.597:
+            raise ValueError("511090.XSHG 折算后首日价格未核实")
+    if check_ex:
+        stock = frame.xs("600900.XSHG", level=1)
+        if (stock.loc["2023-07-20","close"] != 22.4 or
+                list(stock.loc["2023-07-21",["pre_close","high_limit","low_limit"]]) != [21.58,23.74,19.42]):
+            raise ValueError("600900.XSHG 2023-07-21 除息参考价或涨跌停价不符")
     raw = np.asarray(frame[["pre_close","open","close","paused"]],dtype=float).reshape(len(days),g.cfg.n,4)
     if not np.isfinite(raw).all() or raw[:,:,:3].min() <= 0:
         raise ValueError("incomplete M09 close")
     return raw
+
+
+def adjustment(code, ex, amount):
+    event = g.observed_events.get((code, ex, True), {})
+    return m09.ex_adjustment(code, ex, amount, event.get("known"), event.get("id"))
 
 
 def observe(day, bars):
@@ -355,7 +416,7 @@ def observe(day, bars):
     # verified cash rights until the native reference switches on resumption.
     if g.previous is not None:
         for j,code in enumerate(g.cfg.codes):
-            due = sum(a for s,_,ex,_,a in DIVIDENDS if s==code and ex==day)
+            due = sum(adjustment(s, ex, a) for s,_,ex,_,a in DIVIDENDS if s==code and ex==day)
             carried = g.cash_offsets.get(code,0.)
             if (due or carried) and paused[j] and abs(ref[j]-g.previous[j]-carried)<.0005:
                 offsets[code] = carried+due
@@ -371,7 +432,7 @@ def observe(day, bars):
         expected = g.previous.copy()
         for j, _, ex, _, amount in DIVIDENDS:
             if day == ex and j in g.cfg.codes:
-                expected[g.cfg.codes.index(j)] -= amount
+                expected[g.cfg.codes.index(j)] -= adjustment(j, ex, amount)
         for j, split in SPLITS.get(day, {}).items():
             if j in g.cfg.codes:
                 expected[g.cfg.codes.index(j)] /= split
@@ -440,6 +501,8 @@ def prepare(context, day):
     g.cash_offsets = {}
     g.index = m09.Index(g.cfg)
     events = update_events(day)
+    if getattr(g, "check_first_quote", False) and START not in days:
+        raise ValueError("511090.XSHG 缺少首日行情")
     for d, bars in zip(days, prices(days)):
         confirm_splits(d,bars=bars)
         observe(d, bars)
@@ -454,6 +517,10 @@ def prepare(context, day):
         message = dict(g.forecast["notice"], action=g.forecast["reason"])
         g.forecast["plan_id"] = queue("plan", day, g.next_day, message)
     g.platform_cash = getattr(getattr(context,"portfolio",None),"cash",g.platform_cash)
+    if PLATFORM_CAPITAL is not None and context.run_params.type == "full_backtest":
+        # The platform and strategy are both empty through this close.
+        g.platform_rights = {(e["code"], e["ex"]): 0. for e in events
+                             if e["ratio"] is None and e["record"] <= day < e["ex"]}
     g.prepared = g.closed = day
     audit_event("prepare", context, dict(config=g.cfg.data, platform_capital=PLATFORM_CAPITAL, equity_events=events, preview=g.forecast, calendar=evidence,
                                    warning="请核对分红拆分资料覆盖及平台可用资金"))
@@ -514,7 +581,7 @@ def on_open(context):
         quote = current[symbol]
         px = float(quote.day_open)
         if quote.paused and (symbol in g.cash_offsets or any(s==symbol and ex==day for s,_,ex,_,_ in DIVIDENDS)):
-            px = g.previous[g.cfg.codes.index(symbol)]-sum(a for s,_,ex,_,a in DIVIDENDS if s==symbol and ex==day)
+            px = g.previous[g.cfg.codes.index(symbol)]-sum(adjustment(s, ex, a) for s,_,ex,_,a in DIVIDENDS if s==symbol and ex==day)
         if not np.isfinite(px) or px <= 0:
             raise ValueError("missing opening quote")
         blocked = symbol in errors
@@ -542,18 +609,16 @@ def on_open(context):
     shortfall = bool(g.equity_block or (strict and g.hold_buys))
     platform_cash = getattr(getattr(context,"portfolio",None),"available_cash",None)
     g.shortage = False
+    g.no_order_reason = {}
     audit_event("open", context, dict(day=day, equity_block=g.equity_block, equity_events=events, splits=splits(day), opening=bars, plan=plan, calendar=getattr(book,"evidence",None)))
     for leg in plan["orders"]:
         if shortfall and not m09.independent_sale(available,plan["orders"],leg):
+            g.no_order_reason[len(g.requests)] = "risk_block" if g.equity_block or (strict and g.hold_buys) else "prior_shortfall"
             g.requests.append((leg, None))
             continue
         if leg["qty"] > 0:
             required = m09.cash_change(leg["amount"],leg["fee"])
-            if leg["method"] == "finance":
-                limit = min(available.capacity(prices_now), available.available_for(leg["j"]))
-                funded = m09.purchase_fits(available, prices_now, (), dict(leg), limit, 0)
-            else:
-                funded = available.cash[leg["owner"]] >= required
+            issue = m09.funding_issue(available, prices_now, leg)
             if strict:
                 actual = getattr(context.portfolio,"available_cash",None)
                 if actual is None or platform_cash is None or not np.isfinite([actual,platform_cash]).all():
@@ -563,11 +628,14 @@ def on_open(context):
             if platform_cash is not None and required > platform_cash:
                 g.shortage = True
                 shortfall = True
-            if shortfall or not funded:
+            if shortfall or issue:
+                g.no_order_reason[len(g.requests)] = issue or "platform_cash"
                 shortfall = True
                 g.requests.append((leg, None))
                 continue
         result = order(leg["symbol"], leg["qty"])
+        if result is None:
+            g.no_order_reason[len(g.requests)] = "order_returned_none"
         g.requests.append((leg, result.order_id if result is not None else None))
         if result is not None and "get_trades" in globals():
             try:
@@ -625,7 +693,31 @@ def reported_fill(result, leg, identifier, trades, day, cutoff):
     return matches
 
 
-def platform_ledger(context,day,orders,fills,bars,account):
+def dividend_changes(day, events, codes, quantities, registered, timing, tax, paid):
+    # JoinQuant full backtest only. Capture rights at the registration close,
+    # independently of later sales, cash observations and strategy settlement.
+    pending = registered.copy()
+    gross = withheld = 0.
+    for event in events:
+        if event["ratio"] is not None:
+            continue
+        key = (event["code"], event["ex"])
+        if event["record"] == day:
+            pending[key] = quantities[codes.index(event["code"])] * event["cash"]
+        if event["ex"] == day:
+            if key not in pending:
+                raise ValueError(event["code"]+" 缺少分红登记记录 "+day)
+            amount = pending.pop(key)
+            gross += amount
+            if event["source"] == "stock":
+                withheld += amount * .2
+    timing += gross - paid
+    tax += withheld
+    return pending, dict(platform_dividend=gross-withheld, dividend_tax=withheld,
+                         tax_total=tax, timing_gap=timing, dividend_gap=timing-tax)
+
+
+def platform_ledger(context,day,orders,fills,bars,account,dividends,paid):
     portfolio = getattr(context,"portfolio",None)
     if "get_trades" not in globals() or portfolio is None:
         return dict(verified=False,day=day,cash=getattr(portfolio,"cash",None),
@@ -660,10 +752,9 @@ def platform_ledger(context,day,orders,fills,bars,account):
     if not np.isfinite([cash,assets]).all():
         raise ValueError("平台资金缺失")
     value=sum(q*r[2] for q,r in zip(quantities,bars))
-    paid=sum(v[-1] for v in account["dividends"])
     if g.platform_cash is None:
         issues.append("未取得前日现金")
-    expected_cash=(g.platform_cash or 0.)-sum(t["quantity"]*t["price"] for t in records)-sum(fees.values())+paid
+    expected_cash=(g.platform_cash or 0.)-sum(t["quantity"]*t["price"] for t in records)-sum(fees.values())+dividends["platform_dividend"]
     if abs(cash-expected_cash)>=.005:
         issues.append("现金差异，核对到账日及税费 %s/%s"%(cash,expected_cash))
     strategy_value=sum(q*r[2] for q,r in zip(quantities,g.strategy_quotes))
@@ -673,7 +764,8 @@ def platform_ledger(context,day,orders,fills,bars,account):
     bridge = dict(extra_capital=(PLATFORM_CAPITAL or 0)-g.cfg.Own-g.cfg.Bank,
                   debt=account["debt"],paid_interest=account["paid"][1],fee_difference=fee_gap,
                   strategy_cash=sum(account["cash"]))
-    explained = (bridge["extra_capital"]-bridge["debt"]+bridge["paid_interest"]
+    bridge.update(dividends)
+    explained = (bridge["dividend_gap"]+bridge["extra_capital"]-bridge["debt"]+bridge["paid_interest"]
                  +bridge["fee_difference"]+bridge["strategy_cash"])
     if PLATFORM_CAPITAL is not None and abs(cash-explained)>=.005:
         issues.append("分户现金差异 %s/%s"%(cash,explained))
@@ -736,7 +828,14 @@ def on_close(context):
         evidence = refresh_calendar(book, day)
         account = book.finish(bars[:,2].tolist(), signal, claims)
         g.strategy_quotes = bars.tolist()
-        platform = platform_ledger(context,day,statuses,fills,raw_quotes,account)
+        paid = sum(v[-1] for v in account["dividends"])
+        rights = g.platform_rights
+        dividends = dict(platform_dividend=paid, dividend_gap=0.)
+        if PLATFORM_CAPITAL is not None and context.run_params.type == "full_backtest":
+            rights, dividends = dividend_changes(
+                day, g.observed_events.values(), g.cfg.codes, book.quantity(), rights,
+                g.timing_gap, g.tax_total, paid)
+        platform = platform_ledger(context,day,statuses,fills,raw_quotes,account,dividends,paid)
     except Exception as error:
         g.previous_day,g.previous,g.valid,g.cash_offsets,g.index,g.factor = snapshot
         audit_event("pending_equity",context,dict(day=day,reason=str(error) or type(error).__name__,
@@ -746,6 +845,9 @@ def on_close(context):
     if not platform["verified"]:
         g.first_issue = g.first_issue or platform
         log.warning(day+" "+str(platform["issues"]))
+    g.platform_rights = rights
+    g.timing_gap = dividends.get("timing_gap", 0.)
+    g.tax_total = dividends.get("tax_total", 0.)
     g.platform_cash = platform.get("cash")
     g.fee_difference = platform.get("bridge",{}).get("fee_difference",g.fee_difference)
     g.hold_buys = not platform["verified"]
@@ -765,7 +867,7 @@ def on_close(context):
         size = int(abs(result.filled)) if result else 0
         outcomes.append(dict(order_id=identifier, requested=abs(leg["qty"]), filled=size,
                              status=str(getattr(result,"status","unconfirmed")),
-                             reason=str(getattr(result,"message","")) if result else "no order id"))
+                             reason=str(getattr(result,"message","")) if result else getattr(g,"no_order_reason",{}).get(len(outcomes),"no order id")))
     g.last_row["outcomes"] = outcomes
     g.sessions.append(day)
     publish(context, g.last_row, statuses)
@@ -775,10 +877,8 @@ def on_close(context):
 # Off unless explicitly enabled at the simulation stage. No credentials in source.
 NOTIFY = False
 BACKTEST_NOTIFY = "off"  # "all" or ("YYYY-MM-DD", "YYYY-MM-DD") inclusive
-try:
-    import FeishuRelayTools
-except ImportError:
-    FeishuRelayTools = None
+# Only a separately provisioned, hook-free plan sender may be injected.
+FeishuRelayTools = None
 
 
 # Provision distinct, empty files before starting a run. Never truncate them.
@@ -890,9 +990,11 @@ def on_strategy_end(context):
 
 def queue(phase, signal, trade, payload):
     key = "M09/v2/%s/%s/%s/%s" % (signal,trade,payload["action"],phase)
+    prefix = "【004 多资产长期配置】"
+    key = g.audit_path+"/"+key
     if not g.live:
-        key = JQ_AUTO_AUDIT_PATH+"/"+key
-        payload = dict(payload,text="历史回测，勿执行 "+JQ_AUTO_AUDIT_PATH+"\n"+payload["text"])
+        prefix = "历史回测，勿执行 "+prefix+JQ_AUTO_AUDIT_PATH+"\n"
+    payload = dict(payload, strategy_name="004 多资产长期配置", text=prefix+payload["text"])
     if key not in g.sent:
         g.outbox[key] = dict(payload, phase=phase, batch_id=key, signal_date=signal,
                              trade_date=trade, asof_date=signal)
@@ -928,7 +1030,8 @@ def deliver(context):
             payload = dict(phase="expired", text="过期计划勿执行 "+key, batch_id=key+"/expired")
             if not g.live:
                 payload["text"] = "历史回测，勿执行 "+payload["text"]
-        enabled = NOTIFY if g.live else (context.run_params.type in ("simple_backtest","full_backtest") and history_enabled(day) and day == (
+        enabled = (NOTIFY is True and payload["phase"] != "expired" and
+                   (payload["phase"] == "plan" or payload.get("trade_date") == day)) if g.live else (context.run_params.type in ("simple_backtest","full_backtest") and history_enabled(day) and day == (
             payload.get("signal_date") if payload["phase"]=="plan" else payload.get("trade_date")))
         if not enabled:
             status = "offline"
@@ -936,7 +1039,8 @@ def deliver(context):
             try:
                 status = "sent" if FeishuRelayTools.report_signal_plan(deepcopy(payload)) else "failed"
             except Exception:
-                status = "failed"
+                # No retry after an ambiguous transport failure.
+                status = "unknown"
         if status != "failed":
             g.sent.add(key)
             del g.outbox[key]

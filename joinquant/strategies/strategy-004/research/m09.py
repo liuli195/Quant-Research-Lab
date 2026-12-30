@@ -13,6 +13,16 @@ DEFAULT = Settings()
 SYMBOLS = DEFAULT.codes
 
 
+def ex_adjustment(code, ex, cash, known, source_id):
+    # 长江电力 2023-036，1217309077.PDF。差异化分红按流通股派现、总股本除息。
+    if code == "600900.XSHG" and ex == "2023-07-21":
+        if (known != "2023-07-17" or source_id not in ("268802", "STOCK_DIVIDEND:1217309077")
+                or abs(cash - .8533) > 1e-9):
+            raise ValueError("600900.XSHG 2023-07-21 分红公告不符")
+        return .8211
+    return cash
+
+
 def allocation(prices, cfg=DEFAULT):
     prices = np.asarray(prices, dtype=float)
     if prices.shape != (cfg.warm, cfg.n) or not np.isfinite(prices).all() or prices.min() <= 0:
@@ -560,6 +570,18 @@ def affordable_lots(value, budget, cash, j, cfg, finance=False, slip=0.):
         if extra+cfg.Commission:
             bounds.append(cash/(value*(extra+cfg.Commission)))
     return max(0, int(min(bounds)+1e-8))
+
+
+def funding_issue(book, prices, leg):
+    """Recheck the next planned buy against actual preceding settlements."""
+    if leg["method"] == "finance":
+        limit = min(book.capacity(prices), book.available_for(leg["j"]))
+        if purchase_fits(book, prices, (), dict(leg), limit, 0):
+            return None
+        return "finance_fee" if book.cash[leg["owner"]] < leg["fee"] else "credit_limit"
+    if book.cash[leg["owner"]] < cash_change(leg["amount"], leg["fee"]):
+        return "cash"
+    return None
 
 
 def purchase_fits(book, prices, needed, order, limit, reserve):

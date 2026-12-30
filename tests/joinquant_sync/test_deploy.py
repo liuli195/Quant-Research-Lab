@@ -178,7 +178,7 @@ class Platform:
                           portfolio=NS(cash=2150000.,available_cash=2150000.,total_value=2150000.,positions={}))
         self.log = ""
         self.trades = {}
-        self.events={"fund":[],"stock":[dict(id=1,code="600900.XSHG",implementation_pub_date="2023-07-12",
+        self.events={"fund":[],"stock":[dict(id=268802,code="600900.XSHG",implementation_pub_date="2023-07-17",
             a_registration_date="2023-07-20",a_xr_date="2023-07-21",a_bonus_date="2023-07-21",bonus_ratio_rmb=8.533)]}
         class Column:
             def in_(self,values): return list(values)
@@ -194,11 +194,12 @@ class Platform:
             return pd.DataFrame(self.events[q.table.kind])
         fund=NS(kind="fund",code=Column(),pub_date=Column())
         stock=NS(kind="stock",code=Column(),implementation_pub_date=Column())
-        monkeypatch.setitem(sys.modules,"jqdata",NS(query=Query,finance=NS(FUND_DIVIDEND=fund,STK_XR_XD=stock,run_query=read)))
-        self.price = {("2023-07-21","600900.XSHG"):dict(pre_close=9.15)}
+        monkeypatch.setitem(sys.modules,"jqdata",NS(get_all_trade_days=lambda:self.days+self.future,query=Query,finance=NS(FUND_DIVIDEND=fund,STK_XR_XD=stock,run_query=read)))
+        self.price = {("2023-07-20","600900.XSHG"):dict(close=22.40),
+                      ("2023-07-21","600900.XSHG"):dict(pre_close=21.58, high_limit=23.74, low_limit=19.42)}
         self.profiles=[]
         self.api = dict(g=self.g,enable_profile=lambda:self.profiles.append(True),set_option=lambda *a:None,run_daily=lambda f,time,**k:self.callbacks.update({time:f}),
-            get_all_trade_days=lambda:self.days+self.future,
+            any=None,all=None,sum=None,divmod=None,
             get_price=self.prices, get_current_data=lambda:{s:NS(day_open=10.,high_limit=11.,low_limit=9.,paused=False)
                                                             for s in self.g.cfg.codes},
             order=self.order,get_trades=lambda:self.trades,get_orders=lambda:{o.order_id:o for o in self.orders.values() if o.add_time.date()==self.context.current_dt.date()},log=NS(info=self.messages.append,warning=self.messages.append),
@@ -298,6 +299,10 @@ def test_dynamic_actions(tmp_path,monkeypatch):
     h.events["fund"]=[cash]
     h.price[("2024-01-03","511090.XSHG")]=dict(paused=1)
     h.price[("2024-01-04","511090.XSHG")]=dict(pre_close=8.5)
+    entitlement = 1.5*h.g.book.quantity()[1]
+    h.context.portfolio.cash += entitlement
+    h.context.portfolio.available_cash += entitlement
+    h.context.portfolio.total_value += entitlement
     for day in ("2024-01-03","2024-01-04","2024-01-05"):
         if day>"2024-01-03":
             h.future.append(datetime.date.fromisoformat(day))
@@ -306,6 +311,9 @@ def test_dynamic_actions(tmp_path,monkeypatch):
         h.call(day,"15:30")
         if day=="2024-01-03":
             assert h.g.last_row["platform"]["verified"]
+            bridge = h.g.last_row["platform"]["bridge"]
+            assert bridge["timing_gap"] == bridge["platform_dividend"] == entitlement
+            assert bridge["tax_total"] == 0
             assert h.g.last_row["platform"]["mark_difference"]>0
         if day<"2024-01-05":
             assert h.g.last_row["account"]["pending"]>0
@@ -314,6 +322,8 @@ def test_dynamic_actions(tmp_path,monkeypatch):
     assert any(x["amount"]>0 and x["security"]=="511090.XSHG" and x["price"]==8.5 for x in report["positions"])
     assert report["balances"][-1]["cash"]==sum(h.g.book.cash)
     assert h.g.last_row["account"]["pending"]==0
+    assert h.g.last_row["platform"]["verified"]
+    assert h.g.last_row["platform"]["bridge"]["dividend_gap"] == 0
     assert sum(v[-1] for v in h.g.last_row["account"]["dividends"])>0
 
 
@@ -501,6 +511,7 @@ def test_partial_and_retry(tmp_path,monkeypatch,fill):
     h.call("2023-12-29","15:40")
     h.call("2023-12-29","15:40")
     assert len(sent)==2 and sent[0]==sent[1] and "勿执行" in sent[0]["text"]
+    assert "004 多资产长期配置" in sent[0]["text"]
     calls=[]
     def partial(code,qty):
         calls.append(code)
@@ -526,6 +537,12 @@ def test_partial_and_retry(tmp_path,monkeypatch,fill):
     assert sum(h.g.book.quantity())==fill
     assert h.g.last_row["rejected"]
     assert len(h.orders)==int(bool(fill))
+    outcomes = h.g.last_row["outcomes"]
+    if not fill:
+        assert outcomes[0]["reason"] == "order_returned_none"
+    else:
+        assert outcomes[0]["filled"] == fill
+    assert outcomes[1]["reason"] == "prior_shortfall"
 
 
 def test_split_exit_notice(tmp_path,monkeypatch):
@@ -545,3 +562,182 @@ def test_split_exit_notice(tmp_path,monkeypatch):
     msg=h.g.forecast["notice"]
     assert "暂停买入" in msg["text"] and "目标" in msg["text"]
     assert sum(o["qty"] for o in msg["orders"] if o["j"]==3)==-5*h.g.book.quantity()[3]<0
+
+
+def test_no_relay_import(tmp_path, monkeypatch):
+    home = setup_project(tmp_path)
+    file = prepare(tmp_path, home, "silent", 1).with_name("strategy.py")
+    monkeypatch.delitem(sys.modules, "FeishuRelayTools", raising=False)
+    marker = home/"registered"
+    (home/"FeishuRelayTools.py").write_text(
+        f"open({str(marker)!r}, 'w').close()\nraise AssertionError('order hooks registered')")
+    monkeypatch.syspath_prepend(str(home))
+    h = Platform(home, file, monkeypatch)
+    h.call("2023-12-29", "15:30")
+    h.call("2024-01-02", "open")
+    h.call("2024-01-02", "15:30")
+    import datetime
+    import runpy
+    from copy import deepcopy
+    h.future.append(datetime.date(2024, 1, 3))
+    h.api["g"] = h.g = deepcopy(h.g)
+    app = runpy.run_path(str(file), init_globals=h.api)
+    h.context.current_dt = datetime.datetime(2024, 1, 3, 9, 30)
+    h.trades.clear()
+    app["on_open"](h.context)
+    h.context.current_dt = h.context.current_dt.replace(hour=15, minute=30)
+    app["on_close"](h.context)
+    app["deliver"](h.context)
+    app["on_strategy_end"](h.context)
+    assert len(h.orders) > 1 and "offline" in h.log and not marker.exists()
+    for line in ("import FeishuRelayTools as relay", "import UnknownRelay",
+                 "from jqdata import send_message as relay", "jqdata.send_message('test')",
+                 "from jqdata import *", "import math as NOTIFY",
+                 "x: __import__('FeishuRelayTools')"):
+        unsafe = tmp_path/"unsafe.py"
+        unsafe.write_bytes(file.read_bytes() + f"{line}\n".encode())
+        checks = cli(tmp_path, "backtest", "check", "--source", unsafe, status=2)["checks"]
+        assert checks["notice"]["status"] == "failed"
+
+
+def test_sender_timeout(tmp_path, monkeypatch):
+    import runpy
+    from types import SimpleNamespace
+    home = setup_project(tmp_path)
+    file = prepare(tmp_path, home, "timeout", 1).with_name("strategy.py")
+    h = Platform(home, file, monkeypatch)
+    sent = []
+
+    def send(message):
+        sent.append(message)
+        raise TimeoutError()
+
+    relay = SimpleNamespace(report_signal_plan=send)
+    h.callbacks["open"].__globals__.update(BACKTEST_NOTIFY="all", FeishuRelayTools=relay)
+    h.call("2023-12-29", "15:30")
+    app = runpy.run_path(str(file), init_globals=h.api)
+    app["deliver"].__globals__.update(BACKTEST_NOTIFY="all", FeishuRelayTools=relay)
+    app["deliver"](h.context)
+    assert len(sent) == 1 and "unknown" in h.log
+    h.call("2024-01-02", "open")
+    assert h.orders
+
+
+def test_old_rights(tmp_path, monkeypatch):
+    home = setup_project(tmp_path)
+    file = prepare(tmp_path, home, "rights", 1).with_name("strategy.py")
+    import pandas as pd
+    h = Platform(home, file, monkeypatch, days=list(pd.bdate_range("2023-06-13","2023-12-29").date))
+    h.events["fund"].append(dict(id=99335, code="511090", pub_date="2023-05-31",
+        record_date="2023-05-29", ex_date="2023-05-30", event_id=404003, split_ratio=.01))
+    h.events["stock"].extend([
+        dict(id=141322,code="600900.XSHG",implementation_pub_date="2005-08-09",
+             a_registration_date="2005-08-11",a_bonus_date="2005-08-17",
+             transfer_ratio=.421,bonus_ratio_rmb=1.74,plan_progress="实施方案"),
+        dict(id=141331,code="600900.XSHG",implementation_pub_date="2010-07-14",
+             a_registration_date="2010-07-19",a_xr_date="2010-07-20",a_bonus_date="2010-07-23",
+             transfer_ratio=5.,bonus_ratio_rmb=3.2199,plan_progress="实施方案")])
+    h.price[("2023-06-13","511090.XSHG")] = dict(pre_close=100.597)
+    h.events["stock"][0].update(implementation_pub_date="2023-07-17", id=268802)
+    h.call("2023-12-29", "15:30")
+    assert h.g.event_inputs[0][0][-1] == pytest.approx(.8533)
+    paused = Platform(home, file, monkeypatch, days=h.days)
+    paused.events["fund"] = h.events["fund"]
+    paused.price[("2023-06-13","511090.XSHG")] = dict(paused=1, pre_close=100.597)
+    with pytest.raises(ValueError, match="511090"):
+        paused.call("2023-12-29", "15:30")
+    for value in (0, None):
+        bad = Platform(home, file, monkeypatch)
+        bad.events["stock"].append(dict(h.events["stock"][2], transfer_ratio=value))
+        with pytest.raises(ValueError, match="600900.*送转"):
+            bad.call("2023-12-29", "15:30")
+    for change in (dict(id=123), dict(transfer_ratio=.4), dict(plan_progress="取消")):
+        bad = Platform(home, file, monkeypatch)
+        bad.events["stock"].append(dict(h.events["stock"][1], **change))
+        with pytest.raises(ValueError, match="600900"):
+            bad.call("2023-12-29", "15:30")
+    for change in (dict(id=123), dict(pay_date="2023-06-14"), dict(process_id=405003),
+                   dict(ex_date=None), dict(split_ratio=2)):
+        bad = Platform(home, file, monkeypatch, days=h.days)
+        bad.price.update(h.price)
+        bad.events["fund"] = [dict(h.events["fund"][0], **change)]
+        with pytest.raises(ValueError, match="511090"):
+            bad.call("2023-12-29", "15:30")
+
+    bad = Platform(home, file, monkeypatch)
+    bad.price[("2023-07-21","600900.XSHG")].update(high_limit=23.71)
+    with pytest.raises(ValueError, match="600900"):
+        bad.call("2023-12-29", "15:30")
+
+
+def test_stock_tax_bridge(tmp_path, monkeypatch):
+    import datetime
+    home = setup_project(tmp_path)
+    file = prepare(tmp_path, home, "stock-tax", 1).with_name("strategy.py")
+    h = Platform(home, file, monkeypatch)
+    h.future.append(datetime.date(2024, 1, 3))
+    h.events["stock"].append(dict(id=2, code="600900.XSHG", implementation_pub_date="2023-12-28",
+        a_registration_date="2024-01-02", a_xr_date="2024-01-03", a_bonus_date="2024-01-03", bonus_ratio_rmb=8.))
+    h.call("2023-12-29","15:30")
+    h.call("2024-01-02","open")
+    h.call("2024-01-02","15:30")
+    gross = .8*h.g.book.quantity()[-1]
+    assert gross > 0
+    h.price[("2024-01-03","600900.XSHG")] = dict(pre_close=9.2)
+    h.context.portfolio.cash += gross*.8
+    h.context.portfolio.total_value += gross*.8
+    h.call("2024-01-03","open")
+    h.call("2024-01-03","15:30")
+    h.call("2024-01-03","15:30")
+    p = h.g.last_row["platform"]
+    assert p["verified"] and p["dividend_before_tax"] == gross
+    assert p["bridge"]["tax_total"] == pytest.approx(.2*gross)
+    assert p["bridge"]["timing_gap"] == 0
+
+
+def test_prepare_record_date(tmp_path, monkeypatch):
+    home = setup_project(tmp_path)
+    file = prepare(tmp_path, home, "zero-right", 1).with_name("strategy.py")
+    h = Platform(home, file, monkeypatch)
+    h.events["fund"].append(dict(id=4, code="511090", pub_date="2023-12-27",
+        record_date="2023-12-29", ex_date="2024-01-02", pay_date="2024-01-03",
+        event_id=404001, process_id=405002, proportion=.5))
+    h.price[("2024-01-02","511090.XSHG")] = dict(pre_close=9.5)
+    h.call("2023-12-29","15:30")
+    h.call("2024-01-02","open")
+    h.call("2024-01-02","15:30")
+    p = h.g.last_row["platform"]
+    assert h.g.book.quantity()[1] > 0 and p["verified"] and p["bridge"]["platform_dividend"] == 0
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_precision_scope(tmp_path, legacy):
+    case = tmp_path/"legacy.json"
+    case.write_text(json.dumps(dict(project_id="m09", scenario_id="case-1")))
+    args = ["--scenario", case] if legacy else []
+    result = cli(tmp_path, "guard-run", "--m09", "--start", "2024-01-02", "--until", "2024-01-02",
+                 "--snapshot", "unused", "--jq-fill-precision", "--out", tmp_path/"none.json",
+                 *args, entry=LOCAL, status=2)
+    assert "strategy-004" in result["reason"]
+
+
+def test_raw_difference(monkeypatch):
+    monkeypatch.syspath_prepend(str(SKILL))
+    from scripts.research.parity import compare_records
+    day = "2024-01-02"
+    account = dict(equity=100, performance_value=1, gross_annualized=0, net_annualized=0, protection_value=1)
+    local = dict(request={}, config=dict(parameters=dict(FastWindow=1, SlowWindow=2, Own=100), universe=[]),
+                 daily=[dict(day=day, quotes=[], initial=dict(signal_date="2023-12-29"), account=account,
+                             plan=1, orders=[dict(qty=100)])])
+    close = dict(day=day, raw_quotes=[], account=account, platform=dict(verified=True, cash=100,
+                 total_value=100, quantities=[]), requests=[], outcomes=[], plan=1.0000000001, orders=[])
+    rows = dict(events=[dict(event="prepare", payload=dict(preview=local["daily"][0]["initial"])),
+                        dict(event="open", payload=dict(day=day)), dict(event="close", payload=close)])
+    platform = {day:dict(balances=[dict(cash=100,total_value=100)], results=[dict(returns=0)],
+                         positions=[], orders=[])}
+    report = compare_records(local, rows, platform, 100)
+    assert dict(day=day, field="orders[0]", local=dict(qty=100), cloud="<missing>") in report["differences"]
+    close["orders"] = local["daily"][0]["orders"]
+    report = compare_records(local, rows, platform, 100)
+    assert not report["summary"]["consistent"]
+    assert report["differences"] == [dict(day=day, field="plan", local=1, cloud=close["plan"])]
