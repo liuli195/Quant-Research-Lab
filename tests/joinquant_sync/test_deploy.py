@@ -795,6 +795,18 @@ def test_incremental_rights(tmp_path,monkeypatch):
             assert got[0]["cash"]==2.
         if day=="2024-01-04":
             assert all(e["source"]!="fund" for e in got)
+    stock = dict(id=3, code="600900.XSHG",implementation_pub_date="2023-10-01",
+                 a_registration_date="2024-01-08",a_xr_date="2024-01-09",
+                 a_bonus_date="2024-01-09",bonus_ratio_rmb=8.)
+    h.events["stock"].append(stock)
+    for value in (8.,9.,None,"delete"):
+        if value=="delete":
+            h.events["stock"].pop()
+        elif value is None:
+            stock["bonus_cancel_pub_date"]="2024-01-03"
+        else:
+            stock["bonus_ratio_rmb"]=value
+        assert update(day)==list(api["native_events"](day))
     ok = deepcopy(h.g.event_history)
     h.events["stock"]=[]
     with pytest.raises(ValueError,match="既有权益"):
@@ -817,8 +829,13 @@ def test_history_vs_delta(tmp_path,monkeypatch):
         h.events["fund"]=[dict(id=44,code="511090",event_id=404001,pub_date="2023-12-28",
              process_id=405002,record_date="2024-01-10",ex_date="2024-01-11",
              pay_date="2024-01-15",proportion=1.5)]
+        stock = dict(id=2,code="600900.XSHG",implementation_pub_date="2023-12-28",
+                     a_registration_date="2024-01-02",a_xr_date="2024-01-03",
+                     a_bonus_date="2024-01-03",bonus_ratio_rmb=8.)
+        h.events["stock"].append(stock)
         h.call("2023-12-29","15:30")
         days = []
+        h.queries.clear()
         start = time.perf_counter()
         for day in ("2024-01-02","2024-01-03","2024-01-04","2024-01-05"):
             if day>"2024-01-02":
@@ -826,15 +843,58 @@ def test_history_vs_delta(tmp_path,monkeypatch):
             if full or day=="2024-01-04":
                 h.g.event_history = {}
             if day=="2024-01-03":
+                gross = .8*h.g.book.quantity()[-1]
+                h.price[(day,"600900.XSHG")] = dict(pre_close=9.2)
+                h.context.portfolio.cash += gross*.8
+                h.context.portfolio.total_value += gross*.8
                 h.events["fund"].append(dict(h.events["fund"][0],code="513100",id=45,
                                               pub_date="2023-11-25"))
             if day=="2024-01-05":
                 h.events["fund"].pop()
             h.call(day,"open")
             h.call(day,"15:30")
-            days.append(deepcopy(h.g.last_row))
+            row=deepcopy(h.g.last_row)
+            preview=row.get("preview") or {}
+            if preview.get("plan_id"):
+                assert preview["plan_id"].startswith(h.g.audit_path+"/")
+                preview["plan_id"]=preview["plan_id"][len(h.g.audit_path):]
+            days.append(row)
         print(full,len(h.queries),sum(q[-1] for q in h.queries),
               sum(not q[-1] for q in h.queries),sum(q[1] for q in h.queries),
               time.perf_counter()-start)
-        return days
-    assert replay(False)==replay(True)
+        assert gross>0
+        assert days[1]["platform"]["bridge"]["tax_total"]==pytest.approx(.2*gross)
+        stock["bonus_ratio_rmb"]=9.
+        if full:
+            h.g.event_history={}
+        h.future.append(datetime.date(2024,1,8))
+        h.call("2024-01-08","open")
+        assert h.g.equity_block
+        with pytest.raises(ValueError,match="600900") as failure:
+            h.call("2024-01-08","15:30")
+        return days,h.g.equity_block,str(failure.value)
+    a,b=replay(False),replay(True)
+    for x,y in zip(a[0],b[0]):
+        for k in x: assert x[k]==y[k],(x["day"],k,x[k],y[k])
+    assert a==b
+
+def test_query_cost(tmp_path,monkeypatch):
+    import time
+    home=setup_project(tmp_path)
+    h=Platform(home,prepare(tmp_path,home,"querycost",1).with_name("strategy.py"),monkeypatch)
+    h.events["stock"].append(dict(h.events["stock"][0],id=2,implementation_pub_date="2023-12-28",
+        a_registration_date="2024-01-02",a_xr_date="2024-01-03",a_bonus_date="2024-01-03"))
+    h.call("2023-12-29","15:30")
+    from jqdata import query,finance
+    t=finance.STK_XR_XD
+    def measure(narrow,start,copies):
+        h.queries.clear()
+        begin=time.perf_counter()
+        for _ in range(100*copies):
+            q=query(t.id,t.implementation_pub_date,t.id==2) if narrow else query(t)
+            result=finance.run_query(q.filter(["600900.XSHG"],"2023-12-29",start))
+        print(narrow,start,copies,len(h.queries),sum(q[-1] for q in h.queries),
+              sum(not q[-1] for q in h.queries),time.perf_counter()-begin)
+        return result.id.tolist()
+    assert measure(False,"2000-01-01",1)==measure(True,"2000-01-01",1)==[268802,2]
+    assert measure(False,"2023-12-27",1)==measure(False,"2023-12-27",2)==[2]
