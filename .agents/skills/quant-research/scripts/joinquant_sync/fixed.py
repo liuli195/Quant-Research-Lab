@@ -106,7 +106,8 @@ with open(p,{"'xb'" if create else "'rb'"}) as f:
 def submission(job):
     intent = read(job.out / "submit-intent.json")
     if (
-        intent["owner"] != fingerprint(read(job.out / "ownership.json"))
+        read(job.shared_intent) != intent
+        or intent["owner"] != fingerprint(read(job.out / "ownership.json"))
         or intent["binding"] != job.submission_binding()
         or intent["strategy"] != job.name
         or intent["slot"] != job.slot.name
@@ -176,6 +177,15 @@ def finish(job, repository):
         anchor=job.state["anchor"],
         name=job.name,
         previous=proof,
+        known_ids=sorted(
+            set(job.state.get("known_ids", []))
+            | {proof["receipt"].split("=")[-1]}
+            | {
+                a["remote_id"]
+                for a in read(folder / "manifest.json")["source"]["aliases"]
+            }
+            | {a for row in history for a in row["aliases"]}
+        ),
         history=history,
         pending=None,
     )
@@ -212,11 +222,23 @@ def dispatch(job, args, plan, profile):
             or job.state["pending"] not in (None, job.token)
         ):
             raise ValueError("pending or different fixed strategy")
+        job.shared_intent = job.slot / (job.token + ".submit.json")
+        if job.shared_intent.exists():
+            if args.operation in ("bind", "upload", "submit"):
+                raise ValueError("already_requested_use_status")
+            if args.operation in ("status", "collect"):
+                evidence(job.out / "submit-intent.json", read(job.shared_intent))
         job.reservation = job.slot / "runs" / (args.run + ".json")
         if job.reservation.exists() and read(job.reservation) != dict(token=job.token):
             raise ValueError("run already registered; check original status")
         if args.operation == "bind":
             anchor = read(args.anchor)
+            if anchor["run"] == args.run or (
+                job.state
+                and job.state["previous"]["run"] == args.run
+                and not job.state["pending"]
+            ):
+                raise ValueError("run already registered; check original status")
             if (
                 anchor["history"]["account"] != account
                 or anchor["baseline"]["project_id"] != plan["baseline"]["project_id"]

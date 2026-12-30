@@ -764,6 +764,7 @@ def test_same_session_inputs(allocation,repo_root,monkeypatch,tier,request):
         obj.save("ownership.json",owner)
         plan.with_name("submit-intent.json").write_text(json.dumps(dict(strategy=obj.name,
             binding=obj.submission_binding(),slot=key,owner=trial.fingerprint(owner),before=[previous],count=1)))
+        (slot/(obj.token+".submit.json")).write_bytes(plan.with_name("submit-intent.json").read_bytes())
         finish=("backtest","finish","--run","matching","--target",obj.name,"--repository",root)
         assert command(root,*finish,status=2)["stopped"]=="finish"
         assert json.loads((slot/"state.json").read_bytes())["pending"]==obj.token

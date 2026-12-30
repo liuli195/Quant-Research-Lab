@@ -63,6 +63,22 @@ def test_reject_wrong_row_before_downloading(tmp_path, monkeypatch, capsys):
         == 3
     )
     assert "history" in json.loads(capsys.readouterr().out)["message"]
+    rows.append(dict(rows[0], detail_url=receipt, created_at="other"))
+    assert (
+        jq_sync.main(
+            [
+                "sync-backtest",
+                "--strategy",
+                "sample",
+                "--target",
+                receipt,
+                "--repository",
+                str(tmp_path),
+            ]
+        )
+        == 3
+    )
+    assert "ordinal" in json.loads(capsys.readouterr().out)["message"]
 
 
 def test_paginated_history_command(monkeypatch, capsys):
@@ -167,6 +183,7 @@ def test_existing_strategy_new_run_and_disconnect(
         detail_url=receipt,
         aliases=["1" * 32],
     )
+    row.update(detail_url=receipt[:-32] + "9" * 32, aliases=["9" * 32])
     history = [row]
     anchor = old.with_name("execution.json")
     proof = {
@@ -216,7 +233,9 @@ def test_existing_strategy_new_run_and_disconnect(
         trial,
         "read_backtest_source",
         lambda p, url: (
-            original["form"]["code"] if url == receipt else plan["form"]["code"],
+            original["form"]["code"]
+            if url == row["detail_url"]
+            else plan["form"]["code"],
             None,
         ),
     )
@@ -249,6 +268,8 @@ def test_existing_strategy_new_run_and_disconnect(
         if reason:
             assert reason in output, output
 
+    if replace_log:
+        call("bind", "old", "run already")
     listing.update(counts=["1", "1"])
     call("bind", reason="simulation")
     listing.update(counts=["0", "1"])
@@ -351,6 +372,10 @@ def test_existing_strategy_new_run_and_disconnect(
         call("submit", reason="concurrent")
         assert not clicks
     call("submit", reason="disconnect")
+    call("submit", reason="already_requested")
+    # A copied, pre-click workspace has no local submission file.
+    local = first.with_name("submit-intent.json")
+    local.rename(first.with_name("first-copy.json"))
     call("submit", reason="already_requested")
     assert len(clicks) == 1
     call("status", reason="unconfirmed")

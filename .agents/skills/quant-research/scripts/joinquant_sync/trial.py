@@ -455,6 +455,9 @@ class Trial:
             if not self.state or not self.state["pending"]:
                 state = dict(
                     anchor=self.anchor,
+                    known_ids=sorted(set((self.state or {}).get("known_ids",[])) |
+                                     {self.anchor["receipt"].split("=")[-1], previous["receipt"].split("=")[-1]} |
+                                     {a for row in history for a in row["aliases"]}),
                     previous=previous,
                     history=history,
                     name=self.requested,
@@ -673,6 +676,12 @@ class Trial:
             intent["free"]=editor.confirm_free(page)
             intent.update(before=rows,count=len(rows),slot=self.slot.name,
                           owner=fingerprint(read(self.out/"ownership.json")))
+            # Reserve the click before the local journal. A copied worktree
+            # cannot repeat it, even if the browser loses its redirect.
+            with self.shared_intent.open("x",encoding="utf8") as stream:
+                json.dump(intent,stream)
+                stream.flush()
+                os.fsync(stream.fileno())
         self.save("submit-intent.json",intent)
 
     def history(self, page, op):
@@ -683,6 +692,8 @@ class Trial:
             targets=self.fixed_history(page,self.name)
             fixed.editor_row(self.rows,self.name,targets)
             item=fixed.new_row(intent["before"],targets)
+            if set(item["aliases"]).intersection(self.state["known_ids"]):
+                raise ValueError("receipt_mismatch")
             if item["status"] not in ("running","done"):
                 raise ValueError("trial failed or unknown")
         else:
@@ -714,6 +725,7 @@ class Trial:
                 if self.slot:
                     old_ids={alias for r in [*intent["before"],*targets]
                              if r["created_at"]!=item["created_at"] for alias in r["aliases"]}
+                    old_ids.update(self.state["known_ids"])
                     if saved["url"].split("=")[-1] in old_ids:
                         raise ValueError("receipt_mismatch")
                 executed = hashlib.sha256(self.form["code"].replace("\r\n","\n").strip().encode()).hexdigest()

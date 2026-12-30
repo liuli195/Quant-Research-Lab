@@ -1833,7 +1833,12 @@ def sync_selected_backtest(
             raise TargetDiscoveryError(
                 "explicit history target did not resolve exactly once"
             )
-        return matches[0]
+        selected=matches[0]
+        # Ordinary archives use the ordinal as their directory. It must be
+        # unique even when a detail URL identifies one of two colliding rows.
+        if sum(r["page_ordinal"]==selected["page_ordinal"] for r in rows)!=1:
+            raise IntegrityError("non-unique legacy archive ordinal")
+        return selected
 
     target = select(targets, initial=True)
     before = _target_fingerprint(target)
