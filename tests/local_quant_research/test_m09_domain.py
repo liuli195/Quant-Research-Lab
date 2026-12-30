@@ -2,6 +2,8 @@
 from itertools import product
 from time import perf_counter
 
+from fractions import Fraction
+
 import pytest
 
 from test_m09_platform import Host
@@ -70,18 +72,19 @@ def oracle(prices, holdings, wallets, weights, cap, limit):
     # Weights in halves, prices 1 or 2. All edges are integers.
     # Half-unit probes cover every open interval as well as both endpoints.
     n = len(prices)
-    seen = set()
+    tiers = {}
     for half in range(2*limit,-1,-1):
         changes = tuple(int((half*w/(4*p))-holdings[i]-holdings[i+n])
                         for i,(w,p) in enumerate(zip(weights,prices)))
-        if changes in seen:
-            continue
-        seen.add(changes)
+        tiers.setdefault(changes,[]).append(half)
+    for changes, points in tiers.items():
+        a,b = points[-1],points[0]
+        edges = (a//2*100, (b+1)//2*100, a%2==0, b%2==0)
         choices = list(possible_orders(prices,holdings,wallets,changes,cap))
         def rank(orders):
             return (len(orders),sum(abs(q)*prices[j] for j,o,q,_ in orders),
                     tuple((j,o,abs(q)) for j,o,q,_ in orders))
-        yield changes, min(choices,key=rank) if choices else None
+        yield changes, edges, min(choices,key=rank) if choices else None
 
 
 def compare(actual, expected, context):
@@ -118,26 +121,56 @@ def test_all_lot_plans(repo_root,monkeypatch,n,total,empty):
         plan = {}
         m.TargetModel(b,bars,limit*100).solve(plan)
         winner = None
-        for delta, expected in oracle(*case,limit):
+        model = m.TargetModel(b,bars,limit*100)
+        reference = list(oracle(*case,limit))
+        check_partition(model,reference,limit)
+        for delta, edges, expected in reference:
             probes += 1
             orders,_,ok = m.attempt(b,bars,None,targets=delta)
-            compare(signature(orders) if ok else None,expected,(case,delta))
+            compare(signature(orders) if ok else None,raw(expected),(case,delta))
             if winner is None and expected is not None:
-                winner = delta,expected
+                winner = delta,raw(expected)
         compare((tuple(plan['solution']['net_lots']),signature(plan['orders'])),winner,case)
     print(n,count,zero,probes,perf_counter()-start)
     assert (count,zero)==(total,empty)
 
 
 def signature(orders):
-    return tuple((o['j'],o['owner'],o['qty']//100,o['method']) for o in orders)
+    return tuple((o['j'],o['owner'],o['qty'],o['method']) for o in orders)
 
 
-def test_oracle_rejects_mutations():
-    best = next(oracle((1,1),(0,0,0,0),(2,0),(1,1),0,2))
-    for mutant in (None, ((0,0),best[1]),(best[0],best[1][::-1])):
+def raw(orders):
+    if orders is not None:
+        return tuple((j,o,100*q,method) for j,o,q,method in orders)
+
+
+def check_partition(model,reference,limit):
+    # Sample every endpoint and each open interval independently of the search.
+    observed = list(dict.fromkeys(tuple(model.target(Fraction(x*50)))
+                                  for x in range(limit*2,-1,-1)))
+    assert observed == [delta for delta,_,_ in reference]
+    for delta,edges,_ in reference:
+        model.describe(list(delta))
+        assert (*map(Fraction,model.audit['exact']),*model.audit['closed']) == edges
+
+
+def test_oracle_rejects_mutations(repo_root,monkeypatch):
+    m = Host(repo_root,monkeypatch).app['m09']
+    cfg = m.Settings(dict(universe=list(m.Settings().codes[:2])))
+    b = m.Accounts(cfg=cfg)
+    b.begin('2025-01-02',[])
+    b.weights = [.5,.5]
+    model = m.TargetModel(b,[[1,1,0,2,0]]*2,200)
+    tiers = list(oracle((1,1),(0,0,0,0),(2,0),(1,1),0,2))
+    check_partition(model,tiers,2)
+    with pytest.raises(AssertionError):
+        check_partition(model,tiers[:-1],2)
+    delta,_,orders = tiers[0]
+    with pytest.raises(AssertionError):
+        check_partition(model,[(delta,(200,200,False,True),orders)]+tiers[1:],2)
+    for mutant in (None,raw(orders)[::-1],((0,0,101,'ordinary'),raw(orders)[1])):
         with pytest.raises(AssertionError):
-            compare(mutant,best,'mutation')
+            compare(mutant,raw(orders),'mutation')
 
 
 def replay_case(m,c,cfg):
@@ -145,7 +178,8 @@ def replay_case(m,c,cfg):
     b = m.Accounts(cfg=cfg,limits={'broker':opening['broker_ceiling']},
                    calendar=c['calendar'])
     # Snapshot after direct payments. Contract calendar supplied by caller.
-    b.begin(c.get('trade_day',c['day']),[])
+    b.begin(c['trade_day'],[])
+    b.evidence = c['evidence']
     b.pos,b.cash,b.loans = opening['positions'],opening['cash'],opening['contracts']
     b.due,b.paid = opening['due'],opening['paid']
     b.interest[1] = b.due[1]+sum(x[4] for x in b.loans)
@@ -160,7 +194,7 @@ def replay_case(m,c,cfg):
     print(c['day'],c['stage'],elapsed,result['ranges'],result['tiers'],result['settlements'],flush=True)
     assert result['net_lots']==c['lots']
     assert [list(x) for x in signature(plan['orders'])]==[
-        [j,o,q//100,method] for j,o,q,method,_ in c['orders']]
+        [j,o,q,method] for j,o,q,method,_ in c['orders']]
     assert [x['fee'] for x in plan['orders']]==pytest.approx([x[-1] for x in c['orders']],abs=1e-8)
     return elapsed,result
 
@@ -168,12 +202,10 @@ def replay_case(m,c,cfg):
 def test_timing_archive(repo_root,monkeypatch):
     import json
     from pathlib import Path
-    import pandas as pd
     m = Host(repo_root,monkeypatch).app['m09']
-    calendar = tuple(pd.bdate_range('2024-01-01','2027-12-31').strftime('%Y-%m-%d'))
     cases = json.loads((Path(__file__).parent/'fixtures/m09_timing.json').read_bytes())
     for c in cases:
-        elapsed,result = replay_case(m,dict(c,calendar=calendar),m.Settings())
+        elapsed,result = replay_case(m,c,m.Settings())
         assert result['settlements'] <= c['prior']
 
 
