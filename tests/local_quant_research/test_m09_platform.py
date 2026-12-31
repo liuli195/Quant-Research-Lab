@@ -42,7 +42,12 @@ class Host:
         # Account/calendar component fixtures have neither a platform cash ledger
         # nor native tables. Full decision checks use Platform and actual products.
         env=self.app["initialize"].__globals__
-        env.update(decide_events=lambda day:[],check_clock=lambda *args:None,
+        def component_events(day):
+            # Component cases supply their own splits and dividends before prepare.
+            self.g.event_inputs=(env["DIVIDENDS"],env["SPLIT_ANNOUNCEMENTS"])
+            self.g.effective_splits=env["SPLITS"]
+            return []
+        env.update(decide_events=component_events,check_clock=lambda *args:None,
                    verify_decision=lambda context:None,save_decision=lambda:None,
                    recheck_conflict=lambda day,code:None,compare_equity=lambda *a:None)
         self.codes = self.app["m09"].SYMBOLS
@@ -50,6 +55,12 @@ class Host:
                                         paused=0, high_limit=11., low_limit=9.)
                                    for d in self.dates for s in self.codes])
         self.app["initialize"].__globals__["enable_profile"]=lambda:pytest.fail("simulation profiling")
+        self.start_experiment()
+
+    def start_experiment(self):
+        # A different scenario starts with fresh platform state. A restart keeps g.
+        env=self.app["initialize"].__globals__
+        vars(self.g).clear()
         self.app["initialize"](self.context)
         self.g.event_inputs=(env["DIVIDENDS"],env["SPLIT_ANNOUNCEMENTS"])
         self.g.equity_ready=None

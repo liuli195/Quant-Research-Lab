@@ -331,7 +331,7 @@ def test_local_shortfall(repo_root,monkeypatch,action,recover):
     # Replay the same external execution reports through the platform.
     api = host.callbacks["open"].__globals__
     api["SCENARIO"] = scenario
-    host.app["initialize"](host.context)
+    host.start_experiment()
     host.prepare(dates[1])
     interrupted = False
     pending = []

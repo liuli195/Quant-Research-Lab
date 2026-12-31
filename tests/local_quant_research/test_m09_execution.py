@@ -250,7 +250,7 @@ def test_same_market(market, repo_root, monkeypatch,ceiling):
         "--select","case-1" if ceiling==700000 else "case-2","--out",selected)
     host.callbacks["open"].__globals__["SCENARIO"] = json.loads(selected.read_bytes())
     created = perf_counter()
-    host.app["initialize"](host.context)
+    host.start_experiment()
     startup += perf_counter()-created
     data = pd.read_csv(root/"prices.csv", parse_dates=["date"]).rename(
         columns={"date":"time", "security":"code"})

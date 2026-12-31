@@ -312,8 +312,11 @@ def test_catalog(allocation,repo_root,monkeypatch):
         import uuid
         api["JQ_AUTO_AUDIT_PATH"] = "jq93"+uuid.uuid4().hex+".jsonl"
         host.files[api["JQ_AUTO_AUDIT_PATH"]] = ""
-        host.context.run_params.type = "backtest"
-        host.app["initialize"](host.context)
+        # Each synthetic universe has its own actions below, outside the frozen six.
+        api.update(load_equity=lambda context:None, public_events=lambda day:[],
+                   apply_events=lambda day,rows,staging:None)
+        host.context.run_params.type = "full_backtest"
+        host.start_experiment()
         assert host.g.cfg.data == selected
         assert host.g.book.cfg is host.g.cfg and host.g.index.cfg is host.g.cfg
         if name in values:
@@ -475,7 +478,7 @@ def test_split_flow(allocation,repo_root,monkeypatch,price,threshold,action):
     rows = json.loads(out.read_bytes())["daily"]
     host = Host(repo_root,monkeypatch)
     host.callbacks["open"].__globals__["SCENARIO"] = json.loads(case.read_bytes())
-    host.app["initialize"](host.context)
+    host.start_experiment()
     host.frame = frame.rename(columns={"date":"time","security":"code"})
     host.g.calendar = sorted(set(frame.date))
     host.frame.time = pd.to_datetime(host.frame.time)
@@ -516,7 +519,7 @@ def test_unpublished_first_split(allocation,repo_root,monkeypatch):
     frame=pd.read_csv(root/"prices.csv").rename(columns={"date":"time","security":"code"})
     host=Host(repo_root,monkeypatch)
     host.callbacks["open"].__globals__["SCENARIO"]=json.loads(case.read_bytes())
-    host.app["initialize"](host.context)
+    host.start_experiment()
     host.frame=frame
     host.g.calendar=sorted(set(frame.time))
     host.frame.time=pd.to_datetime(frame.time)
