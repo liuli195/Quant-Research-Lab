@@ -321,3 +321,146 @@ def test_future_version(tmp_path, monkeypatch, variant):
         assert h.g.event_inputs[0][0][-1] == (150 if variant == "wrong_amount" else 1.5)
     else:
         assert h.g.equity_block and not h.g.requests
+
+
+def test_notice_conflict(product004, monkeypatch):
+    from types import SimpleNamespace as NS
+
+    h = make_platform(
+        product004,
+        monkeypatch,
+        files={"equity004.json": (product004[0] / "equity004.json").read_bytes()},
+    )
+    h.call("2023-12-29", "15:30")
+    notify = h.app["on_event"]
+    for stamp, amount in [("2023-07-21", 0.8533), ("2024-01-02", 0.8533)]:
+        notify(
+            h.context,
+            NS(
+                name="Dividends",
+                security="600900.XSHG",
+                dividends=[dict(date=stamp, bonus_pre_tax=amount)],
+            ),
+        )
+    h.call("2024-01-02", "open")
+    assert h.g.equity_block and not h.orders and len(h.queries) == 3
+    assert h.queries[-1][0] == "stock"
+
+
+@pytest.mark.parametrize("source", ["stock", "fund"])
+def test_verified_overwrite(tmp_path, monkeypatch, source):
+    stock = source == "stock"
+    symbol = "600900.XSHG" if stock else "511090.XSHG"
+    early = dict(
+        source=source,
+        code=symbol,
+        known="2023-12-27",
+        id="12",
+        record="2024-01-04",
+        ex="2024-01-05",
+        pay="2024-01-08",
+        cash=0.1,
+        ratio=None,
+    )
+
+    def change(data):
+        item = {k: v for k, v in early.items() if k not in ("ratio", "cash")}
+        item.update(
+            unit="ten" if stock else "one",
+            value="1" if stock else ".1",
+            ref="original",
+            status="active",
+        )
+        data["events"].extend(
+            [
+                item,
+                dict(
+                    item,
+                    value="2" if stock else ".2",
+                    known="2024-01-02",
+                    replaces=item["known"],
+                    ref="revision",
+                ),
+            ]
+        )
+        data["later_snapshots"] = [
+            dict(
+                original=early,
+                snapshot=dict(early, cash=0.2),
+                known="2024-01-02",
+                ref="revision",
+            )
+        ]
+
+    product, raw = bound_product(tmp_path, change)
+    h = make_platform(product, monkeypatch, files={"equity004.json": raw})
+    if stock:
+        item = dict(
+            id=12,
+            code=symbol,
+            implementation_pub_date=early["known"],
+            a_registration_date=early["record"],
+            a_xr_date=early["ex"],
+            a_bonus_date=early["pay"],
+            bonus_ratio_rmb=2,
+        )
+    else:
+        item = dict(
+            id=12,
+            code="511090",
+            pub_date=early["known"],
+            record_date=early["record"],
+            ex_date=early["ex"],
+            pay_date=early["pay"],
+            event_id=404001,
+            process_id=405002,
+            proportion=0.2,
+        )
+    h.events[source].append(item)
+    h.call("2023-12-29", "15:30")
+    for day, want in [("2024-01-02", 0.1), ("2024-01-03", 0.2)]:
+        for phase in ("open", "15:30"):
+            h.call(day, phase)
+            assert h.g.observed_events[symbol, early["ex"], True]["cash"] == want
+    h.app["on_strategy_end"](h.context)
+    assert len(h.queries) == 4
+
+
+def test_warm_split(tmp_path, monkeypatch):
+    def change(data):
+        data["events"].append(
+            dict(
+                id="97",
+                source="fund",
+                code="513100.XSHG",
+                known="2023-11-01",
+                ex="2023-11-03",
+                record=None,
+                pay=None,
+                value="2",
+                unit="ratio",
+                status="active",
+                ref="sample",
+            )
+        )
+
+    product, raw = bound_product(tmp_path, change)
+    h = make_platform(product, monkeypatch, files={"equity004.json": raw})
+    h.events["fund"].append(
+        dict(
+            id=97,
+            code="513100",
+            pub_date="2023-11-01",
+            event_id=404002,
+            process_id=405002,
+            ex_date="2023-11-03",
+            split_ratio=2.0,
+        )
+    )
+    for d in h.days:
+        if str(d) < "2023-11-03":
+            h.price[str(d), "513100.XSHG"] = dict(open=20.0, close=20.0, pre_close=20.0)
+    h.call("2023-12-29", "15:30")
+    assert h.g.confirmed == {("2023-11-03", "513100.XSHG")}
+    h.call("2024-01-02", "open")
+    assert not h.g.equity_block and len(h.queries) == 2

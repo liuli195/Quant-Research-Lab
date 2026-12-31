@@ -136,6 +136,41 @@ def run(source, sim, label):
             h.events[e["source"]].append(row)
         p = h.context.portfolio
 
+        seen = []
+        if not sim and label != "old":
+            # Observe the assembled file without changing any strategy function.
+            watch = sys.monitoring
+            tool = watch.PROFILER_ID
+            watch.use_tool_id(tool, "equity visibility")
+
+            def checked(code, offset, result):
+                if code.co_name == "observe":
+                    day = h.g.previous_day
+                    rows = list(h.g.observed_events.values())
+                else:
+                    day = sys._getframe(1).f_locals["day"]
+                    rows = result
+                expected = {
+                    (
+                        e["code"],
+                        e["id"],
+                        e["known"],
+                        e["ex"],
+                        float(e["value"]) / (10 if e["unit"] == "ten" else 1),
+                    )
+                    for e in facts["events"]
+                    if e["known"] < day
+                }
+                assert {
+                    (x["code"], x["id"], x["known"], x["ex"], x["cash"]) for x in rows
+                } == expected
+                seen.append((code.co_name, day))
+
+            watch.register_callback(tool, watch.events.PY_RETURN, checked)
+            for name in ("observe", "public_events"):
+                watch.set_local_events(
+                    tool, h.app[name].__code__, watch.events.PY_RETURN
+                )
         h.call("2023-12-29", "15:30")
         due = {}
         results = []
@@ -185,6 +220,13 @@ def run(source, sim, label):
             outputs[".log"].write(h.log.encode())
             outputs[".json"].write(json.dumps(results, ensure_ascii=False).encode())
             outputs[".calls"].write(json.dumps(h.timeline).encode())
+        if not sim and label != "old":
+            watch.free_tool_id(tool)
+            assert [d for name, d in seen if name == "observe"] == dates[: start + 721]
+            assert [d for name, d in seen if name == "public_events"] == [
+                dates[start - 1]
+            ] + dates[:start] + [d for d in days for _ in range(2)]
+            assert len(h.queries) == 4 and h.reads.count("equity004.json") == 1
         assert len(h.orders) == 294
         check_reference(results, sim, label)
         print(

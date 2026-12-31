@@ -394,6 +394,11 @@ def compare_equity(day, rows, only=None):
         raise ValueError("平台权益编号冲突")
     for key in set(actual)|set(expected):
         old, now = expected.get(key),actual.get(key)
+        if old and now and old["known"]!=now["known"]:
+            original = min(row["known"] for row in g.equity_archive
+                           if row["known"]<day and (row["source"],row["id"])==key)
+            if now["known"]==original:
+                now = dict(now,known=old["known"])
         if old==now:
             continue
         if not any(p.get("ref") and p["known"]>=day and p["original"]==old
@@ -403,20 +408,30 @@ def compare_equity(day, rows, only=None):
 
 def on_event(context,event):
     if getattr(event,"name",None)=="Dividends" and event.security in g.cfg.codes:
-        g.equity_notices.add((event.security,str(context.current_dt.date())))
+        for detail in getattr(event,"dividends",None) or [{}]:
+            g.equity_notices.add((event.security,str(detail.get("date") or context.current_dt)[:10],
+                                  detail.get("bonus_pre_tax"),detail.get("scale_factor")))
+
+
+def recheck_conflict(day,code):
+    if not g.simulation and code not in g.equity_check["conflicts"]:
+        g.equity_check["conflicts"].append(code)
+        compare_equity(day,public_events(day),code)
 
 
 def begin_check(context,phase):
-    g.equity_check = dict(at=str(context.current_dt),phase=phase,reads=0,requests=[],
+    g.equity_check = dict(at=str(context.current_dt),phase=phase,reads=0,requests=[],conflicts=[],
                           source="tables" if g.simulation else "archive",complete=False)
 
 
 def check_notices(day,rows):
-    for code,stamp in sorted(g.equity_notices):
-        if not any(v["code"]==code and v["ex"]<=stamp for v in rows):
-            compare_equity(day,rows,code)
+    for code,stamp,cash,ratio in sorted(g.equity_notices,key=str):
+        if not any(v["code"]==code and stamp in (v["ex"],v["pay"],v["record"])
+                   and (cash is None or abs(v["cash"]-float(cash))<1e-10)
+                   and (ratio is None or (v["ratio"] or 1)==float(ratio)) for v in rows):
+            recheck_conflict(day,code)
             raise ValueError(code+" 分红通知无对应公告")
-    g.equity_check["notices"] = sorted(g.equity_notices)
+    g.equity_check["notices"] = sorted(g.equity_notices,key=str)
     g.equity_notices.clear()
 
 
@@ -465,8 +480,6 @@ def apply_events(day,rows,staging):
             for item in (old,new):
                 if (item and old!=new and (item["record"] if key[2] else key[1])<=g.closed):
                     raise ValueError(key[0]+" "+key[1]+" 既有权益发生修订，请核实分户与登记日后重放")
-    if not getattr(g,"prepared",None):
-        g.confirmed, g.effective_splits = set(), {}
     g.event_history = dict(getattr(g,"event_history",{}))
     g.event_history.update(staging)
     g.observed_events = observed
@@ -518,6 +531,7 @@ def confirm_splits(day, current=None, bars=None, positions=None, only=None):
                 if abs(g.previous[j]-ref)<=.0005001:
                     continue
                 if abs(g.previous[j]/ratio-ref)>.0005001 or (getattr(g,"prepared",None) and g.open_holdings[j]):
+                    recheck_conflict(day,code)
                     raise ValueError(code+" 拆合换价未核实 "+day)
             SPLITS.setdefault(day,{})[code] = ratio
             g.confirmed.add((ex,code))
@@ -659,6 +673,7 @@ def observe(day, bars):
                 expected[g.cfg.codes.index(j)] /= split
         for code,item,want,actual in zip(g.cfg.codes,g.cfg.items,expected,ref):
             if abs(want-actual)>(.005001 if item["kind"]=="stock" else .0005001):
+                recheck_conflict(day,code)
                 raise ValueError("unverified corporate action %s %s expected %s observed %s" %
                                  (day,code,want,actual))
         g.factor *= g.previous/ref
@@ -724,6 +739,7 @@ def prepare(context, day):
     begin_check(context,"prepare")
     if not g.simulation:
         load_equity(context)
+    g.confirmed, g.effective_splits = set(), {}
     events = decide_events(day)
     if getattr(g, "check_first_quote", False) and START not in days:
         raise ValueError("511090.XSHG 缺少首日行情")
@@ -807,6 +823,10 @@ def on_open(context):
                 confirm_splits(day,current=current,positions=positions,only=code)
             except Exception as error:
                 errors[code] = str(error) or type(error).__name__
+                try:
+                    recheck_conflict(day,code)
+                except Exception as conflict:
+                    errors[code] += " "+str(conflict)
     for code in g.price_pending:
         errors[code] = "等待日线参考价核对"
     g.open_events = dict(g.observed_events)
