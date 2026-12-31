@@ -231,6 +231,7 @@ def test_recover_receipt_after_timeout(tmp_path, monkeypatch):
 
 @pytest.mark.real
 @pytest.mark.parametrize("fault,reason", [
+    ("save-dialog", "unexpected_save_dialog"),
     ("save-auto", "automatic_save_detected"),
     ("save-lag", None),
     ("save-reject", "save_rejected"),
@@ -310,4 +311,20 @@ def test_delayed_extra_save_no_receipt(tmp_path, recover, early):
     assert state["uploads"] == (1 if recover or early else 2)
     if early:
         assert not (tmp_path/"upload.json").exists()
+    assert not (tmp_path/"readback.json").exists()
+
+
+@pytest.mark.parametrize("recover", [True,False])
+def test_old_upload_rejects_unrecorded_settings(tmp_path, recover):
+    from unittest.mock import Mock
+    from joinquant_sync import trial
+    job=trial.Trial(tmp_path)
+    job.slot=None
+    job.form=dict(code="# sample",settings=dict(capital="100"))
+    job.save("template.json",dict(code="# sample",settings=dict(capital="200")))
+    if recover:
+        job.save("upload.json",job.form)
+    doc=dict(code="# sample",settings=dict(capital="300"))
+    with pytest.raises(ValueError,match="saved settings changed"):
+        job.apply_operation(Mock(), "upload", doc)
     assert not (tmp_path/"readback.json").exists()

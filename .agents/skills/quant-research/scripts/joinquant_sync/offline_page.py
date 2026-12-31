@@ -53,6 +53,12 @@ el("algo-save-button").onclick=async()=>{
   button.textContent="保存中";
   const r=await fetch("/algorithm/index/save",{method:"POST",body:JSON.stringify(values())});
   const result=await r.json();
+  if(result.dialog) {
+    const popup=document.createElement("div");
+    popup.className="modal";popup.textContent="保存异常";document.body.append(popup);
+    await new Promise(resolve=>setTimeout(resolve,450));
+    popup.remove();
+  }
   if(result.delay) await new Promise(resolve=>setTimeout(resolve,result.delay));
   if(!result.stuck) button.textContent="已保存";
 };
@@ -118,7 +124,7 @@ def fixture(state, fault, log, stats):
                 route.abort()
                 return
             route.fulfill(json=dict(code="00000",status="0",delay=750 if fault=="save-lag" else 0,
-                                    stuck=fault=="save-stuck"))
+                                    stuck=fault=="save-stuck",dialog=fault=="save-dialog"))
             return
         if not (
             url == ORIGIN + EDITOR

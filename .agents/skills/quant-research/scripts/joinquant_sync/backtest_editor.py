@@ -204,6 +204,8 @@ def save_editor(page, account, target, expected, events):
     deadline = time.monotonic() + SAVE_TIMEOUT_SECONDS
     button.click(timeout=SAVE_TIMEOUT_SECONDS * 1000)
     while not finished and not failed:
+        if modal.count():
+            raise ValueError("unexpected_save_dialog")
         if time.monotonic() >= deadline:
             raise ValueError("save_timeout")
         page.wait_for_timeout(50)
@@ -220,12 +222,15 @@ def save_editor(page, account, target, expected, events):
 
     # Keep the original editor confirmation. Network idle can precede the POST.
     try:
-        button.filter(has_text="已保存").wait_for(
+        saved = button.filter(has_text=re.compile(r"^\s*已保存\s*$"))
+        saved.or_(modal).first.wait_for(
             state="visible", timeout=max(1, (deadline - time.monotonic()) * 1000)
         )
     except PageTimeout as exc:
         raise ValueError("save_timeout") from exc
-    if modal.count() or len(requests) != 1:
+    if modal.count() or not saved.is_visible():
+        raise ValueError("unexpected_save_dialog")
+    if len(requests) != 1:
         raise ValueError("ambiguous_save")
     return requests[0]
 

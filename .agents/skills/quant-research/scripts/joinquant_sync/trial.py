@@ -651,6 +651,8 @@ class Trial:
                     editor.restore_settings(page, None, self.guard, expected)
                 saved = None
             else:
+                if doc["settings"] != read(self.out/"template.json")["settings"]:
+                    raise ValueError("saved settings changed")
                 saved = self.write_trial(page, "upload", doc, requests)
             actual = editor.inspect(page, None, self.guard)
             if actual != self.form:
