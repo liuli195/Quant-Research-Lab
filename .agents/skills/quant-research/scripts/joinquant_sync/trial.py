@@ -49,6 +49,8 @@ def register(commands):
                 a.add_argument("--estimate-minutes", type=float)
                 a.add_argument("--basis")
                 a.add_argument("--approve")
+                a.add_argument("--allow-paid", action="store_true",
+                               help="仅在用户明确批准本场超时积分预报后使用，不含付费日志")
             if op == "upload":
                 a.add_argument("--compile-minutes", type=float)
             if op in ("upload","compile"):
@@ -380,19 +382,14 @@ class Trial:
             BASE + "/view/user/floor?type=creditsdesc", wait_until="domcontentloaded"
         )
         ensure_authenticated(page)
-        page.wait_for_function("()=>document.body.innerText.includes('可用积分')")
         page.wait_for_load_state("networkidle")
         text = page.locator("body").inner_text()
 
         names = [line.strip() for line in text.splitlines()]
         if expected not in ([fingerprint(n) for n in names] if hashed else names):
             raise ValueError("account_not_verified")
-        page.wait_for_function(
-            "()=>/可用积分[：:]\\s*\\d+/.test(document.body.innerText)"
-        )
-        return int(
-            re.search(r"可用积分[：:]\s*(\d+)", page.locator("body").inner_text())[1]
-        )
+        points = re.search(r"可用积分[：:]\s*(-?\d+)", text)
+        return int(points[1]) if points else None
 
     def listing(self, page):
         page.goto(LIST, wait_until="networkidle")
@@ -743,7 +740,8 @@ class Trial:
                 raise ValueError("unexpected_template")
             if self.slot:
                 self.recheck_slot(page,doc)
-                run_stage.stage_budget(self, page, self.form["settings"])
+                if not run_stage.approved(self, run_stage.stage_budget(self, page, self.form["settings"])):
+                    raise ValueError("approval changed")
             if requests:
                 raise ValueError("unexpected_save_request")
             self.save("upload.json", expected)
@@ -801,9 +799,10 @@ class Trial:
             run_stage.recheck_credits(self,page)
             intent["free"]=editor.confirm_free(page)
             review = run_stage.require_review(self,page)
-            report = run_stage.stage_budget(self,page,self.form["settings"],review)
-            if report != self.budget or not run_stage.approved(self,report):
-                raise ValueError("approval changed")
+            report = self.budget
+            if review != report["review"]:
+                raise ValueError("review changed")
+            run_stage.recheck_budget(self, page, report)
             intent.update(report=report, approval=self.args.approve,
                           before=rows,count=len(rows),slot=self.slot.name,
                           owner=fingerprint(read(self.out/"ownership.json")))
@@ -873,7 +872,7 @@ class Trial:
             raise ValueError("executed_source_mismatch")
         self.log(source_match=True)
         if self.slot and "report" in intent:
-            run_stage.settle(self, page, intent, targets)
+            run_stage.validate_submission(self, intent)
         if not previous.exists():
             self.save("target.json", item)
         if op == "status":

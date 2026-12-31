@@ -334,23 +334,22 @@ def test_existing_strategy_new_run_and_disconnect(
     dry = ["--estimate-minutes","2","--compile-minutes","0.1","--basis","previous comparable run",
            "--max-seconds","3" if replace_log else "5"]
     call("upload", reason="estimate")
-    call("upload", reason="insufficient",extra=[*dry,"--estimate-minutes","62"])
+    monkeypatch.setattr(trial.editor, "overrun_rate", lambda page: [30,2])
+    expensive=[*dry,"--estimate-minutes","62"]
+    forecast=next(r for r in call("upload",extra=expensive) if "approval" in r)
+    assert not forecast["allow_paid"] and forecast["estimated_points"]==2
+    call("upload",reason="insufficient",extra=[*expensive,"--approve",forecast["approval"]])
+    call("upload",reason="approval",extra=[*expensive,"--allow-paid","--approve",forecast["approval"]])
     report = next(r for r in call("upload",extra=dry) if "approval" in r)
     assert report["after"]==56.9 and not first.with_name("upload.json").exists()
     approve = [*dry,"--approve",report["approval"]]
     usage.update(used=1.5,remaining=58.5)
-    call("upload",reason="approval",extra=approve)
-    usage.update(used=1.,remaining=59.)
+    call("upload",reason="approval",extra=[*approve,"--approve","wrong"])
     call("upload",reason="approval",extra=[*approve,"--estimate-minutes","3"])
     call("upload",reason="approval",extra=[*approve,"--compile-minutes","0.2"])
     call("upload", reason="exists",extra=approve)
     assert log.read_bytes() == b"" and not first.with_name("ownership.json").exists()
     log.unlink()
-    with monkeypatch.context() as patch:
-        credits = iter([0,1])
-        patch.setattr(trial.Trial,"account",lambda *a,**kw: next(credits))
-        call("upload",reason="credits changed")
-        assert not first.with_name("upload.json").exists()
     row.update(detail_url=receipt[:-32] + "6" * 32, aliases=["6" * 32])
     with monkeypatch.context() as patch:
         patch.setattr(
@@ -411,8 +410,9 @@ def test_existing_strategy_new_run_and_disconnect(
     approved = []
     call("compile", reason="approval",extra=["--estimate-minutes","62"])
     call("compile", reason="approval",extra=["--max-seconds","6"])
-    usage.update(used=1.5,remaining=58.5)
-    call("compile", reason="approval")
+    usage.update(used=60.,remaining=0.)
+    preview=next(r for r in call("compile") if "approval" in r)
+    assert preview["estimated_points"]==2 and not preview["allow_paid"]
     usage.update(used=1.,remaining=59.)
     assert not clicks
     with monkeypatch.context() as patch:
@@ -476,10 +476,7 @@ def test_existing_strategy_new_run_and_disconnect(
     with monkeypatch.context() as patch:
         credits = iter([0,1])
         patch.setattr(trial.Trial,"account",lambda *a,**kw: next(credits))
-        call("compile",reason="credits changed",extra=approved)
-        assert not clicks
-    doc.update(settings=defaults)  # fresh editor after the refused attempt
-    call("compile",extra=approved)
+        call("compile",extra=approved)
     call("compile",reason="already_requested",extra=approved)
     assert clicks == ["compile"] and not log.read_bytes()
     if replace_log:
@@ -512,7 +509,7 @@ def test_existing_strategy_new_run_and_disconnect(
     short.write_bytes(original_log)
     checked = next(r for r in call("compile-status") if "review" in r)
     assert checked["performance"]["seconds"] == 4
-    assert checked["platform_seconds"] == 4 and checked["charged_seconds"] == 0
+    assert checked["platform_seconds"] == 4 and "charged_seconds" not in checked
     assert checked["decision"] == "investigate" and checked["slowest"] == "example"
     call("submit",reason="review",extra=budget)
     formal = [*budget,"--review",checked["review"],"--assessment","pass"]
@@ -552,6 +549,14 @@ def test_existing_strategy_new_run_and_disconnect(
         call("submit", reason="concurrent",extra=proceed)
         assert not clicks
     row.update(detail_url=receipt[:-32] + "8" * 32, aliases=["8" * 32])
+    if cross_run:
+        usage.update(used=60.,remaining=0.)
+        before=next(r for r in call("submit",extra=formal) if "approval" in r)
+        assert before["estimated_points"]==2 and not clicks
+        pay=[*formal,"--allow-paid"]
+        paid=next(r for r in call("submit",extra=pay) if "approval" in r)
+        assert paid["allow_paid"] and not clicks
+        proceed=[*pay,"--approve",paid["approval"]]
     call("submit", reason="disconnect",extra=proceed)
     row.update(detail_url=receipt[:-32] + "7" * 32, aliases=["7" * 32])
     call("submit", reason="already_requested")
@@ -630,7 +635,9 @@ def test_existing_strategy_new_run_and_disconnect(
     call("status",reason="experiment approval")
     assert not first.with_name("settlement.json").exists()
     permit.write_bytes(backup)
-    call("status",reason="formal budget exceeded")
+    monkeypatch.setattr(trial.editor, "quota", lambda *a: pytest.fail("meter after execution"))
+    usage.update(used=60. if cross_run else 1.,remaining=0. if cross_run else 59.)
+    call("status")
     assert not first.with_name("settlement.json").exists()
     usage.update(used=2.,remaining=58.)
     call("status")
@@ -675,7 +682,7 @@ def test_existing_strategy_new_run_and_disconnect(
             call("collect", reason="formal log changed")
             log.write_bytes(b"offline")
             call("collect")
-            assert first.with_name("settlement.json").exists()
+            assert not first.with_name("settlement.json").exists()
             cached = first.with_name("facts.json")
             proof_file = first.with_name("execution.json")
             proof_bytes = proof_file.read_bytes()
@@ -823,13 +830,13 @@ def test_ordinary_archive_collision(tmp_path, monkeypatch, capsys):
 def test_compile_clock(seconds, charged, decision):
     from joinquant_sync.run_stage import assess
     perf = dict(seconds=seconds, timings={"load": [10, .1], "run": [1, .9]})
-    result = assess(perf, 0, 5, charged)
+    result = assess(perf, 5, charged)
     assert result["decision"] == decision and result["slowest"] == "run"
 
 
 def test_slow_operation_blocks_compile():
     from joinquant_sync.run_stage import assess
-    assert assess(dict(seconds=2,timings={"slow":[1,6]}), .01, 5, 1)["decision"]=="stop"
+    assert assess(dict(seconds=2,timings={"slow":[1,6]}), 5, 1)["decision"]=="stop"
 
 
 @pytest.mark.parametrize("message,failed", [
@@ -845,7 +852,23 @@ def test_compile_errors(message,failed):
     assert errors(dict(errors="",log=message)) is failed
     assert errors(dict(errors="exception",log=message))
 
+@pytest.mark.parametrize("used,remaining", [(0,60),(58,2),(60,0),(61,0)])
+def test_live_quota_display(used, remaining):
+    from unittest.mock import Mock
+    from joinquant_sync import backtest_editor as editor
+    page = Mock()
+    display = page.locator.return_value.all_text_contents
+    display.return_value = [f"今日已运行时长：{used}分钟；免费可用时长：60分钟"
+                            "回测结束计算时长，超出部分每30分钟需消耗2积分"]
+    assert editor.quota(page)["remaining"] == remaining
+    assert editor.overrun_rate(page) == [30,2]
+    display.return_value = []
+    assert editor.overrun_rate(page) is None
+    with pytest.raises(ValueError, match="quota_unconfirmed"):
+        editor.quota(page)
+
+
 def test_quota_is_not_compile_clock():
     from joinquant_sync.run_stage import assess
-    result = assess(dict(seconds=1,timings={"step":[1,.4]}), .5, 5, 2)
-    assert result["decision"] == "review" and result["charged_seconds"] == 30
+    result = assess(dict(seconds=1,timings={"step":[1,.4]}), 5, 2)
+    assert result["decision"] == "review" and "charged_seconds" not in result

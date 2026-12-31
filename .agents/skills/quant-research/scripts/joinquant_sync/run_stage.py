@@ -43,7 +43,12 @@ def estimate(job, page, settings, review=None):
         usage = editor.quota(page)
     else:
         usage = editor.confirm_free(page)["quota"]
-    after = usage["remaining"] - minutes
+    required = minutes
+    if args.operation == "compile":
+        required += read(experiment_path(job))["report"]["formal_minutes"]
+    after = usage["remaining"] - required
+    rate = editor.overrun_rate(page) if after < 0 else None
+    points = 0 if after >= 0 else (math.ceil(-after / rate[0]) * rate[1] if rate else None)
     report = dict(
         stage=args.operation,
         run=args.run,
@@ -57,16 +62,41 @@ def estimate(job, page, settings, review=None):
         basis=args.basis.strip(),
         after=after,
         enough=after >= 0,
+        remaining_estimate=required,
+        estimated_points=points,
+        rate=rate,
+        allow_paid=False,
         warning=after < 10,
         max_seconds=limit,
         review=review,
         **extra,
         **usage,
     )
-    if after < 0:
-        job.log(**report)
-        raise ValueError("free_time_insufficient")
     return report
+
+
+def scope(report):
+    # Preserve the signed original. A fresh meter reading is not an identity.
+    return {k:v for k,v in report.items() if k not in
+            ("credits","used","remaining","limit","after","warning","enough","estimated_points","rate")}
+
+
+def quote(job, report, path):
+    snapshot = dict(report=report, issued=time.time())
+    fixed.atomic_save(path, snapshot)
+    job.log(**report, approval=fingerprint(snapshot), requires_user=True,
+            risk="按页面费率估计，不足一档按一档预估，实际可能不同。超出免费时间可能扣分。仅预报，未点击。")
+
+
+def check_quote(path, key, report):
+    saved = read(path) if path.exists() else None
+    if (not saved or key != fingerprint(saved)
+            or scope(saved["report"]) != scope(report)
+            or not 0 <= time.time() - saved["issued"] <= 600):
+        raise ValueError("approval missing, expired or changed")
+    if report["allow_paid"] and (not report["rate"] or report["rate"] != saved["report"]["rate"]):
+        raise ValueError("paid rate unconfirmed or changed")
+    return saved
 
 
 def experiment_path(job):
@@ -76,8 +106,7 @@ def experiment_path(job):
 def authorize_upload(job, page):
     path = experiment_path(job)
     if path.exists():
-        stage_budget(job, page, job.form["settings"])
-        return True
+        return approved(job, stage_budget(job, page, job.form["settings"]))
     report = estimate(job, page, job.form["settings"])
     if not approved(job, report):
         return False
@@ -109,9 +138,7 @@ def stage_budget(job, page, settings, review=None):
             or original["binding"] != job.submission_binding()
             or original["target"] != job.name or original["run"] != args.run
             or original["form"] != fingerprint(job.form) or expected != settings
-            or original["credits"] != job.credits
             or original["builds"] + int(stage == "submit") != job.build_count
-            or args.approve not in (None, approval)
             or args.estimate_minutes not in (None, original["formal_minutes"] if stage=="upload" else minutes)
             or args.basis not in (None, original["basis"])
             or getattr(args,"compile_minutes",None) not in (None, original["compile_minutes"])
@@ -122,50 +149,66 @@ def stage_budget(job, page, settings, review=None):
         args.estimate_minutes = original["formal_minutes"]
     else:
         args.estimate_minutes = minutes
-    args.approve = approval
     args.basis = original["basis"]
     args.max_seconds = original["max_seconds"]
     report = estimate(job, page, settings, review)
-    delta = report["used"] - original["used"]
-    if (report["limit"] != original["limit"] or delta < 0 or
-            (stage != "submit" and delta != 0) or
-            (stage == "submit" and delta > original["compile_minutes"] + 1e-9) or
-            (stage == "compile" and report["remaining"] < original["estimate"])):
-        raise ValueError("experiment approval budget changed")
+    report["experiment"] = approval
+    # A supplemental approval is only for the unstarted part of this same run.
+    permission = original
+    if stage == "submit":
+        compiled = read(job.compile_intent)["report"]
+        if compiled.get("allow_paid"):
+            permission = compiled
+    if permission.get("allow_paid"):
+        if not report["enough"] and report["rate"] != permission["rate"]:
+            raise ValueError("paid rate unconfirmed or changed")
+        report["allow_paid"] = True
+        report["rate"] = permission["rate"]
+    if args.approve not in (None, approval) and not args.allow_paid:
+        raise ValueError("experiment approval changed")
     return report
 
 
 def approved(job, report):
-    if report["stage"] != "upload" and experiment_path(job).exists():
-        return job.args.approve == fingerprint(read(experiment_path(job)))
-    # Single short-lived snapshot, replaced on each new preview. No quota ledger.
-    path = job.slot / (job.token + ".preview.json")
-    if not job.args.approve:
-        snapshot = dict(report=report, issued=time.time())
-        fixed.atomic_save(path, snapshot)
-        job.log(
-            **report,
-            approval=fingerprint(snapshot),
-            requires_user=True,
-            risk="结束后按实际用时结算，超额可能扣分。仅供本次用户审核，未点击。",
-        )
+    args = job.args
+    experiment = report.get("experiment")
+    key = getattr(job, "quote_key", args.approve)
+    if experiment:
+        if report["allow_paid"] or report["enough"]:
+            if key not in (None, experiment) or (args.allow_paid and not report["allow_paid"]):
+                raise ValueError("experiment approval changed")
+            args.approve = experiment
+            return True
+        path = job.slot / (job.token + ".remaining-preview.json")
+    else:
+        path = job.slot / (job.token + ".preview.json")
+    if args.allow_paid:
+        if report["enough"] or report["rate"] is None:
+            raise ValueError("paid approval requires a current rate and shortfall")
+        report["allow_paid"] = True
+    if not key or (experiment and key == experiment):
+        quote(job, report, path)
         return False
-    saved = read(path) if path.exists() else None
-    if (
-        not saved
-        or job.args.approve != fingerprint(saved)
-        or saved["report"] != report
-        or not 0 <= time.time() - saved["issued"] <= 600
-    ):
-        raise ValueError("approval missing, expired or changed")
+    check_quote(path, key, report)
+    if not report["enough"] and not report["allow_paid"]:
+        raise ValueError("free_time_insufficient")
+    if experiment:
+        report["additional_approval"] = key
+        job.quote_key = key
+        args.approve = experiment
     return True
+
+
+def recheck_budget(job, page, report):
+    current = stage_budget(job, page, report["settings"], report["review"])
+    if not approved(job, current) or scope(current) != scope(report):
+        raise ValueError("approval changed")
 
 
 def recheck_credits(job, page):
     probe = page.context.new_page()
     try:
-        if job.account(probe, job.args.account) != job.credits:
-            raise ValueError("credits changed")
+        job.credits = job.account(probe, job.args.account)
     finally:
         probe.close()
 
@@ -186,8 +229,7 @@ def compile_run(job, page):
         before = job.recheck_slot(page, actual)
         job.check_logs(page)
         recheck_credits(job, page)
-        if stage_budget(job, page, settings) != report or not approved(job, report):
-            raise ValueError("approval changed")
+        recheck_budget(job, page, report)
         intent = dict(
             report=report,
             before=before,
@@ -359,14 +401,13 @@ def build_record(job, page, intent):
         probe.close()
 
 
-def assess(perf, minutes, limit, platform_seconds):
+def assess(perf, limit, platform_seconds):
     elapsed = max(perf["seconds"], platform_seconds,
                   max(pair[1] for pair in perf["timings"].values()))
     decision = "stop" if elapsed > limit else "investigate" if elapsed > 3 else "review"
     return dict(
         decision=decision,
         platform_seconds=platform_seconds,
-        charged_seconds=round(minutes * 60, 6),
         slowest=max(perf["timings"], key=lambda key: perf["timings"][key][1]),
     )
 
@@ -394,24 +435,14 @@ def compile_receipt(job, page, rows):
     result = read(path)
     if result["running"] or result["errors"] is None or result["log"] is None:
         raise ValueError("compile evidence incomplete")
-    usage = editor.quota(page)
     if job.args.operation == "compile-status":
         # The editor auto-saves on idle. Leave it before reading files/history.
         page.goto("about:blank")
     raw = job.check_logs(page, completed=True)
-    if (
-        report["date"] != today().isoformat()
-        or report["limit"] != usage["limit"]
-        or job.credits != report["credits"]
-        or usage["used"] < report["used"]
-    ):
-        raise ValueError("compile fee unsettled or changed")
     receipt = dict(
         intent=fingerprint(intent),
         result=fingerprint(result),
         sha256=shared_log.sha(raw),
-        usage=usage,
-        credits=job.credits,
     )
     added = compilation_history(job, page, intent, rows)
     marker = "compile-complete " + job.short_path
@@ -436,7 +467,7 @@ def compile_receipt(job, page, rows):
     else:
         receipt["performance"] = perf
         receipt.update(
-            assess(perf, usage["used"] - report["used"], report["max_seconds"], receipt["build"]["seconds"])
+            assess(perf, report["max_seconds"], receipt["build"]["seconds"])
         )
         if receipt["decision"] == "stop":
             receipt["failure"] = "compile performance exceeded"
@@ -466,9 +497,7 @@ def status(job, page, rows, doc):
         decision=receipt.get("decision", "stop"),
         slowest=receipt.get("slowest"),
         platform_seconds=receipt.get("platform_seconds"),
-        charged_seconds=receipt.get("charged_seconds"),
         performance=receipt.get("performance"),
-        actual_minutes=receipt["usage"]["used"] - intent["report"]["used"],
         failure=failure,
         max_seconds=intent["report"]["max_seconds"],
     )
@@ -513,6 +542,10 @@ def require_review(job, page):
     if saved["decision"] == "investigate" and not diagnosis:
         raise ValueError("performance diagnosis required before submission")
     receipt, raw = compile_receipt(job, page, job.snapshot)
+    # Old receipts signed these observations. They carry no execution authority.
+    for key in ("usage", "credits", "charged_seconds"):
+        if key in saved:
+            receipt[key] = saved[key]
     if (
         saved != dict(receipt, history=fingerprint(fixed.index(job.snapshot)))
         or saved != read(job.out / "compile-checked.json")
@@ -524,7 +557,7 @@ def require_review(job, page):
     )
 
 
-def settle(job, page, intent, rows):
+def validate_submission(job, intent):
     compile_intent = read(job.compile_intent)
     if compile_intent != read(job.out / "compile-intent.json"):
         raise ValueError("compile evidence changed")
@@ -536,46 +569,16 @@ def settle(job, page, intent, rows):
         if (not permit.is_file() or fingerprint(read(permit)) != intent["approval"]
                 or compile_intent["approval"] != intent["approval"]):
             raise ValueError("experiment approval missing or changed")
-    path = job.out / "settlement.json"
-    if path.exists():
-        fixed.evidence(job.slot / (job.token + ".settled.json"), read(path))
-        return
-    shared = job.slot / (job.token + ".settled.json")
-    if not shared.exists():
-        probe = page.context.new_page()
-        try:
-            job.open_editor(probe, fixed.editor_row(job.rows, job.name, rows))
-            usage = editor.quota(probe)
-        finally:
-            probe.close()
-        report = intent["report"]
-        delta = usage["used"] - report["used"]
-        job.log(actual_minutes=delta, remaining=usage["remaining"], credits=job.credits)
-        if whole_run and delta > report["estimate"] + 1e-9:
-            raise ValueError("formal budget exceeded")
-        if (
-            report["date"] != today().isoformat()
-            or report["limit"] != usage["limit"]
-            or job.credits != report["credits"]
-            or delta <= 0
-        ):
-            raise ValueError("formal fee unsettled or changed")
-        fixed.evidence(
-            shared, dict(intent=fingerprint(intent), usage=usage, credits=job.credits)
-        )
-    fixed.evidence(path, read(shared))
 
 
 def check_pair(job, intent, short):
     receipt = read(job.slot / (job.token + ".checked.json"))
-    cost = read(job.slot / (job.token + ".settled.json"))
+    validate_submission(job, intent)
     if (
-        cost != read(job.out / "settlement.json")
-        or cost["intent"] != fingerprint(intent)
-        or receipt.get("failure")
+        receipt.get("failure")
         or receipt != read(job.out / "compile-checked.json")
         or fingerprint(receipt) != intent["report"]["review"]["check"]
         or receipt["sha256"] != shared_log.sha(short)
         or short != (job.out / "compile-audit.jsonl").read_bytes()
     ):
-        raise ValueError("compile or settlement changed")
+        raise ValueError("compile evidence changed")

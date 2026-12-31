@@ -291,6 +291,7 @@ def test_delayed_extra_save_no_receipt(tmp_path, recover, early, monkeypatch):
     job = trial.Trial(tmp_path)
     job.slot = tmp_path
     monkeypatch.setattr(trial.run_stage, "stage_budget", lambda *a: None)
+    monkeypatch.setattr(trial.run_stage, "approved", lambda *a: True)
     monkeypatch.setattr(trial.run_stage, "recheck_credits", lambda *a: None)
     job.guard = lambda page: None
     job.check_logs = lambda *a, **kw: None
@@ -408,6 +409,7 @@ def test_slow_log_check_does_not_leave_editor_autosaving(tmp_path, recover, chan
     job = trial.Trial(tmp_path)
     job.slot = tmp_path
     monkeypatch.setattr(trial.run_stage, "stage_budget", lambda *a: None)
+    monkeypatch.setattr(trial.run_stage, "approved", lambda *a: True)
     monkeypatch.setattr(trial.run_stage, "recheck_credits", lambda *a: None)
     job.guard = lambda page: None
     job.recheck_slot = lambda *args: None

@@ -32,9 +32,9 @@ def quota(page):
 
     used = minutes("今日已运行时长")
     limit = minutes("免费可用时长")
-    if not math.isfinite(limit) or not math.isfinite(used) or limit <= used:
-        raise ValueError("free_time_insufficient")
-    return dict(used=used, limit=limit, remaining=limit - used)
+    if not math.isfinite(limit) or not math.isfinite(used) or limit < 0 or used < 0:
+        raise ValueError("quota_unconfirmed")
+    return dict(used=used, limit=limit, remaining=max(0., limit - used))
 
 
 # Match the entire informational notice. Never consent to billing or change preferences.
@@ -44,6 +44,16 @@ QUOTA_NOTICE = """×提示
 积分为负时，回测/克隆功能可能无法正常使用，需要通过签到、分享文章等方式获取积分；
 免费回测时间的使用情况，可以在回测页面右上方时钟标志、或右下角的浮标内查看。
 不再提示确定"""
+
+
+def overrun_rate(page):
+    text = " ".join(page.locator(".run-time-popover-html").all_text_contents())
+    matches = set(re.findall(r"超出部分每\s*(\d+)\s*分钟需消耗\s*(\d+)\s*积分", text))
+    if len(matches) == 1:
+        period, points = map(int, matches.pop())
+        if period and points:
+            return [period, points]
+    return None
 
 
 def dismiss_quota_notice(page):
@@ -127,7 +137,8 @@ def check_target(page, account, target):
 
 def inspect(page, account, target):
     check_target(page, account, target)
-    quota(page)
+    if quota(page)["remaining"] <= 0 and not callable(target):
+        raise ValueError("free_time_insufficient")
     return read_form(page)
 
 
