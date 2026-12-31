@@ -203,7 +203,7 @@ def watch_save_dialog(page):
         return state;
     }""")
     try:
-        yield
+        yield watcher
     finally:
         try:
             seen = watcher.evaluate("s => {s.observer.disconnect(); return s.seen;}")
@@ -213,7 +213,7 @@ def watch_save_dialog(page):
         raise ValueError("unexpected_save_dialog")
 
 
-def save_editor(page, account, target, expected, events):
+def save_editor(page, account, target, expected, events, dialogs):
     from playwright.sync_api import TimeoutError as PageTimeout
 
     requests, finished, failed = events
@@ -224,6 +224,8 @@ def save_editor(page, account, target, expected, events):
         raise ValueError("fill_mismatch")
     label = "".join(button.inner_text().split())
     modal = page.locator(".modal:visible")
+    if dialogs.evaluate("s => s.seen"):
+        raise ValueError("unexpected_save_dialog")
     if modal.count() or label != "保存":
         raise ValueError("save_control_unconfirmed")
     if requests:
@@ -269,8 +271,8 @@ def upload(page, account, target, before, expected):
             raise ValueError("editor_changed")
         saved = None
         if before != expected:
-            with watch_save_dialog(page):
-                saved = save_editor(page, account, target, expected, events)
+            with watch_save_dialog(page) as dialogs:
+                saved = save_editor(page, account, target, expected, events, dialogs)
         page.reload(wait_until="networkidle")
         stable_editor(page)
         actual = inspect(page, account, target)

@@ -331,3 +331,24 @@ def test_old_upload_rejects_unrecorded_settings(tmp_path, recover):
     with pytest.raises(ValueError,match="saved settings changed"):
         job.apply_operation(Mock(), "upload", doc)
     assert not (tmp_path/"readback.json").exists()
+
+
+@pytest.mark.real
+def test_dialog_during_fill():
+    from joinquant_sync import offline_page, backtest_editor as editor
+    state = dict(uploads=0)
+    cfg = dict(start_date="2025-01-01", end_date="2025-02-01",
+               capital="1000", frequency="day", py_version="3")
+    with offline_page.fixture(state, None, lambda k,v: rehearsal.apply(state,k,v),
+                              dict(intercepted=0, blocked=0)) as page:
+        page.evaluate("""()=>el("startTime").addEventListener("change",()=>{
+            const alert=document.createElement("div");
+            alert.className="modal";
+            alert.textContent="停止操作";
+            document.body.append(alert);
+            alert.remove();
+        })""")
+        with pytest.raises(ValueError, match="unexpected_save_dialog"):
+            editor.upload(page,offline_page.ACCOUNT,offline_page.TARGET,editor.read_form(page),
+                          dict(code="# candidate",settings=cfg))
+    assert state["uploads"] == 0
