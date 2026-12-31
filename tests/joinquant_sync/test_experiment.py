@@ -157,8 +157,14 @@ def test_first_position_preview_then_create_once(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(trial, "open_authenticated_context", lambda *a, **kw: nullcontext(context))
     monkeypatch.setattr(trial.Trial, "account", lambda *a: 100)
     monkeypatch.setattr(trial, "discover_active_simulations", lambda p: [])
-    monkeypatch.setattr(trial.editor, "quota", lambda p: dict(used=5,limit=60,remaining=55))
-    rows = [dict(name="other",counts=["1","2"],url="prior")]
+    history = trial.BASE + "/algorithm/backtest/buildList?algorithmId=" + "e"*32
+    probe = Mock(url=history)
+    page.context.new_page.return_value = probe
+    page.locator.return_value.count.return_value = 0
+    page.locator.return_value.all_text_contents.return_value = []
+    probe.locator.return_value.all_text_contents.return_value = [
+        "今日已运行时长：5分钟；免费可用时长：60分钟"]
+    rows = [dict(name="other",counts=["1","2"],url="prior", builds=history)]
     monkeypatch.setattr(trial.Trial,"listing",lambda *a:list(rows))
     choice = page.get_by_text.return_value.filter.return_value
     choice.count.return_value = 1
@@ -178,6 +184,8 @@ def test_first_position_preview_then_create_once(tmp_path, monkeypatch, capsys):
     assert rc == 0, events
     quote, = [e for e in events if "approval" in e]
     assert quote["estimated_points"] == 0 and quote["remaining"] == 55
+    probe.goto.assert_called_once_with(history, wait_until="networkidle")
+    probe.close.assert_called_once()
     assert run("--approve","wrong")[0] == 2
     assert choice.click.call_count == 0
     rc,events = run("--approve",quote["approval"])
@@ -251,7 +259,11 @@ def test_first_editor_binding_checks_original_and_new_name(tmp_path, monkeypatch
     monkeypatch.setattr(job, "open_editor", lambda *a:None)
     monkeypatch.setattr(flow.editor, "stable_editor", lambda p:None)
     monkeypatch.setattr(flow.editor, "read_form", lambda p:template)
+    dismiss = Mock()
+    monkeypatch.setattr(flow.editor, "dismiss_quota_notice", dismiss)
     flow.bind_created(job, page, [prior, added])
+    dismiss.assert_called_once_with(page)
+    page.locator.return_value.press.assert_called_once_with("Tab")
     assert read(job.slot/"created.json")["row"] == added
     assert read(tmp_path/"binding.json")["name"] == job.requested
     assert read(tmp_path/"template.json") == template
@@ -269,6 +281,7 @@ def test_first_editor_binding_checks_original_and_new_name(tmp_path, monkeypatch
     job.reservation.unlink()
     (tmp_path/"binding.json").unlink()
     job.args, job.form = SimpleNamespace(), template
+    page.locator.return_value.count.return_value = 1
     monkeypatch.setattr(run_stage, "estimate", lambda *a, **kw:{})
     monkeypatch.setattr(run_stage, "approved", lambda *a:False)
     assert flow.recover_creation(job, page, [prior, added]) is None
@@ -277,6 +290,19 @@ def test_first_editor_binding_checks_original_and_new_name(tmp_path, monkeypatch
     page.locator.return_value.input_value.return_value = "template"
     flow.recover_creation(job, page, [prior, added])
     assert page.locator.return_value.press.call_count == 2
+    assert read(tmp_path/"binding.json")["name"] == job.requested
+    for path in [job.slot/"created.json", tmp_path/"template.json",tmp_path/"binding.json",job.reservation]:
+        path.unlink()
+    job.state = None
+    job.args.recover_template = "wrong"
+    import pytest
+    page.locator.return_value.filter.return_value.all_inner_texts.return_value = [
+        "template\tCode\t1970-01-01 08:00:04\t0\t0"]
+    with pytest.raises(ValueError, match="creation snapshot"):
+        flow.recover_creation(job, page, [prior, added])
+    job.args.recover_template = fixed.fingerprint(["template","1970-01-01 08:00:04",template])
+    job.name = job.requested
+    flow.recover_creation(job, page, [prior, added])
     assert read(tmp_path/"binding.json")["name"] == job.requested
 
 

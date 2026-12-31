@@ -10,6 +10,7 @@ from .rehearsal import fingerprint, read
 def options(parser):
     parser.add_argument("--target", required=True)
     parser.add_argument("--new-position", action="store_true")
+    parser.add_argument("--recover-template")
     parser.add_argument("--repository", type=Path)
     parser.add_argument("--public-backup", action="store_true")
     parser.add_argument("--pr-flow", type=Path)
@@ -105,6 +106,26 @@ def stage(job, args, profile, op):
     return step
 
 
+def creation_estimate(job, page, rows):
+    from . import run_stage
+
+    if page.locator(".run-time-popover-html").count():
+        return run_stage.estimate(job, page, job.form["settings"], creating=True)
+    # The strategy list can omit the account meter. Use a validated history link
+    # in this session and leave the creation page untouched.
+    url = next((link for row in rows if (link := fixed.build_url(row))), None)
+    if not url:
+        raise ValueError("quota_unconfirmed")
+    probe = page.context.new_page()
+    try:
+        probe.goto(url, wait_until="networkidle")
+        if probe.url != url:
+            raise ValueError("quota_unconfirmed")
+        return run_stage.estimate(job, probe, job.form["settings"], creating=True)
+    finally:
+        probe.close()
+
+
 def bootstrap(job, page, rows):
     from . import run_stage
 
@@ -114,7 +135,7 @@ def bootstrap(job, page, rows):
         raise ValueError("target already exists")
     job.args.operation = "upload"
     job.build_count = 0
-    report = run_stage.estimate(job, page, job.form["settings"], creating=True)
+    report = creation_estimate(job, page, rows)
     if not run_stage.approved(job, report):
         return
     fixed.evidence(job.out / "before.json", rows)
@@ -128,6 +149,7 @@ def bind_created(job, page, rows):
             or inventory(rows, job.name) != inventory(before)):
         raise ValueError("unexpected creation")
     job.guard(page)
+    editor.dismiss_quota_notice(page)
     editor.stable_editor(page)
     original = editor.read_form(page)
     fixed.evidence(job.out / "template.json", original)
@@ -145,15 +167,58 @@ def rename_created(job, page, before, original):
     if field.count() != 1 or field.input_value() != job.name:
         raise ValueError("rename field not confirmed")
     field.fill(job.requested)
-    field.press("Enter")
+    field.press("Tab")
     page.get_by_text(job.requested, exact=True).filter(visible=True).wait_for()
     job.name = job.requested
     job.guard(page)
     confirm_created(job, page, before, original)
 
 
+def recover_template(job, page, rows, intent):
+    """Reconcile an interrupted first page only against independently observed evidence."""
+    from datetime import datetime, timezone, timedelta
+    from . import run_stage
+
+    before = read(job.out/"before.json")
+    added = [r for r in rows if r["name"] not in {v["name"] for v in before}]
+    if (intent != dict(read(job.out/"create-intent.json"), token=job.token,
+                       target=job.name, before=fingerprint(before))
+            or len(added) != 1 or job.state or job.reservation.exists()
+            or inventory(rows, added[0]["name"]) != inventory(before)
+            or any(r["name"] == job.name for r in rows)):
+        raise ValueError("creation inventory changed")
+    name = added[0]["name"]
+    row = fixed.editor_row(rows, name, [])
+    texts = page.locator("tr.algorithm_list").filter(has_text=name).all_inner_texts()
+    if len(texts) != 1 or row["counts"] != ["0","0"]:
+        raise ValueError("creation history changed")
+    import re
+    stamps = re.findall(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d", texts[0])
+    if len(stamps) != 1:
+        raise ValueError("creation time missing")
+    stamp = stamps[0]
+    observed = datetime.strptime(stamp, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone(timedelta(hours=8)))
+    if not -2 <= observed.timestamp() - intent["time"] <= 30:
+        raise ValueError("creation time mismatch")
+    job.args.operation = "upload"
+    job.build_count = 0
+    if not run_stage.approved(job, creation_estimate(job, page, rows)):
+        return
+    job.name = name
+    job.open_editor(page, row)
+    editor.stable_editor(page)
+    original = editor.read_form(page)
+    if fingerprint([name,stamp,original]) != job.args.recover_template:
+        raise ValueError("creation snapshot mismatch")
+    fixed.evidence(job.out/"template.json", original)
+    job.log(recovered_template=job.args.recover_template, timestamp=stamp)
+    bind_created(job, page, rows)
+
+
 def recover_creation(job, page, rows):
     intent = job.slot / "creation.json"
+    if intent.exists() and not (job.slot/"created.json").exists() and getattr(job.args, "recover_template", None):
+        return recover_template(job, page, rows, read(intent))
     if not intent.exists() or not (job.slot/"created.json").exists():
         raise ValueError("creation pending, cannot prove original template")
     saved = read(intent)
@@ -176,7 +241,7 @@ def recover_creation(job, page, rows):
     from . import run_stage
     job.args.operation = "upload"
     job.build_count = 0
-    report = run_stage.estimate(job, page, job.form["settings"], creating=True)
+    report = creation_estimate(job, page, rows)
     if not run_stage.approved(job, report):
         return
     job.name = old
