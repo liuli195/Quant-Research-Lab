@@ -129,8 +129,10 @@ def confirm(job, item, extra=()):
 
 def editor_row(rows, name, history):
     matches = [r for r in rows if r["name"] == name]
-    if len(matches) != 1 or matches[0]["counts"] != ["0", str(len(history))]:
-        raise ValueError("slot missing, changed or simulation present")
+    if len(matches) != 1 or len(matches[0]["counts"]) != 2 or not (
+        matches[0]["counts"][0].isdecimal() and matches[0]["counts"][1] == str(len(history))
+    ):
+        raise ValueError("slot missing or changed")
     url = matches[0]["url"]
     if not re.fullmatch(
         r"https://www[.]joinquant[.]com/algorithm/index/edit[?]algorithmId=[a-fA-F0-9]{32}&backtest="

@@ -228,7 +228,7 @@ async ({ path, remove }) => {
   });
   let data;
   try {
-    data = await ajax(`${base}api/contents/${encoded}?content=1&type=file`);
+    data = await ajax(`${base}api/contents/${encoded}?content=1&type=file`, {cache: false});
   } catch (error) {
     return {ok: false, status:error && error.status, message:error && error.detail, error: error && error.message ? error.message : String(error)};
   }

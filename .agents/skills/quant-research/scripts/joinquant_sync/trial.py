@@ -16,6 +16,7 @@ from .browser import (
     open_authenticated_context,
     ensure_authenticated,
     discover_history_targets,
+    discover_active_simulations,
     read_backtest_source,
 )
 from .rehearsal import read, fingerprint
@@ -44,12 +45,14 @@ def register(commands):
             a.add_argument("--study", required=True)
             a.add_argument("--account", required=True)
         elif op in REMOTE:
-            if op in ("compile","submit"):
+            if op in ("upload","compile","submit"):
                 a.add_argument("--estimate-minutes", type=float)
                 a.add_argument("--basis")
                 a.add_argument("--approve")
-            if op == "compile":
-                a.add_argument("--max-seconds", type=float, default=5)
+            if op == "upload":
+                a.add_argument("--compile-minutes", type=float)
+            if op in ("upload","compile"):
+                a.add_argument("--max-seconds", type=float)
             if op == "submit":
                 a.add_argument("--review")
                 a.add_argument("--assessment", choices=("pass", "problem"))
@@ -245,6 +248,12 @@ class Trial:
             credits=self.account(page,args.account)
             self.log(request=op, credits=credits)
             self.credits = credits
+            if self.slot:
+                names = {self.name}
+                if op == "bind":
+                    names.add(self.anchor["target"])
+                if any(row["name"] in names for row in discover_active_simulations(page)):
+                    raise ValueError("active simulation present")
             rows = self.listing(page)
             if op == "preflight":
                 if not (self.out / "before.json").exists():
@@ -388,10 +397,21 @@ class Trial:
     def listing(self, page):
         page.goto(LIST, wait_until="networkidle")
         ensure_authenticated(page)
-        rows = page.locator("tr.algorithm_list").evaluate_all("""els=>els.map(row=>({
-            name:row.querySelector('a.file_name')?.innerText.trim(),
-            url:row.querySelector('a.file_name')?.href,
-            counts:Array.from(row.cells).slice(4,6).map(c=>c.innerText.trim())}))""")
+        rows = page.locator("tr.algorithm_list").evaluate_all("""els=>els.map(row=>{
+            const titles = [...row.closest('table').querySelectorAll('thead th,thead td')]
+                .map(cell => cell.innerText.trim());
+            const count = title => {
+                const i = titles.indexOf(title);
+                return i >= 0 && i === titles.lastIndexOf(title) ? row.cells[i]?.innerText.trim() : null;
+            };
+            return {
+                name:row.querySelector('a.file_name')?.innerText.trim(),
+                url:row.querySelector('a.file_name')?.href,
+                builds:row.querySelector('a[href*="/algorithm/backtest/buildList?"]')?.href,
+                counts:[count('历史编译运行'),count('历史回测')]};
+        })""")
+        if any(not (n or "").isdecimal() for row in rows for n in row["counts"]):
+            raise ValueError("strategy table changed")
         if not rows or any(not r["name"] for r in rows):
             raise ValueError("account_mismatch")
         return rows
@@ -446,6 +466,8 @@ class Trial:
             name = self.name
         history = self.fixed_history(page, name)
         row = fixed.editor_row(rows, name, history)
+        self.build_count = int(row["counts"][0])
+        self.build_url = row.get("builds")
         previous = self.state["previous"] if self.state else self.anchor
         if (
             not self.state
@@ -521,6 +543,8 @@ class Trial:
             and doc != read(self.out / "template.json")
         ):
             raise ValueError("editor changed")
+        if op == "upload" and not run_stage.authorize_upload(self, page):
+            return
         self.snapshot = history
         self.saved_settings = doc["settings"]
         if op in ("compile","compile-status","compile-close","submit"):
@@ -535,7 +559,7 @@ class Trial:
             if op == "compile":
                 return run_stage.compile_run(self,page)
             review = run_stage.require_review(self,page)
-            self.budget = run_stage.estimate(self,page,self.form["settings"],review)
+            self.budget = run_stage.stage_budget(self,page,self.form["settings"],review)
             if not run_stage.approved(self,self.budget):
                 return
         return self.apply_operation(page, op, doc)
@@ -771,7 +795,7 @@ class Trial:
             run_stage.recheck_credits(self,page)
             intent["free"]=editor.confirm_free(page)
             review = run_stage.require_review(self,page)
-            report = run_stage.estimate(self,page,self.form["settings"],review)
+            report = run_stage.stage_budget(self,page,self.form["settings"],review)
             if report != self.budget or not run_stage.approved(self,report):
                 raise ValueError("approval changed")
             intent.update(report=report, approval=self.args.approve,

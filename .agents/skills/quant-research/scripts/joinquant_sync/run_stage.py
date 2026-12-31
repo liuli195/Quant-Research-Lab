@@ -23,15 +23,23 @@ def positive(value):
 def estimate(job, page, settings, review=None):
     """The caller supplies a comparable measurement, not a strategy-specific constant."""
     args = job.args
-    minutes = args.estimate_minutes
-    if not positive(minutes) or not (args.basis or "").strip():
-        raise ValueError("estimate minutes and basis required")
-    limit = None
-    if args.operation == "compile":
-        editor.compile_control(page)
-        limit = args.max_seconds
+    extra = {}
+    if args.operation == "upload":
+        if not positive(args.compile_minutes) or not positive(args.estimate_minutes):
+            raise ValueError("compile and formal estimate minutes required")
+        limit = 5 if args.max_seconds is None else args.max_seconds
         if not positive(limit) or limit > 5:
             raise ValueError("compile performance limit required")
+        minutes = args.compile_minutes + args.estimate_minutes
+        extra = dict(compile_minutes=args.compile_minutes, formal_minutes=args.estimate_minutes,
+                     short=editor.short_settings(settings, today()), builds=job.build_count)
+    else:
+        minutes = args.estimate_minutes
+        limit = args.max_seconds if args.operation == "compile" else None
+    if not positive(minutes) or not (args.basis or "").strip():
+        raise ValueError("estimate minutes and basis required")
+    if args.operation == "compile":
+        editor.compile_control(page)
         usage = editor.quota(page)
     else:
         usage = editor.confirm_free(page)["quota"]
@@ -52,6 +60,7 @@ def estimate(job, page, settings, review=None):
         warning=after < 10,
         max_seconds=limit,
         review=review,
+        **extra,
         **usage,
     )
     if after < 0:
@@ -60,7 +69,75 @@ def estimate(job, page, settings, review=None):
     return report
 
 
+def experiment_path(job):
+    return job.slot / (job.token + ".experiment.json")
+
+
+def authorize_upload(job, page):
+    path = experiment_path(job)
+    if path.exists():
+        stage_budget(job, page, job.form["settings"])
+        return True
+    report = estimate(job, page, job.form["settings"])
+    if not approved(job, report):
+        return False
+    fixed.evidence(path, read(job.slot / (job.token + ".preview.json")))
+    return True
+
+
+def stage_budget(job, page, settings, review=None):
+    """Recheck the approved envelope without granting another run or changing inputs."""
+    path = experiment_path(job)
+    args = job.args
+    if not path.exists():
+        # A previously submitted compile carries no consent for a formal submission.
+        if args.operation == "submit" and "builds" not in read(job.compile_intent):
+            return estimate(job, page, settings, review)
+        raise ValueError("experiment approval required")
+    grant = read(path)
+    original = grant["report"]
+    approval = fingerprint(grant)
+    if grant != read(job.slot / (job.token + ".preview.json")):
+        raise ValueError("experiment approval evidence changed")
+    if args.operation == "submit" and read(job.compile_intent)["approval"] != approval:
+        raise ValueError("compile approval changed")
+    stage = args.operation
+    expected = original["short"] if stage == "compile" else original["settings"]
+    minutes = original["formal_minutes"] if stage == "submit" else (
+        original["compile_minutes"] if stage == "compile" else original["estimate"])
+    if (original["stage"] != "upload" or original["date"] != today().isoformat()
+            or original["binding"] != job.submission_binding()
+            or original["target"] != job.name or original["run"] != args.run
+            or original["form"] != fingerprint(job.form) or expected != settings
+            or original["credits"] != job.credits
+            or original["builds"] + int(stage == "submit") != job.build_count
+            or args.approve not in (None, approval)
+            or args.estimate_minutes not in (None, original["formal_minutes"] if stage=="upload" else minutes)
+            or args.basis not in (None, original["basis"])
+            or getattr(args,"compile_minutes",None) not in (None, original["compile_minutes"])
+            or getattr(args,"max_seconds",None) not in (None, original["max_seconds"])):
+        raise ValueError("experiment approval changed")
+    if stage == "upload":
+        args.compile_minutes = original["compile_minutes"]
+        args.estimate_minutes = original["formal_minutes"]
+    else:
+        args.estimate_minutes = minutes
+    args.approve = approval
+    args.basis = original["basis"]
+    args.max_seconds = original["max_seconds"]
+    report = estimate(job, page, settings, review)
+    delta = report["used"] - original["used"]
+    if (report["limit"] != original["limit"] or delta < 0 or
+            (stage != "submit" and delta != 0) or
+            (stage == "submit" and delta > original["compile_minutes"] + 1e-9) or
+            (stage == "compile" and report["remaining"] < original["estimate"])):
+        raise ValueError("experiment approval budget changed")
+    return report
+
+
 def approved(job, report):
+    if report["stage"] != "upload" and experiment_path(job).exists():
+        return job.args.approve == fingerprint(read(experiment_path(job)))
     # Single short-lived snapshot, replaced on each new preview. No quota ledger.
     path = job.slot / (job.token + ".preview.json")
     if not job.args.approve:
@@ -95,7 +172,7 @@ def recheck_credits(job, page):
 
 def compile_run(job, page):
     settings = editor.short_settings(job.form["settings"], today())
-    report = estimate(job, page, settings)
+    report = stage_budget(job, page, settings)
     if not approved(job, report):
         return
     if editor.compile_state(page)["running"]:
@@ -109,11 +186,12 @@ def compile_run(job, page):
         before = job.recheck_slot(page, actual)
         job.check_logs(page)
         recheck_credits(job, page)
-        if estimate(job, page, settings) != report or not approved(job, report):
+        if stage_budget(job, page, settings) != report or not approved(job, report):
             raise ValueError("approval changed")
         intent = dict(
             report=report,
             before=before,
+            builds=job.build_count,
             approval=job.args.approve,
             owner=fingerprint(read(job.out / "compile-ownership.json")),
         )
@@ -134,7 +212,10 @@ def compile_run(job, page):
 
 def errors(result):
     return bool(
-        result["errors"] or re.search(r"\bERROR\b|Traceback", result["log"] or "", re.I)
+        result["errors"] or re.search(
+            r"\bERROR\b|Traceback|\bCRITICAL\b",
+            re.sub(r"\berror=\s*(?=\))", "", result["log"] or ""), re.I
+        )
     )
 
 
@@ -234,16 +315,60 @@ def compilation_history(job, page, intent, rows):
     return added
 
 
-def assess(perf, minutes, limit):
-    # Keep the platform quota delta distinct from the strategy clock.
-    charged = round(minutes * 60, 6)
-    elapsed = max(
-        perf["seconds"], charged, max(pair[1] for pair in perf["timings"].values())
-    )
+def build_record(job, page, intent):
+    """Only the single new compilation of the exact artifact can supply its clock."""
+    from .browser import ensure_authenticated
+
+    if (job.build_count != intent.get("builds", 0) + 1 or not re.fullmatch(
+            r"https://www[.]joinquant[.]com/algorithm/backtest/buildList\?algorithmId=[a-fA-F0-9]{32}",
+            job.build_url or "")):
+        raise ValueError("unexpected compile history count or link")
+    probe = page.context.new_page()
+    try:
+        probe.goto(job.build_url, wait_until="networkidle")
+        ensure_authenticated(probe)
+        total = re.search(r"共有\s*(\d+)\s*个编译运行", probe.locator("body").inner_text())
+        if not total or int(total[1]) != job.build_count:
+            raise ValueError("ambiguous compile history")
+        rows = probe.locator("tr.backtest-tr")
+        items = rows.evaluate_all("""els=>els.map(row=>{
+            const keys = [...row.closest('table').rows[0].cells].map(c=>c.innerText.trim());
+            const field = k => keys.indexOf(k) === keys.lastIndexOf(k)
+                ? row.cells[keys.indexOf(k)]?.innerText.trim() : null;
+            return ['名称','创建时间','时间范围','编译用时','状态'].map(field);
+        })""")
+        cfg = intent["report"]["settings"]
+        for i, (name, created, dates, duration, status) in enumerate(items):
+            created = " ".join(created.split())
+            if (name != job.name or not created.startswith(intent["report"]["date"] + " ")
+                    or re.findall(r"\d{4}-\d{2}-\d{2}", dates) != [cfg["start_date"],cfg["end_date"]]):
+                continue
+            rows.nth(i).locator("a.view-code-button").click()
+            probe.wait_for_function("""()=>window.ace && document.getElementById('code-view')
+                && window.ace.edit('code-view').getValue().length > 0""", timeout=12000)
+            code = probe.evaluate("()=>window.ace.edit('code-view').getValue()")
+            if code.replace("\r\n","\n").strip() != job.form["code"].strip():
+                probe.locator(".code-dialog:visible .close").first.click()
+                probe.locator(".code-dialog:visible").wait_for(state="hidden")
+                continue
+            match = re.fullmatch(r"(?:(\d+)时)?(\d+)分([0-5]?\d)秒", duration)
+            if status not in ("完成","失败") or not match:
+                raise ValueError("compile status or clock missing")
+            h,m,s = map(int, match.groups("0"))
+            return dict(created=created, seconds=h*3600+m*60+s, status=status)
+        raise ValueError("matching compile history missing")
+    finally:
+        probe.close()
+
+
+def assess(perf, minutes, limit, platform_seconds):
+    elapsed = max(perf["seconds"], platform_seconds,
+                  max(pair[1] for pair in perf["timings"].values()))
     decision = "stop" if elapsed > limit else "investigate" if elapsed > 3 else "review"
     return dict(
         decision=decision,
-        charged_seconds=charged,
+        platform_seconds=platform_seconds,
+        charged_seconds=round(minutes * 60, 6),
         slowest=max(perf["timings"], key=lambda key: perf["timings"][key][1]),
     )
 
@@ -271,13 +396,16 @@ def compile_receipt(job, page, rows):
     result = read(path)
     if result["running"] or result["errors"] is None or result["log"] is None:
         raise ValueError("compile evidence incomplete")
-    raw = job.check_logs(page, completed=True)
     usage = editor.quota(page)
+    if job.args.operation == "compile-status":
+        # The editor auto-saves on idle. Leave it before reading files/history.
+        page.goto("about:blank")
+    raw = job.check_logs(page, completed=True)
     if (
         report["date"] != today().isoformat()
         or report["limit"] != usage["limit"]
         or job.credits != report["credits"]
-        or usage["used"] <= report["used"]
+        or usage["used"] < report["used"]
     ):
         raise ValueError("compile fee unsettled or changed")
     receipt = dict(
@@ -295,10 +423,12 @@ def compile_receipt(job, page, rows):
         partial = json.loads(raw.splitlines()[-1]).get("event") != "run_end"
         performance(raw, job, report["settings"], partial=partial)
     perf = performance(raw, job, report["settings"]) if complete else None
+    if perf is not None:
+        receipt["build"] = build_record(job, page, intent)
     if added and added["status"] == "failed":
         receipt["failed_row"] = added["created_at"]
         receipt["failure"] = "compile error"
-    elif errors(result):
+    elif errors(result) or receipt.get("build", {}).get("status") == "失败":
         receipt["failure"] = "compile error"
         if not added and marker not in result["log"]:
             job.log(pending_termination=True, evidence=receipt)
@@ -308,7 +438,7 @@ def compile_receipt(job, page, rows):
     else:
         receipt["performance"] = perf
         receipt.update(
-            assess(perf, usage["used"] - report["used"], report["max_seconds"])
+            assess(perf, usage["used"] - report["used"], report["max_seconds"], receipt["build"]["seconds"])
         )
         if receipt["decision"] == "stop":
             receipt["failure"] = "compile performance exceeded"
@@ -337,6 +467,7 @@ def status(job, page, rows, doc):
         review=key,
         decision=receipt.get("decision", "stop"),
         slowest=receipt.get("slowest"),
+        platform_seconds=receipt.get("platform_seconds"),
         charged_seconds=receipt.get("charged_seconds"),
         performance=receipt.get("performance"),
         actual_minutes=receipt["usage"]["used"] - intent["report"]["used"],
