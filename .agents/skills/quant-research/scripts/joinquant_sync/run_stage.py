@@ -25,6 +25,9 @@ def estimate(job, page, settings, review=None, *, creating=False):
     """The caller supplies a comparable measurement, not a strategy-specific constant."""
     args = job.args
     extra = {}
+    if hasattr(args, "public_backup"):
+        extra["permissions"] = dict(create=args.new_position, publish=args.public_backup,
+                                    clean=args.exclusive_clean)
     if args.operation == "upload":
         if not positive(args.compile_minutes) or not positive(args.estimate_minutes):
             raise ValueError("compile and formal estimate minutes required")
@@ -32,7 +35,7 @@ def estimate(job, page, settings, review=None, *, creating=False):
         if not positive(limit) or limit > 5:
             raise ValueError("compile performance limit required")
         minutes = float(Decimal(str(args.compile_minutes)) + Decimal(str(args.estimate_minutes)))
-        extra = dict(compile_minutes=args.compile_minutes, formal_minutes=args.estimate_minutes,
+        extra.update(compile_minutes=args.compile_minutes, formal_minutes=args.estimate_minutes,
                      short=editor.short_settings(settings, today()), builds=job.build_count)
     else:
         minutes = args.estimate_minutes

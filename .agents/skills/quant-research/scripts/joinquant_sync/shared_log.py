@@ -224,6 +224,12 @@ def checked_rates(account, day, start):
 
 
 def restore_daily(raw, active=False):
+    # The command and research modules import this file under two package names.
+    from scripts.joinquant_sync.run_cache import restore
+    return restore(raw, active, _restore_daily)
+
+
+def _restore_daily(raw, active=False):
     rows = [json.loads(x) for x in raw.splitlines()]
     first, last = rows[0], rows[-1]
     running = active and last["event"] != "run_end"

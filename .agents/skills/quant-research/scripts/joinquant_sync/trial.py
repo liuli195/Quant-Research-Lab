@@ -981,6 +981,8 @@ class Trial:
                 run_stage.check_pair(self, intent, short)
                 if getattr(self, "log_seal", None):
                     fixed.evidence(self.out / "log-seal.json", self.log_seal)
+        if "experiment" in plan:
+            proof["experiment"] = fingerprint(plan["experiment"])
         proof.update(target=self.name,ordinal=item["page_ordinal"],receipt=receipt,offline=False,
             executed_sha256=executed,receipt_binding=saved["binding"])
         if self.shared:

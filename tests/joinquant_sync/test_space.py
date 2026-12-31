@@ -579,3 +579,67 @@ def test_disk_usage_ignores_visible_memory(monkeypatch, values, expected):
     frame.locator.return_value.all_text_contents.return_value = values
     assert space.ExclusiveFiles(frame).quota_display() == expected
     frame.locator.assert_called_once_with("#show-disk-usage")
+
+
+def test_one_restore_for_entire_experiment(completed, monkeypatch):
+    from joinquant_sync import space
+    c = completed
+    monkeypatch.setattr(backup, "main_commit", lambda:"1"*40)
+    monkeypatch.setattr(backup, "verify", lambda f, **kw:dict(c.verify(f, **kw), files={}))
+    def execute():
+        return space.clean_run(c.profile, c.folder, fixed.read(c.proof), [], "1"*40)
+    result = execute()
+    assert c.calls == ["trash", "purge"] and len(c.checks) == 1
+    assert result["files"][0]["status"] == "purged"
+    execute()
+    assert len(c.checks) == 1 and c.calls == ["trash", "purge"]
+    c.store.result = dict(location="source", file=c.version)
+    with pytest.raises(ValueError):
+        execute()
+    assert c.calls == ["trash", "purge"]
+
+
+@pytest.mark.parametrize("failure", ["changed", "interrupted", "unknown", "unlisted"])
+def test_frozen_cleanup_honors_inventory_and_recovery(completed, monkeypatch, failure):
+    from joinquant_sync import space
+    c = completed
+    commit = "1"*40
+    monkeypatch.setattr(backup, "verify", lambda f, **kw:dict(c.verify(f, **kw), files={}))
+    monkeypatch.setattr(backup, "main_commit", lambda:commit)
+    def run():
+        return space.clean_run(c.profile, c.folder, fixed.read(c.proof), [], commit)
+    if failure == "changed":
+        monkeypatch.setattr(backup, "main_commit", lambda:"2"*40)
+    elif failure == "unlisted":
+        (c.folder/"exports").mkdir()
+        (c.folder/"exports"/"stray").touch()
+    else:
+        c.store.loss = "trash" if failure == "interrupted" else "purge"
+    with pytest.raises((ValueError, TimeoutError)):
+        run()
+    if failure == "interrupted":
+        assert c.calls == ["trash"]
+        c.store.loss = None
+        assert run()["files"][0]["status"] == "purged"
+        assert c.calls == ["trash", "purge"] and len(c.checks)==2
+    elif failure == "unknown":
+        with pytest.raises(ValueError, match="unconfirmed purge"):
+            run()
+        assert c.calls == ["trash", "purge"]
+    else:
+        assert not c.calls
+
+
+def test_reuse_across_imports_and_reject_changed_log(monkeypatch):
+    from joinquant_sync import shared_log
+    from scripts.joinquant_sync import shared_log as other, run_cache
+    def rebuild(*args):
+        return {"orders":[1]}
+    monkeypatch.setattr(shared_log, "_restore_daily", rebuild)
+    payload = b'{"audit_token":"only","run_type":"full_backtest"}'
+    with run_cache.one_run("only") as stats:
+        shared_log.restore_daily(payload)["orders"].clear()
+        assert other.restore_daily(payload)["orders"] == [1]
+        with pytest.raises(ValueError, match="changed"):
+            other.restore_daily(payload+b" ")
+        assert stats["count"] == stats["hits"] == 1

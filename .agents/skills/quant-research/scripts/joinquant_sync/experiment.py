@@ -10,6 +10,10 @@ from .rehearsal import fingerprint, read
 def options(parser):
     parser.add_argument("--target", required=True)
     parser.add_argument("--new-position", action="store_true")
+    parser.add_argument("--repository", type=Path)
+    parser.add_argument("--public-backup", action="store_true")
+    parser.add_argument("--pr-flow", type=Path)
+    parser.add_argument("--exclusive-clean", action="store_true")
     parser.add_argument("--anchor", type=Path)
     parser.add_argument("--live", action="store_true")
     parser.add_argument("--compile-minutes", type=float)
@@ -29,8 +33,16 @@ def prepare(job, args, profile):
     if (not args.project or not args.target.startswith("【测试】")
             or not args.target[4:].strip() or (args.anchor and args.new_position)):
         raise ValueError("project and test target required")
+    if args.exclusive_clean and not args.public_backup:
+        raise ValueError("exclusive cleanup requires public backup")
+    if args.public_backup and not (args.repository and args.pr_flow and args.pr_flow.is_file()):
+        raise ValueError("dedicated repository and PR Flow required")
     path = job.out / "plan.json"
     scope = dict(name=args.target, new_position=args.new_position,
+                 repository=str(args.repository.resolve()) if args.repository else None,
+                 publish=args.public_backup, clean=args.exclusive_clean,
+                 flow=str(args.pr_flow.resolve()) if args.pr_flow else None,
+                 flow_sha=fingerprint(args.pr_flow.read_text("utf8")) if args.public_backup else None,
                  anchor=fingerprint(read(args.anchor)) if args.anchor else None)
     if not path.exists():
         request = Namespace(**vars(args))
@@ -57,11 +69,27 @@ def execute(job, args, profile):
         return 2
     if not args.live:
         return
+    if args.public_backup:
+        from .publication import check_repository, git
+        repo = args.repository.resolve()
+        check_repository(repo)
+        if not (job.out/"archive-base.json").exists() and (
+                git(repo, "branch", "--show-current") or git(repo, "status", "--porcelain")):
+            raise ValueError("dedicated clean detached archive worktree required")
     if not (job.out / "binding.json").exists():
         stage(job, args, profile, "bootstrap" if args.new_position else "bind")
         if not (job.out / "binding.json").exists():
             return
-    return advance(job, args, profile)
+    from scripts.joinquant_sync.run_cache import one_run
+    from . import publication
+    plan = read(job.out/"plan.json")
+    with one_run(plan["token"]) as stats:
+        try:
+            proof = advance(job, args, profile)
+            if proof:
+                publication.archive_run(job, args, profile, proof)
+        finally:
+            job.log(replays=stats["count"], reused=stats["hits"], digest=stats.get("digest"))
 
 
 def stage(job, args, profile, op):
@@ -70,8 +98,10 @@ def stage(job, args, profile, op):
     if op == "compile":
         request.estimate_minutes = args.compile_minutes
     step = type(job)(job.out)
+    started = time.monotonic()
     if step.execute(request, profile):
         raise ValueError("stage stopped: " + op)
+    job.log(stage=op, seconds=time.monotonic() - started)
     return step
 
 
@@ -224,6 +254,8 @@ def advance(job, args, profile):
         stage(job, args, profile, "collect")
     proof = read(job.out / "execution.json")
     if (not seal.is_file() or read(seal) != fingerprint(proof) or proof["token"] != plan["token"]
+            or proof.get("experiment") != fingerprint(plan["experiment"])
             or proof["run"] != args.run or proof["target"] != args.target or proof["offline"] is not False):
         raise ValueError("unconfirmed execution")
     job.log(collected=args.run)
+    return proof

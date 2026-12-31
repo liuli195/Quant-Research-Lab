@@ -193,7 +193,7 @@ def test_resume_experiment_preserves_stage_identity(tmp_path, monkeypatch):
     from joinquant_sync.rehearsal import fingerprint
     from types import SimpleNamespace
 
-    plan = dict(account="owner", token="once", baseline=dict(project_id="example"))
+    plan = dict(account="owner", token="once", experiment={}, baseline=dict(project_id="example"))
     fixed.evidence(tmp_path/"plan.json", plan)
     args = Namespace(review=None, run="example", target="sample")
     profile = lambda: tmp_path/"browser"
@@ -209,7 +209,7 @@ def test_resume_experiment_preserves_stage_identity(tmp_path, monkeypatch):
         elif op == "compile-status":
             fixed.evidence(tmp_path/"compile-checked.json", dict(decision="review",performance={}))
         elif op == "collect":
-            proof = dict(token="once", run="example", target="sample", offline=False)
+            proof = dict(token="once", run="example", target="sample", offline=False, experiment=fingerprint({}))
             fixed.evidence(tmp_path/"execution.json", proof)
             fixed.evidence(slot/"once.collected.json", fingerprint(proof))
         return SimpleNamespace(completed=True)
@@ -388,3 +388,13 @@ def test_expired_approval_covers_remaining_operations(tmp_path, monkeypatch):
         now[0] += 620
         with pytest.raises(ValueError, match="renewal|supplement"):
             perform("submit")
+
+
+def test_experiment_backup_authority_is_explicit(tmp_path):
+    home = cash_project(tmp_path)
+    experiment(home, "parameters.fast=[5]", new=True)
+    result = cli(tmp_path, "backtest", "experiment", "--run", "exercise", "--account", "offline",
+            "--study", "compare", "--project", home/"deployment.json", "--scenario",
+            tmp_path/"selection.json", "--target", "【测试】sample", "--new-position",
+            "--exclusive-clean", status=2)
+    assert "public backup" in result["reason"]

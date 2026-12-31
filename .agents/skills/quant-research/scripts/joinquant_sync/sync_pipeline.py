@@ -1821,6 +1821,7 @@ def sync_selected_backtest(
                 for sample in retained:
                     keep_export(slot, folder, proof, sample["export_owner"],
                                 sample["raw"], sample["attribution"])
+                result["owned_exports"] = [sample["export_owner"]["path"] for sample in retained]
         return result
 
 
@@ -2054,6 +2055,9 @@ def _sync_backtest(page, repository, strategy_name, target_selector, attribution
         actual = dict(bundle=research["bundle"], attribution=research["attribution"])
         if _research_remote_fingerprint(actual) != proof["history"]["facts"]:
             raise IntegrityError("trial result changed")
+        if proof.get("experiment") and not all(
+                sample.get("export_owner") for sample in (research_before, research_after)):
+            raise IntegrityError("missing export owner")
         retained.extend(sample for sample in (research_before, research_after)
                         if sample.get("export_owner"))
     remote_fingerprint = _canonical_sha256(
