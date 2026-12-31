@@ -287,7 +287,12 @@ class Trial:
                 self.log(strategies=len(rows))
             elif op == "bootstrap":
                 from .experiment import bootstrap
+                existing = tuple(context.pages)
                 bootstrap(self, page, rows)
+                # A template editor left open can auto-save over the next upload.
+                for tab in tuple(context.pages):
+                    if tab not in existing:
+                        tab.close()
             elif self.slot:
                 if op in ("status","collect"):
                     self.rows=rows

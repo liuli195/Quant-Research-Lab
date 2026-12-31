@@ -24,7 +24,7 @@ def check_export(proof, owner, raw, audit):
     from .sync_pipeline import _research_remote_fingerprint
 
     if (
-        not owner["ino"]
+        owner.get("dev") is None or not owner.get("ctime") or not owner["ino"]
         or owner["size"] != len(raw)
         or owner["sha256"] != backup.digest(raw)
         or _research_remote_fingerprint(dict(bundle=json.loads(raw), attribution=audit))
@@ -176,6 +176,17 @@ def verified_export(slot, proof, folder, export, workspace, audit):
     return journal, extra
 
 
+def terminal_version(run):
+    info, original = run["archive"], run["ownership"]["file"]
+    version = dict(original, size=info["bytes"], sha256=info["sha256"])
+    seal = run.get("seal")
+    if (not seal or not seal.get("ctime") or not original.get("ino")
+            or original.get("dev") is None or original["size"] != 0
+            or any(seal.get(k) != version[k] for k in ("dev", "ino", "size"))):
+        raise ValueError("missing or invalid terminal file stamp")
+    return dict(version, ctime=seal["ctime"])
+
+
 def eligible(slot, proof, folder, export, *, inspected=None):
     token = proof["token"]
     directory = root(slot, token)
@@ -207,19 +218,11 @@ def eligible(slot, proof, folder, export, *, inspected=None):
         raise ValueError("not an exclusive completed test run")
     if any(path.exists() for path in cleanup.paths(folder)):
         raise ValueError("existing legacy cleanup")
-    version = dict(owner["file"], size=info["bytes"], sha256=info["sha256"])
-    if export is None:
-        seal = run.get("seal")
-        if (
-            not seal
-            or not seal.get("ctime")
-            or any(seal[k] != version[k] for k in ("dev", "ino", "size"))
-        ):
-            raise ValueError("missing or invalid terminal file stamp")
-        version["ctime"] = seal["ctime"]
     journal = directory / "log"
     extra = None
-    if export is not None:
+    if export is None:
+        version = terminal_version(run)
+    else:
         journal, extra = verified_export(slot, proof, folder, export, owner["space"], audit)
         source, version = export, extra
     if journal.resolve() != journal or journal.is_symlink():

@@ -221,11 +221,15 @@ def test_experiment_reuses_connection_but_rechecks_account(tmp_path, monkeypatch
     def offline(*args, **kwargs):
         events.append("open")
         try:
-            yield SimpleNamespace(pages=[Mock()])
+            yield SimpleNamespace(pages=[Mock(), Mock()])
         finally:
             events.append("close")
 
     def bind(job, page, rows):
+        job.session.context.pages.extend([
+            Mock(close=lambda: events.append("editor")),
+            Mock(close=lambda: events.append("list")),
+        ])
         fixed.checkpoint(job, dict(pending=job.token, name=job.name))
         fixed.evidence(job.out/"binding.json", dict(name=job.name, fixed=True,
                        identity=fixed.fingerprint([job.token,job.name])))
@@ -240,7 +244,7 @@ def test_experiment_reuses_connection_but_rechecks_account(tmp_path, monkeypatch
             "--study","compare","--project",str(home/"deployment.json"),"--scenario",
             str(tmp_path/"selection.json"),"--target","【测试】sample","--new-position","--live"]
     assert jq_sync.main(args) == 0
-    assert events == ["open","offline","offline","preview","close"]
+    assert events == ["open","offline","editor","list","offline","preview","close"]
     events.clear()
     assert jq_sync.main(args) == 0
     assert events == ["open","offline","preview","close"]
@@ -290,7 +294,7 @@ def test_local_receipt_before_release(tmp_path, monkeypatch, capsys):
     fixed.evidence(slot/"state.json",dict(name=name,pending=token))
     exports = ["jq_auto_exports/archive_sync_"+c*32+".json" for c in "ab"]
     for index, path in enumerate(exports):
-        owner = dict(ino=index+1,path=path,space="test",size=len(data),sha256=backup.digest(data))
+        owner = dict(dev=1,ctime=4,ino=index+1,path=path,space="test",size=len(data),sha256=backup.digest(data))
         space.keep_export(slot,folder,proof,owner,data,audit)
         if not index:
             fixed.evidence(out/"research.json",dict(export=path,export_owner=owner))
@@ -298,14 +302,15 @@ def test_local_receipt_before_release(tmp_path, monkeypatch, capsys):
                                                  owned_exports=exports[1:]))
     fixed.evidence(out/"sync.json",dict(token=token,folder=str(folder),exports=exports))
     (folder/"manifest.json").write_bytes(b"{}")
-    info = dict(object=backup.relative(folder),source=token+".jsonl",manifest=backup.digest(b"{}"))
+    info = dict(object=backup.relative(folder),source=token+".jsonl",manifest=backup.digest(b"{}"),
+                bytes=len(audit),sha256=backup.digest(audit))
     monkeypatch.setattr(backup, "inspect", lambda _: (info,audit,["manifest.json"]))
 
     def finished(job, repository):
-        record = dict(archive=info,history="binding",finished=True,ownership=dict(space="test"),
+        record = dict(archive=info,history="binding",finished=True,
+                      ownership=dict(space="test",file=dict(dev=1,ino=8,size=0)),
                       account=account,strategy=name)
-        fixed.evidence(out/"archived.json",record)
-        fixed.evidence(slot/(token+".json"),record)
+        fixed.save_completion(job, record)
         return dict(name=name,pending=None)
 
     monkeypatch.setattr(fixed, "finish", finished)
@@ -313,6 +318,13 @@ def test_local_receipt_before_release(tmp_path, monkeypatch, capsys):
             "--project",str(home/"deployment.json"),"--scenario",str(tmp_path/"selection.json"),
             "--target",name,"--new-position","--live"]
     receipt = slot/(token+".local.json")
+    for stamp in [None, dict(dev=1,ino=9,size=len(audit),ctime=1)]:
+        if stamp:
+            fixed.atomic_save(out/"log-seal.json",stamp)
+        assert jq_sync.main(args) == 2
+        assert not (out/"archived.json").exists() and not receipt.exists()
+        assert fixed.read(slot/"state.json")["pending"] == token
+    fixed.atomic_save(out/"log-seal.json",dict(dev=1,ino=8,size=len(audit),ctime=1))
     receipt.mkdir()
     assert jq_sync.main(args) == 2
     assert fixed.read(slot/"state.json")["pending"] == token

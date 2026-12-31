@@ -182,6 +182,7 @@ def seal_local(job, plan, repository, *, resume=False):
     capture = read(job.out/"research.json")
     exports = [capture["export"], *synced["owned_exports"]]
     record = read(slot/(token+".json"))
+    space.terminal_version(record)
     if (folder.resolve() != folder or synced["folder"] != str(folder)
             or not synced["owned_exports"] or synced["proof"] != fingerprint(proof)
             or read(slot/(token+".collected.json")) != synced["proof"]
