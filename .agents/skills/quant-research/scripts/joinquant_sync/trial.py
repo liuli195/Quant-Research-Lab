@@ -34,10 +34,13 @@ def register(commands):
     finish.add_argument("--run",required=True)
     finish.add_argument("--target",required=True)
     finish.add_argument("--repository",type=Path,required=True)
-    for op in ("prepare", "rehearse", *REMOTE):
+    for op in ("prepare", "experiment", "rehearse", *REMOTE):
         a = sub.add_parser(op)
         a.add_argument("--run", required=True)
-        if op == "prepare":
+        if op in ("prepare", "experiment"):
+            if op == "experiment":
+                from .experiment import options
+                options(a)
             source = a.add_mutually_exclusive_group(required=True)
             source.add_argument("--archive", type=Path)
             source.add_argument("--project", type=Path)
@@ -79,10 +82,13 @@ def run(args, profile):
         out = rehearsal.LOCAL / ("backtest-" + args.run)
         if out.resolve() != out.absolute() or (out / ".sync.lock").is_symlink():
             raise ValueError("unsafe_run_path")
-        if args.operation != "prepare" and not (out / "plan.json").is_file():
+        if args.operation not in ("prepare", "experiment") and not (out / "plan.json").is_file():
             raise ValueError("prepare_required")
         with object_lock(out):
             job = Trial(out)
+            if args.operation == "experiment":
+                from .experiment import execute
+                return execute(job, args, profile) or 0
             return job.execute(args, profile) or 0
         return 0
     except Exception as exc:
@@ -161,6 +167,7 @@ class Trial:
                 "plan.json",
                 dict(
                     checks=checks, run=args.run,
+                    **(dict(experiment=args.experiment) if hasattr(args,"experiment") else {}),
                     study=args.study,
                     account=args.account,
                     archive=str(args.archive.resolve()) if args.archive else None,
@@ -174,6 +181,8 @@ class Trial:
             )
             self.log(
                 prepared=args.run, checks=checks,
+                **(dict(offline=True, new_position=args.new_position)
+                   if hasattr(args, "new_position") else {}),
                 condition=condition,
                 settings=form["settings"],
                 marker=fingerprint(form),
@@ -219,7 +228,7 @@ class Trial:
             raise ValueError("account_mismatch")
         if op=="create" and self.shared:
             raise ValueError("project requires fixed test strategy")
-        if op not in ("preflight", "create","bind"):
+        if op not in ("preflight", "create","bind","bootstrap"):
             if (
                 op in ("submit", "upload")
                 and (self.out / "submit-intent.json").exists()
@@ -235,7 +244,7 @@ class Trial:
                 return fixed.dispatch(self,args,plan,profile())
         if op == "create" and (self.out / "create-intent.json").exists():
             raise ValueError("creation_already_requested")
-        if op=="bind":
+        if op in ("bind","bootstrap"):
             self.requested=args.target
             return fixed.dispatch(self,args,plan,profile())
         if op in ("finish","upload","compile","compile-status","compile-close","submit"):
@@ -261,6 +270,9 @@ class Trial:
                 if not (self.out / "before.json").exists():
                     self.save("before.json", rows)
                 self.log(strategies=len(rows))
+            elif op == "bootstrap":
+                from .experiment import bootstrap
+                bootstrap(self, page, rows)
             elif self.slot:
                 if op in ("status","collect"):
                     self.rows=rows
@@ -331,7 +343,11 @@ class Trial:
         choice = page.get_by_text("股票策略", exact=True).filter(visible=True)
         if choice.count() != 1:
             raise ValueError("no_unique_template")
-        self.save("create-intent.json", dict(time=time.time()))
+        intent = dict(time=time.time())
+        if self.slot:
+            fixed.evidence(self.slot / "creation.json", dict(intent, token=self.token,
+                           target=self.requested, before=fingerprint(before)))
+        self.save("create-intent.json", intent)
         choice.click()
         probe = page.context.new_page()
         for _ in range(6):
@@ -360,6 +376,9 @@ class Trial:
         ]
         if len(tabs) != 1:
             raise ValueError("unconfirmed_created_editor")
+        if self.slot:
+            from .experiment import bind_created
+            return bind_created(self, tabs[0], refreshed)
         self.save("template.json", editor.read_form(tabs[0]))
         self.save("binding.json", dict(name=self.name, identity=fingerprint([self.token,self.name])))
         self.log(target=self.name)
@@ -428,6 +447,21 @@ class Trial:
         from scripts.research import deployment
 
         anchor = self.anchor if self.state is None else self.state["anchor"]
+        if anchor is None:
+            created = read(self.slot / "creation.json")
+            if (created["target"] != name or created["token"] != self.token
+                    or self.state["pending"] != self.token):
+                raise ValueError("missing first-run proof")
+            rows = self.listing(page)
+            matches = [r for r in rows if r["name"] == name]
+            if len(matches) == 1 and matches[0]["counts"][1] == "0":
+                fixed.editor_row(rows, name, [])
+                return []
+            history = discover_history_targets(page, name)
+            fixed.editor_row(rows, name, history)
+            fixed.index(history)
+            fixed.observe(self, history)
+            return history
         history = discover_history_targets(page, name)
         fixed.index(history)
         found = [
@@ -726,7 +760,11 @@ class Trial:
             other.close()
 
     def submission_binding(self):
-        return fingerprint([self.name, self.token, read(self.out/"plan.json")["account"]])
+        plan = read(self.out/"plan.json")
+        fields = [self.name, self.token, plan["account"]]
+        if "experiment" in plan:
+            fields.append(plan["experiment"])
+        return fingerprint(fields)
 
     def write_trial(self, page, op, doc, requests=None):
         expected = self.form
@@ -863,7 +901,8 @@ class Trial:
         )
         if not previous.exists() and item["status"] != "done":
             self.save("target.json", item)
-        if op == "status" and item["status"] != "done":
+        self.completed = item["status"] == "done"
+        if op == "status" and not self.completed:
             return
         if item["status"] != "done":
             raise ValueError("not_completed")
@@ -998,6 +1037,9 @@ class Trial:
             daily = replay((self.out/"audit.jsonl").read_bytes(),
                            detect_attribution_writer(self.form["code"]),
                            settings["start_date"], settings["end_date"], bundle["balances"][-1])
+            if self.writer["shared"].get("JQ_NATIVE_AUDIT") == "cash/1":
+                from .cash_log import reconcile
+                reconcile(daily, bundle)
             self.log(audit="complete",rows=len(daily["results"]))
             return collected if self.slot else None
         audit = validate_attribution(

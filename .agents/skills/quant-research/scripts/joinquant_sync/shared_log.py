@@ -16,7 +16,7 @@ DIRECT_EDITS = {
 }
 
 
-NATIVE_VERSIONS = ("M09/3", "M09/4", "M09/5")
+NATIVE_VERSIONS = ("M09/3", "M09/4", "M09/5", "cash/1")
 
 
 def sha(data):
@@ -229,6 +229,9 @@ def restore_daily(raw, active=False):
     running = active and last["event"] != "run_end"
     if first.get("schema") not in NATIVE_VERSIONS or (not running and last["event"] != "run_end") or not raw.endswith(b"\n"):
         raise ValueError("incomplete daily log")
+    if first["schema"] == "cash/1":
+        from .cash_log import restore
+        return restore(rows, running)
     cfg = json.loads(first["config_json"])
     codes = cfg["universe"]
     initial = cfg["parameters"]["Own"]

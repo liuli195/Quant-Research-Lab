@@ -86,7 +86,8 @@ def observe(job, rows):
     ]
     owners = LinkOwners(job.slot)
     anchor = job.state["anchor"] if job.state else job.anchor
-    owners.claim(anchor["history"], [anchor["receipt"].split("=")[-1]])
+    if anchor:
+        owners.claim(anchor["history"], [anchor["receipt"].split("=")[-1]])
     owners.observe(old)
     owners.save()
     if not job.state:
@@ -383,7 +384,7 @@ def finish(job, repository):
     evidence(job.slot / (job.token + ".json"), record)
     # Keep the last verified source and history for the next use.
     return dict(
-        anchor=job.state["anchor"],
+        anchor=job.state["anchor"] or proof,
         name=job.name,
         previous=proof, defaults=job.state.get("defaults"),
         closed_failures=job.state.get("closed_failures", []),
@@ -446,12 +447,19 @@ def dispatch(job, args, plan, profile):
         job.reservation = job.slot / "runs" / (args.run + ".json")
         if job.reservation.exists() and read(job.reservation) != dict(token=job.token):
             raise ValueError("run already registered; check original status")
-        if args.operation == "bind":
-            anchor = read(args.anchor)
+        if args.operation == "bootstrap":
+            scope = plan.get("experiment", {})
+            if (not scope.get("new_position") or scope["name"] != job.name or job.state
+                    or job.reservation.exists() or (job.out / "binding.json").exists()):
+                raise ValueError("new project required")
+        elif args.operation == "bind":
+            anchor = read(args.anchor) if args.anchor else (job.state or {}).get("anchor")
+            if not anchor:
+                raise ValueError("fixed anchor required")
             if anchor["run"] == args.run or (
                 job.state
-                and job.state["previous"]["run"] == args.run
                 and not job.state["pending"]
+                and (job.state["previous"] or {}).get("run") == args.run
             ):
                 raise ValueError("run already registered; check original status")
             if (

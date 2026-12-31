@@ -1,0 +1,178 @@
+"""Orchestrate one run using the same stage handlers as the individual commands."""
+import time
+from argparse import Namespace
+from pathlib import Path
+
+from . import fixed, backtest_editor as editor
+from .rehearsal import fingerprint, read
+
+
+def options(parser):
+    parser.add_argument("--target", required=True)
+    parser.add_argument("--new-position", action="store_true")
+    parser.add_argument("--anchor", type=Path)
+    parser.add_argument("--live", action="store_true")
+    parser.add_argument("--compile-minutes", type=float)
+    parser.add_argument("--estimate-minutes", type=float)
+    parser.add_argument("--basis")
+    parser.add_argument("--approve")
+    parser.add_argument("--allow-paid", action="store_true")
+    parser.add_argument("--max-seconds", type=float)
+    parser.add_argument("--review")
+    parser.add_argument("--assessment", choices=("pass", "problem"))
+    parser.add_argument("--diagnosis")
+
+
+def prepare(job, args, profile):
+    from scripts.research import deployment
+
+    if (not args.project or not args.target.startswith("【测试】")
+            or not args.target[4:].strip() or (args.anchor and args.new_position)):
+        raise ValueError("project and test target required")
+    path = job.out / "plan.json"
+    scope = dict(name=args.target, new_position=args.new_position,
+                 anchor=fingerprint(read(args.anchor)) if args.anchor else None)
+    if not path.exists():
+        request = Namespace(**vars(args))
+        request.operation = "prepare"
+        request.experiment = scope
+        if job.execute(request, profile):
+            return False
+    else:
+        plan = read(path)
+        source, base, case = deployment.prepare(args.project, args.scenario)
+        base["nonce"] = plan["baseline"]["nonce"]
+        if (plan.get("experiment") != scope or plan["run"] != args.run
+                or plan["study"] != args.study or plan["account"] != args.account
+                or plan["baseline"] != base or plan["source"] != source
+                or plan["scenario"] != case):
+            raise ValueError("experiment scope changed")
+        job.log(prepared=args.run, offline=True, new_position=args.new_position,
+                settings=plan["form"]["settings"], checks=plan["checks"])
+    return True
+
+
+def execute(job, args, profile):
+    if not prepare(job, args, profile):
+        return 2
+    if not args.live:
+        return
+    if not (job.out / "binding.json").exists():
+        stage(job, args, profile, "bootstrap" if args.new_position else "bind")
+        if not (job.out / "binding.json").exists():
+            return
+    return advance(job, args, profile)
+
+
+def stage(job, args, profile, op):
+    request = Namespace(**vars(args))
+    request.operation = op
+    if op == "compile":
+        request.estimate_minutes = args.compile_minutes
+    step = type(job)(job.out)
+    if step.execute(request, profile):
+        raise ValueError("stage stopped: " + op)
+    return step
+
+
+def bootstrap(job, page, rows):
+    from . import run_stage
+
+    if (job.slot / "creation.json").exists() or (job.out / "create-intent.json").exists():
+        raise ValueError("creation pending, inspect original request")
+    if any(r["name"] == job.name for r in rows):
+        raise ValueError("target already exists")
+    job.args.operation = "upload"
+    job.build_count = 0
+    report = run_stage.estimate(job, page, job.form["settings"], creating=True)
+    if not run_stage.approved(job, report):
+        return
+    fixed.evidence(job.out / "before.json", rows)
+    job.create(page, rows)
+
+
+def bind_created(job, page, rows):
+    row = fixed.editor_row(rows, job.name, [])
+    before = read(job.out / "before.json")
+    if (row["counts"] != ["0", "0"] or job.requested == job.name
+            or inventory(rows, job.name) != inventory(before)):
+        raise ValueError("unexpected creation")
+    job.guard(page)
+    editor.stable_editor(page)
+    original = editor.read_form(page)
+    fixed.evidence(job.out / "template.json", original)
+    fixed.evidence(job.slot / "created.json", dict(token=job.token, row=row,
+                   template=fingerprint(original), target=job.requested))
+    title = page.get_by_text(job.name, exact=True).filter(visible=True)
+    if title.count() != 1:
+        raise ValueError("ambiguous strategy title")
+    title.click()
+    field = page.locator("input:visible:focus")
+    if field.count() != 1 or field.input_value() != job.name:
+        raise ValueError("rename field not confirmed")
+    field.fill(job.requested)
+    field.press("Enter")
+    page.get_by_text(job.requested, exact=True).filter(visible=True).wait_for()
+    job.name = job.requested
+    job.guard(page)
+    probe = page.context.new_page()
+    try:
+        current = job.listing(probe)
+        renamed = fixed.editor_row(current, job.name, [])
+        if (renamed["counts"] != ["0", "0"]
+                or inventory(current, job.name) != inventory(before)):
+            raise ValueError("rename changed inventory")
+        job.open_editor(probe, renamed)
+        job.guard(probe)
+        editor.stable_editor(probe)
+        if editor.read_form(probe) != original:
+            raise ValueError("new editor content changed")
+    finally:
+        probe.close()
+    job.reservation.parent.mkdir(exist_ok=True)
+    fixed.evidence(job.reservation, dict(token=job.token))
+    fixed.checkpoint(job, dict(name=job.name, pending=job.token, anchor=None, previous=None,
+                              known_ids=[], history=[], defaults=original["settings"]))
+    fixed.evidence(job.out / "binding.json", dict(name=job.name, fixed=job.slot.name,
+                   identity=fingerprint([job.token, job.name]), template=fingerprint(original)))
+    job.log(bound=job.name, history_count=0)
+
+
+def inventory(rows, skip=None):
+    return sorted((r["name"], r["counts"]) for r in rows if r["name"] != skip)
+
+
+def advance(job, args, profile):
+    plan = read(job.out / "plan.json")
+    slot = fixed.slot_path(profile(), fingerprint(plan["account"]), plan["baseline"]["project_id"])
+    def exists(name):
+        return (job.out / (name + ".json")).is_file()
+    def requested(name):
+        return (slot / (plan["token"] + "." + name + ".json")).is_file()
+    if not exists("execution"):
+        if not requested("submit"):
+            if not requested("compile"):
+                if not exists("readback"):
+                    stage(job, args, profile, "upload")
+                    if not exists("readback"):
+                        return
+                stage(job, args, profile, "compile")
+                if not requested("compile"):
+                    return
+            if not exists("compile-checked"):
+                stage(job, args, profile, "compile-status")
+            checked = read(job.out / "compile-checked.json")
+            if not args.review:
+                job.log(paused="compile-review", review=fingerprint(checked),
+                        decision=checked["decision"], performance=checked["performance"])
+                return
+            stage(job, args, profile, "submit")
+            if not requested("submit"):
+                return
+        deadline = time.monotonic() + 180
+        while not stage(job, args, profile, "status").completed:
+            if time.monotonic() >= deadline:
+                raise TimeoutError("resume pending run by original identifier")
+            time.sleep(3)
+        stage(job, args, profile, "collect")
+    job.log(collected=args.run)

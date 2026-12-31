@@ -1,0 +1,252 @@
+"""The public experiment entry must also work without a browser or account."""
+import json
+import shutil
+
+from test_deploy import ROOT, LOCAL, cli, setup_project
+
+
+def experiment(home, axis, new=False):
+    root = home.parents[3]
+    scenario = root / "selection.json"
+    cli(root, "expand", "--baseline", home / "baseline.json", "--axis", axis,
+        "--select", "case-1", "--out", scenario, entry=LOCAL)
+    args = ["backtest", "experiment", "--run", "exercise", "--account", "offline",
+            "--study", "compare", "--project", home / "deployment.json",
+            "--scenario", scenario, "--target", "【测试】sample"]
+    if new:
+        args.append("--new-position")
+    return cli(root, *args)
+
+
+def test_prepare_existing(tmp_path):
+    home = setup_project(tmp_path)
+    result = experiment(home, "parameters.FacilityLimit=[700000]")
+    assert result["offline"] and result["prepared"] == "exercise"
+    assert not result["new_position"]
+    folder = tmp_path / ".local/backtest-exercise"
+    assert not (folder / "upload.json").exists()
+    assert json.loads((folder / "plan.json").read_bytes())["scenario"]["parameters"]["Own"] == 500000
+
+
+def cash_project(root):
+    (root / ".local").mkdir()
+    home = root / "joinquant/strategies/strategy-900/research"
+    shutil.copytree(ROOT / home.relative_to(root), home)
+    shutil.copytree(ROOT / "joinquant/libraries", root / "joinquant/libraries")
+    cli(root, "study", "question", "--id", "compare", "--strategy", home.parent.name,
+        "--text", "compare", entry=LOCAL)
+    return home
+
+
+def test_prepare_cash(tmp_path):
+    home = cash_project(tmp_path)
+    result = experiment(home, "parameters.fast=[5]", new=True)
+    assert result["new_position"] and result["offline"]
+    assert result["settings"]["capital"] == "100000"
+    assert result["checks"]["audit"]["status"] == "pending"
+    assert result["checks"]["notice"]["status"] == "verified"
+    artifact = tmp_path / ".local/backtest-exercise/strategy.py"
+    source = artifact.read_text(encoding="utf8")
+    assert "M09" not in source and "FacilityLimit" not in source
+
+def test_executable_cash_round_trip(tmp_path, monkeypatch):
+    """Run the exact packaged file with isolated market and account inputs."""
+    import importlib.util
+    from datetime import datetime
+    from types import SimpleNamespace as Obj
+    from joinquant_sync import shared_log, archive
+    import pytest
+
+    experiment(cash_project(tmp_path), "parameters.fast=[5]", new=True)
+    path = tmp_path / ".local/backtest-exercise/strategy.py"
+    monkeypatch.syspath_prepend(str(tmp_path / "joinquant/libraries"))
+    spec = importlib.util.spec_from_file_location("cash_test", path)
+    strategy = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(strategy)
+    code, = strategy.SCENARIO["universe"]
+    cash = Obj(starting_cash=100000, cash=100000, total_value=100000, positions={})
+    params = Obj(type="full_backtest", start_date="2026-07-01", end_date="2026-07-02", frequency="day")
+    ctx = Obj(run_params=params, portfolio=cash, previous_date="2026-06-30",
+              current_dt=datetime(2026, 7, 1, 9, 0))
+    files, orders, trades = {}, {}, {}
+    def append(name, line, append=False):
+        assert append
+        files[name] = files.get(name, "") + line
+
+    def place(symbol, qty):
+        assert (symbol, qty) == (code, 100)
+        orders[7] = Obj(order_id=7, security=code, amount=qty, filled=qty, commission=5, is_buy=True)
+        trades[9] = Obj(order_id=7, security=code, trade_id=9, price=4, amount=qty)
+        cash.cash -= 405
+        cash.total_value -= 5
+        cash.positions[code] = Obj(total_amount=100, price=4, closeable_amount=100)
+        return orders[7]
+
+    prices = [3.] * 20 + [4.]
+    strategy.__dict__.update(g=Obj(), set_option=lambda *a: None, run_daily=lambda *a, **kw: None,
+        read_file=lambda p: files.get(p, ""), write_file=append,
+        attribute_history=lambda *a, **kw: {"close":prices},
+        get_current_data=lambda: {code:Obj(paused=False)}, order=place,
+        get_orders=lambda: orders, get_trades=lambda: trades)
+    strategy.initialize(ctx)
+    for day in (1, 2):
+        ctx.current_dt = datetime(2026,7,day,9,30)
+        strategy.on_open(ctx)
+        ctx.current_dt = datetime(2026,7,day,15,30)
+        strategy.on_close(ctx)
+        orders.clear()
+        trades.clear()
+        ctx.previous_date = "2026-07-01"
+        prices[:] = [4.] * 21
+    strategy.on_strategy_end(ctx)
+    source, = files
+    writer = archive.detect_attribution_writer(path.read_text("utf8"))
+    assert source == writer["path"]
+    def replay(raw):
+        return shared_log.replay(raw, writer, params.start_date, params.end_date,
+                                 {"cash":99595, "total_value":99995})
+    tables = replay(files[source].encode())
+    assert [row["cash"] for row in tables["balances"]] == [99595,99595]
+    assert len(tables["orders"]) == 1 and len(tables["positions"]) == 2
+    assert tables["results"][-1]["returns"] == pytest.approx(-5/100000)
+    from joinquant_sync.cash_log import reconcile
+    platform = dict(
+        results=tables["results"], balances=tables["balances"],
+        positions=[dict(row, amount=100, side="long") for row in tables["positions"]],
+        orders=[dict(time="2026-07-01", security=code, amount=100, filled=100,
+                     side="long", action="open", commission=5, price=4)])
+    reconcile(tables, platform)
+    for key in platform:
+        with pytest.raises(ValueError):
+            reconcile(tables, dict(platform, **{key: platform[key][1:]}))
+    for bad in ("quantity", "filled", "fee"):
+        records = [json.loads(x) for x in files[source].splitlines()]
+        records[1]["orders" if bad != "quantity" else "positions"][0][bad] += 1
+        with pytest.raises(ValueError):
+            replay(b"".join(json.dumps(r).encode()+b"\n" for r in records))
+
+
+def test_saved_experiment_rejects_scope_drift(tmp_path):
+    home = cash_project(tmp_path)
+    experiment(home, "parameters.fast=[5]", new=True)
+    base = ("backtest", "experiment", "--run", "exercise", "--account", "offline",
+            "--study", "compare", "--project", home/"deployment.json", "--scenario",
+            tmp_path/"selection.json", "--target", "【测试】sample")
+    again = cli(tmp_path,*base,"--new-position")
+    assert again["prepared"] == "exercise" and again["new_position"]
+    assert cli(tmp_path,*base,status=2)["reason"] == "experiment scope changed"
+    assert not (tmp_path/".local/backtest-exercise/before.json").exists()
+
+
+
+def test_first_position_preview_then_create_once(tmp_path, monkeypatch, capsys):
+    import jq_sync
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from joinquant_sync import trial
+
+    home = cash_project(tmp_path)
+    experiment(home, "parameters.fast=[5]", new=True)
+    monkeypatch.setenv("QUANT_PROJECT_ROOT", str(tmp_path))
+    monkeypatch.setattr(trial.rehearsal, "LOCAL", tmp_path/".local")
+    monkeypatch.setattr(jq_sync, "_profile_path", lambda *_: tmp_path/"browser")
+    page = Mock()
+    page.context.new_page.return_value = page
+    context = SimpleNamespace(pages=[page])
+    monkeypatch.setattr(trial, "open_authenticated_context", lambda *a, **kw: nullcontext(context))
+    monkeypatch.setattr(trial.Trial, "account", lambda *a: 100)
+    monkeypatch.setattr(trial, "discover_active_simulations", lambda p: [])
+    monkeypatch.setattr(trial.editor, "quota", lambda p: dict(used=5,limit=60,remaining=55))
+    rows = [dict(name="other",counts=["1","2"],url="prior")]
+    monkeypatch.setattr(trial.Trial,"listing",lambda *a:list(rows))
+    choice = page.get_by_text.return_value.filter.return_value
+    choice.count.return_value = 1
+
+    def disconnected():
+        rows.append(dict(name="template", counts=["0","0"],
+                         url=trial.BASE + "/algorithm/index/edit?algorithmId="+"f"*32+"&backtest=0"))
+        raise TimeoutError("after creation")
+    choice.click.side_effect = disconnected
+    def run(*extra):
+        result = jq_sync.main(["backtest","experiment","--run","exercise","--account","offline",
+            "--study","compare","--project",str(home/"deployment.json"),"--scenario",
+            str(tmp_path/"selection.json"),"--target","【测试】sample","--new-position",
+            "--live","--basis","previous","--compile-minutes",".2","--estimate-minutes","1",*extra])
+        return result,[json.loads(x) for x in capsys.readouterr().out.splitlines()]
+    rc, events = run()
+    assert rc == 0, events
+    quote, = [e for e in events if "approval" in e]
+    assert quote["estimated_points"] == 0 and quote["remaining"] == 55
+    assert run("--approve","wrong")[0] == 2
+    assert choice.click.call_count == 0
+    rc,events = run("--approve",quote["approval"])
+    assert rc == 2 and "after creation" in events[-1]["reason"], events
+    rc,events = run("--approve",quote["approval"])
+    assert rc == 2 and "creation" in events[-1]["reason"]
+    assert choice.click.call_count == 1
+
+
+def test_resume_experiment_preserves_stage_identity(tmp_path, monkeypatch):
+    from argparse import Namespace
+    from joinquant_sync import experiment as flow, fixed
+    from joinquant_sync.rehearsal import fingerprint
+    from types import SimpleNamespace
+
+    plan = dict(account="owner", token="once", baseline=dict(project_id="example"))
+    fixed.evidence(tmp_path/"plan.json", plan)
+    args = Namespace(review=None, run="example")
+    profile = lambda: tmp_path/"browser"
+    slot = fixed.slot_path(profile(), fingerprint("owner"), "example")
+    slot.mkdir(parents=True)
+    seen = []
+    def stage(job, args, profile, op):
+        seen.append(op)
+        if op == "upload":
+            fixed.evidence(tmp_path/"readback.json", {})
+        elif op in ("compile", "submit"):
+            (slot/("once." + op + ".json")).touch(exist_ok=False)
+        elif op == "compile-status":
+            fixed.evidence(tmp_path/"compile-checked.json", dict(decision="review",performance={}))
+        elif op == "collect":
+            (tmp_path/"execution.json").touch(exist_ok=False)
+        return SimpleNamespace(completed=True)
+    monkeypatch.setattr(flow, "stage", stage)
+    job = SimpleNamespace(out=tmp_path, log=lambda **kwargs: None)
+    flow.advance(job, args, profile)
+    assert seen == ["upload", "compile", "compile-status"]
+    args.review = "approved"
+    flow.advance(job, args, profile)
+    flow.advance(job, args, profile)
+    assert seen == ["upload", "compile", "compile-status", "submit", "status", "collect"]
+
+
+def test_first_editor_binding_checks_original_and_new_name(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+    from joinquant_sync import experiment as flow, fixed, trial
+    from joinquant_sync.rehearsal import read
+
+    job = trial.Trial(tmp_path)
+    job.slot = tmp_path/"slot"
+    job.slot.mkdir()
+    job.reservation = job.slot/"runs"/"r.json"
+    job.name, job.requested, job.token = "template", "【测试】demo", "token"
+    prior = dict(name="other", counts=["1","3"])
+    fixed.evidence(tmp_path/"before.json", [prior])
+    page = Mock()
+    page.get_by_text.return_value.filter.return_value.count.return_value = 1
+    page.locator.return_value.count.return_value = 1
+    page.locator.return_value.input_value.return_value = job.name
+    template = dict(code="sample", settings={"frequency":"day"})
+    url = trial.BASE + "/algorithm/index/edit?algorithmId="+"f"*32+"&backtest=0"
+    added = dict(name=job.name, url=url, counts=["0","0"])
+    monkeypatch.setattr(job, "listing", lambda probe:[prior,dict(added,name=job.requested)])
+    monkeypatch.setattr(job, "guard", lambda p:None)
+    monkeypatch.setattr(job, "open_editor", lambda *a:None)
+    monkeypatch.setattr(flow.editor, "stable_editor", lambda p:None)
+    monkeypatch.setattr(flow.editor, "read_form", lambda p:template)
+    flow.bind_created(job, page, [prior, added])
+    assert read(job.slot/"created.json")["row"] == added
+    assert read(tmp_path/"binding.json")["name"] == job.requested
+    assert read(tmp_path/"template.json") == template
+    assert job.state["history"] == [] and job.state["anchor"] is None

@@ -21,7 +21,7 @@ def positive(value):
     return type(value) in (float, int) and math.isfinite(value) and value > 0
 
 
-def estimate(job, page, settings, review=None):
+def estimate(job, page, settings, review=None, *, creating=False):
     """The caller supplies a comparable measurement, not a strategy-specific constant."""
     args = job.args
     extra = {}
@@ -41,6 +41,8 @@ def estimate(job, page, settings, review=None):
         raise ValueError("estimate minutes and basis required")
     if args.operation == "compile":
         editor.compile_control(page)
+        usage = editor.quota(page)
+    elif creating and args.operation == "upload":
         usage = editor.quota(page)
     else:
         usage = editor.confirm_free(page)["quota"]
