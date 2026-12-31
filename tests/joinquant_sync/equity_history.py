@@ -67,6 +67,10 @@ class History(Platform):
         return out
 
 
+def baseline_file(sim):
+    return root / ("clock/old-sim.json" if sim else "old-full.json")
+
+
 def check_reference(results, sim, label):
     assert len(results) == 721
     assert sum(bool(x["scheduled"]) for x in results) == 154
@@ -80,9 +84,9 @@ def check_reference(results, sim, label):
         assert sum(q[1] for q in row["account"]["positions"]) * 1.5 == amount
     assert abs(results[-1]["account"]["equity"] - 1022840.4615898486) < 1e-8
     if label != "old":
-        raw = (root / ("old-sim.json" if sim else "old-full.json")).read_bytes()
+        raw = baseline_file(sim).read_bytes()
         digest = (
-            "5ba14a3d52afdd74c1e3edb027cd1044c6efe3a5eedd5b5aa2b65d78d5d08002"
+            "adfaadc584887702af365fabb6ba52204b28e3e93e44fc5c0706d1f8090042a3"
             if sim
             else "07c04f39edf07cdf1f9e763c41e4ebdf11c83b955d76df17921311eafa2f4718"
         )
@@ -125,6 +129,96 @@ class RestrictedArchive:
             and 0 <= index.stop <= ceiling
         )
         return self.__rows[index]
+
+
+def delivery_cases():
+    cases = {}
+    for e in facts["events"]:
+        if e["ex"] not in days:
+            continue
+        start_day = days.index(e["ex"])
+        for mode, at in [
+            ("on_time", start_day),
+            ("late1", start_day + 1),
+            ("late3", start_day + 3),
+            ("late5", start_day + 5),
+            ("after_pay", days.index(e["pay"]) + 1),
+        ]:
+            cases.setdefault(days[at], []).append((mode, e))
+    assert sum(map(len, cases.values())) == 50
+    return cases
+
+
+def notice_branch(h, day, e, expected):
+    # Share only the prefix ending before the delivery. Restore the baseline
+    # after replaying both decisions. The path without hints tests all omissions.
+    from copy import deepcopy
+
+    saved = {
+        name: getattr(h, name)
+        for name in (
+            "context",
+            "log",
+            "orders",
+            "trades",
+            "g",
+            "timeline",
+            "queries",
+            "reads",
+            "writes",
+            "messages",
+        )
+    }
+    import importlib.util
+
+    env = h.app["initialize"].__globals__
+    original = env["jq_logger"]
+    spec = importlib.util.spec_from_file_location("branch_logger", original.__file__)
+    env["jq_logger"] = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(env["jq_logger"])
+    try:
+        for name, obj in saved.items():
+            setattr(h, name, deepcopy(obj))
+        env["g"] = h.g
+        h.context.current_dt = dt.datetime.fromisoformat(day + "T09:29")
+        h.app["on_event"](
+            h.context,
+            NS(
+                name="Dividends",
+                security=e["code"],
+                dividends=[
+                    dict(
+                        date=e["ex"],
+                        bonus_pre_tax=float(e["value"])
+                        / (10 if e["unit"] == "ten" else 1),
+                    )
+                ],
+            ),
+        )
+        h.call(day, "open")
+        assert h.g.equity_check["notices"] and not h.g.equity_notices
+        p = h.context.portfolio
+        p.total_value = p.cash + sum(
+            h.today[s].close * x.total_amount for s, x in p.positions.items()
+        )
+        h.call(day, "15:30")
+        actual = json.loads(
+            json.dumps(h.g.last_row, default=str).replace(h.g.audit_path, "PATH")
+        )
+        assert actual == expected, (
+            day,
+            e["id"],
+            [
+                (k, str(v)[:220], str(expected.get(k))[:220])
+                for k, v in actual.items()
+                if expected.get(k) != v
+            ][:2],
+        )
+    finally:
+        for name, obj in saved.items():
+            setattr(h, name, obj)
+        env["g"] = h.g
+        env["jq_logger"] = original
 
 
 def run(source, sim, label):
@@ -236,6 +330,9 @@ def run(source, sim, label):
         h.call("2023-12-29", "15:30")
         due = {}
         results = []
+        deliveries = delivery_cases() if label.startswith("hints") else {}
+        if deliveries:
+            baseline = json.loads(baseline_file(sim).read_bytes())
         for day in days:
             h.today = {v.code: v for v in market[day].itertuples()}
             h.callbacks["open"].__globals__["get_current_data"] = lambda: {
@@ -250,6 +347,10 @@ def run(source, sim, label):
             }
             p.cash += due.pop(day, 0.0)
             p.available_cash = p.cash
+            for mode, e in deliveries.get(day, []):
+                mark = len(seen)
+                notice_branch(h, day, e, baseline[len(results)])
+                del seen[mark:]
             h.call(day, "open")
             for e in facts["events"]:
                 if e["record"] == day:
@@ -289,13 +390,16 @@ def run(source, sim, label):
                 dates[start - 1]
             ] + dates[:start] + [d for d in days for _ in range(2)]
             assert len(h.queries) == 4 and h.reads.count("equity004.json") == 1
-        if sim and label!="old":
-            from test_004_equity import assert_cycle,calls_on
-            assert len(h.queries)==2886 and set(h.reads)=={h.g.audit_path}
-            assert_cycle(calls_on(h,"2023-12-29","15:30"),facts["pool"],"2023-12-29")
+        if sim and label != "old":
+            from test_004_equity import assert_cycle, calls_on
+
+            assert len(h.queries) == 2886 and set(h.reads) == {h.g.audit_path}
+            assert_cycle(
+                calls_on(h, "2023-12-29", "15:30"), facts["pool"], "2023-12-29"
+            )
             for day in days:
-                for phase in ("open","15:30"):
-                    assert_cycle(calls_on(h,day,phase),facts["pool"],day)
+                for phase in ("open", "15:30"):
+                    assert_cycle(calls_on(h, day, phase), facts["pool"], day)
         assert len(h.orders) == 294
         check_reference(results, sim, label)
         print(

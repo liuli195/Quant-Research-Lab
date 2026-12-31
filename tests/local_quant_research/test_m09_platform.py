@@ -39,13 +39,21 @@ class Host:
         self.app["initialize"].__globals__.update(JQ_AUTO_AUDIT_PATH=key+".jsonl", JQ_COMPILE_LOG=compile_path,
             JQ_LIVE_LOG=key+"live.jsonl", JQ_LIVE_OWNER="offline", read_file=self.files.__getitem__,
             write_file=write)
-        self.app["initialize"].__globals__["update_events"] = lambda day: []  # legacy injected events
+        # Account/calendar component fixtures have neither a platform cash ledger
+        # nor native tables. Full decision checks use Platform and actual products.
+        env=self.app["initialize"].__globals__
+        env.update(decide_events=lambda day:[],check_clock=lambda *args:None,
+                   verify_decision=lambda context:None,save_decision=lambda:None,
+                   recheck_conflict=lambda day,code:None,compare_equity=lambda *a:None)
         self.codes = self.app["m09"].SYMBOLS
         self.frame = pd.DataFrame([dict(time=d, code=s, open=10., close=10., pre_close=10.,
                                         paused=0, high_limit=11., low_limit=9.)
                                    for d in self.dates for s in self.codes])
         self.app["initialize"].__globals__["enable_profile"]=lambda:pytest.fail("simulation profiling")
         self.app["initialize"](self.context)
+        self.g.event_inputs=(env["DIVIDENDS"],env["SPLIT_ANNOUNCEMENTS"])
+        self.g.equity_ready=None
+        self.g.table_seal=env["table_version"]()
 
     def prepare(self, start):
         day = max(d for d in self.g.calendar if d < start)
@@ -644,10 +652,17 @@ def test_archive_limits(repo_root,monkeypatch):
         shared_log.restore_daily("".join(json.dumps(x)+"\n" for x in bad).encode())
     old = h.files[h.g.audit_path]
     h.app["initialize"].__globals__["enable_profile"] = lambda: None
+    with pytest.raises(ValueError,match="重启权益来源不符"):
+        h.app["initialize"](h.context)
+    # Cold start with a fresh state must also refuse the occupied path.
+    path=h.g.audit_path
+    h.g=h.app["initialize"].__globals__["g"]=NS()
+    h.files["equity004.json"]=(repo_root/"joinquant/strategies/strategy-004/research/equity004.json").read_bytes()
     h.app["initialize"](h.context)
-    with pytest.raises(ValueError):
+    h.app["initialize"].__globals__["public_events"]=lambda day:[]
+    with pytest.raises(ValueError,match="log|boundary"):
         h.prepare("2025-12-30")
-    assert h.files[h.g.audit_path] == old
+    assert h.files[path] == old
 
 @pytest.mark.parametrize("live",[False,True])
 def test_replay_partial(repo_root,monkeypatch,tmp_path,live):

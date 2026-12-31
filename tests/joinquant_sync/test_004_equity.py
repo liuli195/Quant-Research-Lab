@@ -246,7 +246,8 @@ def test_formal_file(product004, monkeypatch):
 
 
 def bound_product(root, change):
-    import json, hashlib
+    import json
+    import hashlib
 
     home = setup_project(root)
     path = home / "equity004.json"
@@ -629,3 +630,133 @@ def test_early_late_and_cash(product004, monkeypatch):
     h.g.equity_ready = None
     with pytest.raises(ValueError, match="不完整"):
         h.call("2024-01-02", "open")
+
+
+def test_late_registration(product004, monkeypatch):
+    h = make_platform(product004, monkeypatch, simulation=True, files={})
+    h.call("2023-12-29", "15:30")
+    for stamp in ("2024-01-02", "2024-01-03"):
+        for phase in ("open", "15:30"):
+            h.call(stamp, phase)
+    assert not h.g.book.registered
+    h.events["stock"].append(
+        dict(
+            id=777,
+            code="600900.XSHG",
+            implementation_pub_date="2024-01-02",
+            a_registration_date="2024-01-03",
+            a_xr_date="2024-01-04",
+            a_bonus_date="2024-01-05",
+            bonus_ratio_rmb=0.04,
+            plan_progress="实施方案",
+        )
+    )
+    h.call("2024-01-04", "open")
+    assert not h.g.equity_block
+    assert sum(v[-1] for v in h.g.book.rights) == pytest.approx(99.60)
+    h.call("2024-01-04", "open")
+    h.call("2024-01-04", "15:30")
+    h.call("2024-01-05", "open")
+    assert "现金" in h.g.equity_block and not h.g.requests
+    h.call("2024-01-05", "15:30")
+    assert not h.g.last_row["platform"]["verified"]
+
+
+def test_failure_and_retry(product004, monkeypatch):
+    from types import SimpleNamespace as NS
+
+    for permanent in (False, True):
+        h = make_platform(product004, monkeypatch, simulation=True, files={})
+        h.call("2023-12-29", "15:30")
+        finance = sys.modules["jqdata"].finance
+        original = finance.run_query
+        seen = []
+
+        def fail(q):
+            if q.table.kind == "stock" and (not seen or permanent):
+                seen.append(q)
+                raise RuntimeError("stock unavailable")
+            return original(q)
+
+        monkeypatch.setattr(finance, "run_query", fail)
+        h.call("2024-01-02", "open")
+        assert bool(h.g.equity_block) == permanent and bool(h.orders) != permanent
+        assert h.g.equity_check["complete"] != permanent
+        if permanent:
+            before = deepcopy(h.g.event_history)
+            with pytest.raises(RuntimeError, match="stock unavailable"):
+                h.call("2024-01-02", "15:30")
+            assert before == h.g.event_history and h.g.closed == "2023-12-29"
+            monkeypatch.setattr(finance, "run_query", original)
+        h.call("2024-01-02", "15:30")
+        assert h.g.closed == "2024-01-02"
+    h = make_platform(product004, monkeypatch, simulation=True, files={})
+    h.call("2023-12-29", "15:30")
+    h.app["on_event"](
+        h.context,
+        NS(
+            name="Dividends",
+            security="511090.XSHG",
+            dividends=[dict(date="2024-01-02")],
+        ),
+    )
+    h.call("2024-01-02", "open")
+    assert not h.orders and not h.g.equity_check["complete"]
+    with pytest.raises(ValueError, match="511090"):
+        h.call("2024-01-02", "15:30")
+
+
+def test_order_interrupted(product004, monkeypatch):
+    h = make_platform(product004, monkeypatch, simulation=True, files={})
+    h.call("2023-12-29", "15:30")
+
+    def interrupt(symbol, qty):
+        h.order(symbol, qty)
+        raise RuntimeError("no receipt")
+
+    h.callbacks["open"].__globals__["order"] = interrupt
+    with pytest.raises(RuntimeError, match="no receipt"):
+        h.call("2024-01-02", "open")
+    for phase in ("open", "15:30"):
+        with pytest.raises(ValueError, match="重放|中断"):
+            h.call("2024-01-02", phase)
+    assert len(h.orders) == 1
+
+
+def test_open_discrepancy(product004, monkeypatch):
+    from types import SimpleNamespace as NS
+
+    for mode in ("missing", "inside", "outside", "unexpected", "maturity"):
+        h = make_platform(
+            product004,
+            monkeypatch,
+            files={"equity004.json": (product004[0] / "equity004.json").read_bytes()},
+        )
+        h.call("2023-12-29", "15:30")
+        code = "511090.XSHG"
+        quotes = h.api["get_current_data"]()
+        if mode in ("inside", "outside"):
+            quotes[code].pre_close = 10 + (0.0005 if mode == "inside" else 0.00051)
+        if mode == "unexpected":
+            h.context.portfolio.positions[code] = NS(total_amount=100)
+        if mode == "maturity":
+            from equity_matrix import seed
+
+            seed(h, 1, (0, 0), True)
+            h.g.book.last = date(2023, 12, 29)
+            h.g.book.loans[1][3:] = ["2024-01-04", 0.0, "2023-07-04"]
+            h.app["on_event"](
+                h.context,
+                NS(
+                    name="Dividends", security=code, dividends=[dict(date="2024-01-02")]
+                ),
+            )
+        h.callbacks["open"].__globals__["get_current_data"] = lambda: quotes
+        h.call("2024-01-02", "open")
+        if mode in ("outside", "unexpected", "maturity"):
+            assert h.g.blocked_codes == {code} and not h.orders
+            assert len(h.queries) == 3 and h.queries[-1][0] == "fund"
+            if mode == "maturity":
+                assert h.g.book.direct_principal == 10000.0
+        else:
+            assert not h.g.equity_block and h.orders and len(h.queries) == 2

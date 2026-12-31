@@ -515,7 +515,33 @@ def validate_rows(rows):
     return cash,forecasts,observed
 
 
+def recover_registration(day,late):
+    # Registration alone changes no past cash or NAV. Rebuild only before
+    # the first affected opening, from the confirmed prior close.
+    if not late:
+        return []
+    last = g.last_row
+    if (last["day"]!=g.closed or not last["platform"]["verified"] or g.next_day!=day
+            or last["account"]["positions"]!=g.book.pos or str(g.book.last)!=g.closed):
+        raise ValueError(g.closed+" 登记日分户证据不完整")
+    trial = deepcopy(g.book)
+    for event in late:
+        j = g.cfg.codes.index(event["code"])
+        for owner in (0,1):
+            amount = last["account"]["positions"][owner][j]*event["cash"]
+            trial.registered.append((event["ex"],(event["pay"],owner,amount)))
+    forecast = m09.preview(trial,last,g.previous,day,g.weekly,
+                            m09.announced_splits(g.cfg.codes,day,g.closed,SPLIT_ANNOUNCEMENTS),
+                            hold_buys=PLATFORM_CAPITAL is not None and g.hold_buys)
+    prior = {k:v for k,v in g.forecast.items() if k!="plan_id"} if g.forecast else None
+    if forecast!=prior:
+        raise ValueError(g.closed+" 晚到登记会改变历史预案，请重放")
+    g.equity_check["recovered"] = [e["id"] for e in late]
+    return trial.registered[len(g.book.registered):]
+
+
 def apply_events(day,rows,staging):
+    late = []
     cash,forecasts,observed = validate_rows(rows)
     if getattr(g,"prepared",None):
         previous = g.observed_events
@@ -525,13 +551,20 @@ def apply_events(day,rows,staging):
                 prior = by_id.get((v["source"],v["id"]))
                 if prior and prior!=v and v["known"]<=prior["known"]:
                     raise ValueError(v["code"]+" 已见更正缺少可核对的公告日")
-        for key in set(previous)|set(observed):
+        for key in sorted(set(previous)|set(observed)):
             old,new = previous.get(key),observed.get(key)
+            if (g.simulation and old is None and new and key[2] and new["record"]==g.closed
+                    and g.equity_check["phase"]=="open" and new["ex"]>=day
+                    and getattr(g,"last_row",None)):
+                late.append(new)
+                continue
             for item in (old,new):
                 if (item and old!=new and (item["record"] if key[2] else key[1])<=g.closed):
                     raise ValueError(key[0]+" "+key[1]+" 既有权益发生修订，请核实分户与登记日后重放")
     if staging is not None:
         errors_for_missing(day,staging)
+        if late:
+            g.equity_check["supplement"] = recover_registration(day,late)
         g.event_history = staging
         if g.simulation:
             g.table_seal = table_version()
@@ -877,6 +910,25 @@ def retry_events(day, failure):
     return {code:str(failure) or type(failure).__name__ for code in g.cfg.codes}
 
 
+def check_open_units(day,code,quote,positions):
+    j = g.cfg.codes.index(code)
+    actual = getattr(positions.get(code),"total_amount",0)
+    ratio = SPLITS.get(day,{}).get(code,1.)
+    if actual!=sum(int(round(p[j]*ratio)) for p in g.book.pos):
+        raise ValueError(code+" 开盘份额无法核对")
+    ref = getattr(quote,"pre_close",None)
+    if ref is None or quote.paused or code in g.cash_offsets:
+        return
+    due = sum(adjustment(s,ex,a) for s,_,ex,_,a in DIVIDENDS if s==code and ex==day)
+    expected = (g.previous[j]-due)/ratio
+    if not actual and any(code in forecasts and ex<=day and (ex,code) not in g.confirmed
+                          for ex,forecasts in SPLIT_ANNOUNCEMENTS.items()):
+        return  # No held units; the day bar independently confirms the switch.
+    tolerance = .005001 if g.cfg.items[j]["kind"]=="stock" else .0005001
+    if not np.isfinite(ref) or abs(ref-expected)>tolerance:
+        raise ValueError(code+" 开盘参考价无法核对")
+
+
 def on_open(context):
     verify_decision(context)
     day = str(context.current_dt.date())
@@ -911,9 +963,9 @@ def on_open(context):
         errors = retry_events(day,failure)
         events = list(g.observed_events.values())
     check_clock(context,"open")
-    if g.simulation:
+    if g.simulation and PLATFORM_CAPITAL is not None:
         due = sum(x[2] for x in g.book.rights if x[0]<=day)
-        due += sum(x[2] for ex,x in g.book.registered if ex==day and x[0]<=day)
+        due += sum(x[2] for ex,x in g.book.registered+g.equity_check.get("supplement",[]) if ex==day and x[0]<=day)
         actual = context.portfolio.cash
         if not np.isfinite(actual) or abs(actual-g.platform_cash-due)>=.005:
             errors["cash"] = "模拟现金与应收不符 "+day
@@ -922,6 +974,8 @@ def on_open(context):
         if code not in errors:
             try:
                 confirm_splits(day,current=current,positions=positions,only=code)
+                if PLATFORM_CAPITAL is not None:
+                    check_open_units(day,code,current[code],positions)
             except Exception as error:
                 errors[code] = str(error) or type(error).__name__
                 try:
@@ -948,6 +1002,7 @@ def on_open(context):
     book = deepcopy(g.book)
     if g.closed:
         refresh_calendar(book, day, True)
+    book.registered.extend(g.equity_check.get("supplement",[]))
     book.begin(day, splits(day))
     if g.equity_block and book.guard.action!="exit":
         pending = (book.retry,book.guard.action,book.deferred or g.weekly is not None)
@@ -1171,6 +1226,11 @@ def on_close(context):
     restore_events()
     begin_check(context,"close")
     fills = []
+    prior = dict(observed_events=g.observed_events,event_inputs=g.event_inputs,
+                 event_history=g.event_history,confirmed=set(g.confirmed),
+                 effective_splits=deepcopy(g.effective_splits),equity_notices=set(g.equity_notices))
+    if g.simulation:
+        prior.update(table_seal=g.table_seal,equity_ready=g.equity_ready)
     snapshot = (g.previous_day,g.previous,g.valid,g.cash_offsets,deepcopy(g.index),g.factor.copy())
     try:
         fills, rejected, statuses = reconcile()
@@ -1206,6 +1266,9 @@ def on_close(context):
                 g.timing_gap, g.tax_total, paid)
         platform = platform_ledger(context,day,statuses,fills,raw_quotes,account,dividends,paid)
     except Exception as error:
+        for key,value in prior.items():
+            setattr(g,key,value)
+        restore_events()
         g.previous_day,g.previous,g.valid,g.cash_offsets,g.index,g.factor = snapshot
         audit_event("pending_equity",context,dict(day=day,reason=str(error) or type(error).__name__,
                                                   orders=fills,requests=g.requests,direct=g.book.direct))
