@@ -330,6 +330,11 @@ def run(source, sim, label):
         h.call("2023-12-29", "15:30")
         due = {}
         results = []
+        singles = [e for e in facts["events"] if e["ex"] in days]
+        skipped = (
+            singles[int(label.split("x")[-1])] if label.startswith("omit") else None
+        )
+        sent = []
         deliveries = delivery_cases() if label.startswith("hints") else {}
         if deliveries:
             baseline = json.loads(baseline_file(sim).read_bytes())
@@ -351,6 +356,19 @@ def run(source, sim, label):
                 mark = len(seen)
                 notice_branch(h, day, e, baseline[len(results)])
                 del seen[mark:]
+            if skipped:
+                for e in singles:
+                    if e["ex"] == day and e != skipped:
+                        h.context.current_dt = dt.datetime.fromisoformat(day + "T09:29")
+                        h.app["on_event"](
+                            h.context,
+                            NS(
+                                name="Dividends",
+                                security=e["code"],
+                                dividends=[dict(date=day)],
+                            ),
+                        )
+                        sent.append(e["id"])
             h.call(day, "open")
             for e in facts["events"]:
                 if e["record"] == day:
@@ -371,6 +389,10 @@ def run(source, sim, label):
             results.append(
                 json.loads(json.dumps(a, default=str).replace(h.g.audit_path, "PATH"))
             )
+        if skipped:
+            assert len(sent) == 9 and set(sent) == {e["id"] for e in singles} - {
+                skipped["id"]
+            }
         h.app["on_strategy_end"](h.context)
         target = root / (label + ("-sim" if sim else "-full"))
         from contextlib import ExitStack

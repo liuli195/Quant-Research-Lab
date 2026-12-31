@@ -37,7 +37,7 @@ def sample(kind):
     return dict(
         code="600900.XSHG" if stock else "511090.XSHG",
         source="stock" if stock else "fund",
-        record=None if split else DAYS[0],
+        record=DAYS[0],
         ex=DAYS[1],
         pay=None if split else DAYS[2],
         known="2024-01-02",
@@ -197,8 +197,8 @@ def exercise(product, data, sim, case, mp):
                         security=code,
                         dividends=[
                             dict(
-                                date=DAYS[2]
-                                if notice == "reversed" and delay and not split
+                                date=DAYS[0]
+                                if notice == "reversed" and not delay
                                 else DAYS[1],
                                 bonus_pre_tax=cash,
                                 scale_factor=ratio,
@@ -206,6 +206,8 @@ def exercise(product, data, sim, case, mp):
                         ],
                     ),
                 )
+        if notice == "reversed" and k == 2:
+            assert [v[1] for v in sorted(g.equity_notices)] == DAYS[:2]
         h.call(day, "open")
         assert not g.equity_block, (case, day, g.equity_block)
         if k == 1:

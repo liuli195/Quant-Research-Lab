@@ -632,34 +632,65 @@ def test_early_late_and_cash(product004, monkeypatch):
         h.call("2024-01-02", "open")
 
 
-def test_late_registration(product004, monkeypatch):
+@pytest.mark.parametrize("fund", [True, False])
+def test_late_registration(product004, monkeypatch, fund):
     h = make_platform(product004, monkeypatch, simulation=True, files={})
     h.call("2023-12-29", "15:30")
-    for stamp in ("2024-01-02", "2024-01-03"):
-        for phase in ("open", "15:30"):
-            h.call(stamp, phase)
+    for phase in ("open", "15:30"):
+        h.call("2024-01-02", phase)
+    if fund:
+        # Swap equal-price positions at the independent initial snapshot.
+        p = h.context.portfolio.positions
+        for owner in h.g.book.pos:
+            owner[1], owner[-1] = owner[-1], owner[1]
+        p["511090.XSHG"], p["600900.XSHG"] = p["600900.XSHG"], p["511090.XSHG"]
+    for phase in ("open", "15:30"):
+        h.call("2024-01-03", phase)
     assert not h.g.book.registered
-    h.events["stock"].append(
-        dict(
-            id=777,
-            code="600900.XSHG",
-            implementation_pub_date="2024-01-02",
-            a_registration_date="2024-01-03",
-            a_xr_date="2024-01-04",
-            a_bonus_date="2024-01-05",
-            bonus_ratio_rmb=0.04,
-            plan_progress="实施方案",
+    if fund:
+        h.events["fund"].append(
+            dict(
+                id=777,
+                code="511090",
+                pub_date="2024-01-02",
+                event_id=404001,
+                process_id=405002,
+                record_date="2024-01-03",
+                ex_date="2024-01-04",
+                pay_date="2024-01-05",
+                proportion=0.0004,
+            )
         )
-    )
+    else:
+        h.events["stock"].append(
+            dict(
+                id=777,
+                code="600900.XSHG",
+                implementation_pub_date="2024-01-02",
+                a_registration_date="2024-01-03",
+                a_xr_date="2024-01-04",
+                a_bonus_date="2024-01-05",
+                bonus_ratio_rmb=0.04,
+                plan_progress="实施方案",
+            )
+        )
     h.call("2024-01-04", "open")
     assert not h.g.equity_block
-    assert sum(v[-1] for v in h.g.book.rights) == pytest.approx(99.60)
+    assert sum(v[-1] for v in h.g.book.rights) == pytest.approx(9.96 if fund else 99.60)
     h.call("2024-01-04", "open")
     h.call("2024-01-04", "15:30")
     h.call("2024-01-05", "open")
     assert "现金" in h.g.equity_block and not h.g.requests
+    prior = (h.g.next_day, h.g.closed, h.g.book.cash[:], deepcopy(h.g.book.rights))
+    with pytest.raises(ValueError, match="到账未核实"):
+        h.call("2024-01-05", "15:30")
+    assert prior == (h.g.next_day, h.g.closed, h.g.book.cash, h.g.book.rights)
+    p = h.context.portfolio
+    p.cash += 9.96 if fund else 99.60
+    p.total_value += 9.96 if fund else 99.60
+    p.available_cash = p.cash
     h.call("2024-01-05", "15:30")
-    assert not h.g.last_row["platform"]["verified"]
+    assert h.g.last_row["platform"]["verified"] and not h.g.book.rights
 
 
 def test_failure_and_retry(product004, monkeypatch):
@@ -760,3 +791,33 @@ def test_open_discrepancy(product004, monkeypatch):
                 assert h.g.book.direct_principal == 10000.0
         else:
             assert not h.g.equity_block and h.orders and len(h.queries) == 2
+
+
+def test_notice_inside_failed_round(product004, monkeypatch):
+    from types import SimpleNamespace as NS
+
+    h = make_platform(product004, monkeypatch, simulation=True, files={})
+    h.call("2023-12-29", "15:30")
+    h.call("2024-01-02", "open")
+    finance = sys.modules["jqdata"].finance
+    original = finance.run_query
+
+    def broken(q):
+        h.app["on_event"](
+            h.context,
+            NS(
+                name="Dividends",
+                security="511090.XSHG",
+                dividends=[dict(date="2024-01-02")],
+            ),
+        )
+        raise RuntimeError("partial")
+
+    monkeypatch.setattr(finance, "run_query", broken)
+    with pytest.raises(RuntimeError, match="partial"):
+        h.call("2024-01-02", "15:30")
+    assert h.g.equity_notices and h.g.closed == "2023-12-29"
+    monkeypatch.setattr(finance, "run_query", original)
+    with pytest.raises(ValueError, match="511090"):
+        h.call("2024-01-02", "15:30")
+    assert h.g.equity_notices and h.g.closed == "2023-12-29"

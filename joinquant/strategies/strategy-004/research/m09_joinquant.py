@@ -1226,7 +1226,8 @@ def on_close(context):
     restore_events()
     begin_check(context,"close")
     fills = []
-    prior = dict(observed_events=g.observed_events,event_inputs=g.event_inputs,
+    prior = dict(calendar=g.calendar,next_day=g.next_day,pending_release=g.pending_release,
+                 observed_release=g.observed_release,observed_events=g.observed_events,event_inputs=g.event_inputs,
                  event_history=g.event_history,confirmed=set(g.confirmed),
                  effective_splits=deepcopy(g.effective_splits),equity_notices=set(g.equity_notices))
     if g.simulation:
@@ -1265,7 +1266,11 @@ def on_close(context):
                 day, g.observed_events.values(), g.cfg.codes, book.quantity(), rights,
                 g.timing_gap, g.tax_total, paid)
         platform = platform_ledger(context,day,statuses,fills,raw_quotes,account,dividends,paid)
+        if (g.simulation and PLATFORM_CAPITAL is not None and not platform["verified"]
+                and (paid or "cash" in g.blocked_codes)):
+            raise ValueError(day+" 模拟到账未核实，保留原账 "+str(platform["issues"]))
     except Exception as error:
+        prior["equity_notices"].update(g.equity_notices)
         for key,value in prior.items():
             setattr(g,key,value)
         restore_events()
