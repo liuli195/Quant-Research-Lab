@@ -106,6 +106,8 @@ def receipt(profile, token):
             or record["archive"]["source"]!=token+".jsonl"
             or fingerprint(permit)!=value["submission"]["approval"]
             or "builds" not in compile_intent or permit!=read(slot/(token+".preview.json"))
+            or checked.get("intent")!=fingerprint(compile_intent)
+            or checked.get("result")!=fingerprint(read(slot/(token+".result.json")))
             or checked.get("failure") or fingerprint(checked)!=value["submission"]["report"]["review"]["check"]
             or record!=read(slot/(token+".json"))
             or permit!=read(slot/(token+".experiment.json"))
@@ -176,7 +178,7 @@ def review(repo, profile, args):
                     or re.search(r"(?i)(^|/)(\.env(\..*)?|\.local|.*\.local\.json|credentials\.json)(/|$)",name)):
                 raise ValueError("unapproved history path: "+name)
             if entry!=diff.get(name) and commit+":"+name not in args.prior:
-                raise ValueError("review intermediate version: git show --format=fuller "+commit+" -- "+name)
+                raise ValueError("review intermediate version: git show --format=fuller "+commit)
         history[commit]=dict(files=files,review="git show --format=fuller --no-ext-diff --no-textconv "+commit)
     if not history:
         raise ValueError("no commits to push")
@@ -308,6 +310,8 @@ def cleanup(repo, profile, number, event, resume, renew, confirm):
                     result["runs"][rel]=space.completed_summary(profile,repo/rel,value,saved)
             if all(isinstance(result["runs"][rel],dict) for rel,_,_ in selected):
                 result["status"]="complete"
+                if prior!=result:
+                    fixed.atomic_save(report,result)
                 return result
         result["status"]="pending"
         fixed.atomic_save(report,result)

@@ -283,13 +283,15 @@ def test_local_receipt_before_release(tmp_path, monkeypatch, capsys):
                  history_binding="binding", target=name, experiment=fixed.fingerprint(scope), run=plan["run"])
     permit = dict(report=dict(binding=fixed.fingerprint([name, token, plan["account"], scope]),
                               target=name,run=plan["run"]))
-    checked = dict(sha256="short")
+    compile_request = dict(approval=fixed.fingerprint(permit),report=dict(stage="compile"),builds=[])
+    result = dict(errors=[],running=False)
+    checked = dict(sha256="short",intent=fixed.fingerprint(compile_request),result=fixed.fingerprint(result))
     intent = dict(approval=fixed.fingerprint(permit), report=dict(review=dict(check=fixed.fingerprint(checked))), builds=[])
     fixed.evidence(slot/(token+".checked.json"),checked)
     for suffix, value in [("experiment",permit),("preview",permit),("submit",intent),
-                          ("compile",intent),("collected",fixed.fingerprint(proof))]:
+                          ("compile",compile_request),("result",result),("collected",fixed.fingerprint(proof))]:
         fixed.evidence(slot/(token+"."+suffix+".json"),value)
-    fixed.evidence(out/"compile-intent.json",intent)
+    fixed.evidence(out/"compile-intent.json",compile_request)
     fixed.evidence(out/"submit-intent.json",intent)
     fixed.evidence(out/"binding.json",dict(identity=fixed.fingerprint([token,name]),name=name,fixed=True))
     fixed.evidence(out/"execution.json",proof)
@@ -343,6 +345,14 @@ def test_local_receipt_before_release(tmp_path, monkeypatch, capsys):
     retained = fixed.read(receipt)
     from joinquant_sync import pending
     assert pending.receipt(profile,token) == retained
+    fixed.atomic_save(slot/(token+".compile.json"),dict(compile_request,report={}))
+    with pytest.raises(ValueError):
+        pending.receipt(profile,token)
+    fixed.atomic_save(slot/(token+".compile.json"),compile_request)
+    (slot/(token+".result.json")).rename(slot/"lost.json")
+    with pytest.raises(FileNotFoundError):
+        pending.receipt(profile,token)
+    (slot/"lost.json").rename(slot/(token+".result.json"))
     fixed.atomic_save(slot/(token+".checked.json"),dict(failure=True))
     with pytest.raises(ValueError):
         pending.receipt(profile,token)
