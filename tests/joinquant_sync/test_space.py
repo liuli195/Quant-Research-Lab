@@ -1,0 +1,401 @@
+"""No authenticated browser or user files. Exercise the public cleanup command."""
+
+import json
+from contextlib import nullcontext
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+import jq_sync
+from joinquant_sync import backup, cleanup, fixed
+
+
+def test_incomplete(tmp_path, monkeypatch, capsys):
+    folder = tmp_path / "joinquant/strategies/strategy-009/backtests/123"
+    folder.mkdir(parents=True)
+    proof = tmp_path / "execution.json"
+    proof.write_text('{"offline":true}')
+    monkeypatch.setattr(cleanup, "connect", lambda *_: pytest.fail("no browser"))
+    assert (
+        jq_sync.main(
+            ["cleanup-preview", "--object", str(folder), "--execution", str(proof)]
+        )
+        == 1
+    )
+    assert json.loads(capsys.readouterr().out)["status"] == "blocked"
+
+
+def test_exclusive_export(tmp_path, monkeypatch, capsys):
+    from joinquant_sync.research_cloud import build_research_export_script
+    from unittest.mock import Mock
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    api = Mock()
+    for name in (
+        "params",
+        "status",
+        "results",
+        "positions",
+        "orders",
+        "records",
+        "risk",
+        "period_risks",
+        "balances",
+    ):
+        getattr(api, "get_" + name).return_value = []
+    name = "jq_auto_exports/archive_sync_" + 32 * "a" + ".json"
+    script = build_research_export_script("sample", name, exclusive=True)
+    scope = dict(get_backtest=lambda _: api)
+    exec(script, scope)
+    raw = Path(name).read_bytes()
+    assert json.loads(capsys.readouterr().out.splitlines()[-1])[
+        "sha256"
+    ] == backup.digest(raw)
+    with pytest.raises(FileExistsError):
+        exec(script, scope)
+    assert raw == Path(name).read_bytes()
+
+
+def test_recorded_export(tmp_path):
+    from joinquant_sync import space
+    from joinquant_sync.sync_pipeline import _research_remote_fingerprint
+
+    token = "jq93" + "d" * 32
+    name = "jq_auto_exports/archive_sync_" + 32 * "a" + ".json"
+    bundle = dict(status="done", metadata=dict(backtest_id="opaque"))
+    raw = json.dumps(bundle).encode()
+    facts = _research_remote_fingerprint(dict(bundle=bundle, attribution=b"log"))
+    proof = dict(token=token, history=dict(facts=facts), history_binding="history")
+    owner = dict(
+        path=name,
+        size=len(raw),
+        sha256=backup.digest(raw),
+        ino=44,
+        dev=1,
+        space="account",
+        ctime=4,
+    )
+    folder = tmp_path / "archive"
+    slot = tmp_path / "slot"
+    space.keep_export(slot, folder, proof, owner, raw, b"log")
+    copy = folder / "exports" / (Path(name).name + ".gz")
+    import gzip
+
+    assert gzip.decompress(copy.read_bytes()) == raw
+    with pytest.raises(ValueError):
+        space.keep_export(slot, folder, proof, owner, raw, b"another")
+    with pytest.raises(ValueError):
+        space.keep_export(
+            slot, folder, proof, dict(owner, path="../../file"), raw, b"log"
+        )
+
+
+@pytest.mark.parametrize("replace", [False, True])
+def test_kernel_single_item(tmp_path, monkeypatch, replace):
+    import sys
+    from urllib.parse import quote
+    from joinquant_sync.trash_kernel import operate
+
+    home = tmp_path.resolve()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    name = "jq93" + "c" * 32 + ".jsonl"
+    source = home / name
+    source.write_bytes(b"original")
+    bin_dir = home / ".local/share/Trash"
+    files = bin_dir / "files"
+    info = bin_dir / "info"
+    for d in (files, info):
+        d.mkdir(parents=True)
+    neighbor = files / "neighbor"
+    neighbor.write_bytes(b"preserve")
+
+    def move(path):
+        Path(path).rename(files / name)
+        (info / (name + ".trashinfo")).write_text(
+            "[Trash Info]\nPath=" + quote(str(source)) + "\n"
+        )
+
+    monkeypatch.setitem(sys.modules, "send2trash", SimpleNamespace(send2trash=move))
+    live = operate(name, "inspect", None)
+    trash = operate(name, "trash", live)
+    assert trash["location"] == "trash" and not source.exists()
+    source.write_bytes(b"rebuilt")
+    with pytest.raises(ValueError):
+        operate(name, "purge", trash)
+    assert source.read_bytes() == b"rebuilt"
+    source.rename(home / "replacement")
+    restored = operate(name, "restore", trash)
+    assert source.read_bytes() == b"original"
+    trash = operate(name, "trash", restored)
+    if not replace:
+        assert operate(name, "purge", trash) == {"location": "missing"}
+        assert (
+            neighbor.read_bytes() == b"preserve"
+            and not (info / (name + ".trashinfo")).exists()
+        )
+        return
+    (files / name).rename(files / "elsewhere")
+    (files / name).write_bytes(b"original")
+    with pytest.raises(ValueError):
+        operate(name, "purge", trash)
+    assert neighbor.read_bytes() == b"preserve"
+    with pytest.raises(ValueError):
+        operate("../other", "inspect", None)
+
+
+@pytest.fixture
+def completed(tmp_path, monkeypatch, capsys):
+    from joinquant_sync import space
+
+    profile = tmp_path / "browser"
+    monkeypatch.setattr(jq_sync, "_profile_path", lambda *_: profile)
+    token = "jq93" + "d" * 32
+    account = "account"
+    slot = fixed.slot_path(profile, account, "strategy-009")
+    slot.mkdir(parents=True)
+    folder = (
+        tmp_path
+        / "joinquant/strategies/strategy-009/backtests"
+        / str(int(token[4:], 16))
+    )
+    folder.mkdir(parents=True)
+    proof = tmp_path / "execution.json"
+    target = "【测试】other"
+    proof.write_text(
+        json.dumps(
+            dict(
+                offline=False,
+                token=token,
+                target=target,
+                history_binding="bound",
+                history=dict(account=account),
+                baseline=dict(project_id="strategy-009"),
+            )
+        )
+    )
+    name = token + ".jsonl"
+    content = b"completed"
+    info = dict(
+        source=name,
+        object=backup.relative(folder),
+        sha256=backup.digest(content),
+        bytes=len(content),
+        url="detail",
+        code="code",
+    )
+    version = dict(
+        ino=123,
+        dev=1,
+        size=len(content),
+        sha256=info["sha256"],
+        ctime=2,
+        mtime=1,
+        allocated=4096,
+    )
+    owner = dict(
+        token=token,
+        slot=slot.name,
+        file=dict(ino=123, dev=1, ctime=1, size=0),
+        path=name,
+        space=fixed.fingerprint("workspace"),
+    )
+    fixed.evidence(slot / "state.json", dict(pending=None, name=target))
+    fixed.evidence(
+        slot / (token + ".json"),
+        dict(
+            archive=info,
+            finished=True,
+            account=account,
+            history="bound",
+            strategy=target,
+            ownership=owner,
+        ),
+    )
+    fixed.evidence(
+        slot / (token + ".submit.json"),
+        dict(owner=fixed.fingerprint(owner), slot=slot.name),
+    )
+    monkeypatch.setattr(backup, "inspect", lambda f: (info, content, []))
+    checks = []
+
+    def verify(folder, **kwargs):
+        checks.append(folder)
+        return dict(info, status="verified", repository=backup.REMOTE, commit="1" * 40)
+
+    monkeypatch.setattr(backup, "verify", verify)
+    calls = []
+    store = SimpleNamespace(
+        account="workspace", result=dict(location="source", file=version), loss=None
+    )
+
+    def request(path, op, expected=None):
+        assert path == name
+        if op != "inspect":
+            assert expected == store.result
+            calls.append(op)
+            store.result = dict(
+                trash=dict(
+                    location="trash",
+                    file=dict(version, ctime=3),
+                    info={"ino": 9},
+                    name=name,
+                ),
+                purge=dict(location="missing"),
+                restore=dict(location="source", file=dict(version, ctime=4)),
+            )[op]
+            if store.loss == op:
+                raise TimeoutError()
+        return store.result
+
+    store.request = request
+    monkeypatch.setattr(cleanup, "connect", lambda *_: nullcontext(store))
+
+    def run(action="clean", confirm=None, ok=True, exclusive=True):
+        cmd = [
+            "cleanup-" + ("execute" if confirm else "preview"),
+            "--object",
+            str(folder),
+            "--execution",
+            str(proof),
+            "--action",
+            action,
+        ]
+        if confirm:
+            cmd += ["--confirm", confirm]
+            if exclusive:
+                cmd += ["--exclusive"]
+        rc = jq_sync.main(cmd)
+        result = json.loads(capsys.readouterr().out)
+        assert rc == int(not ok), result
+        return result
+
+    return SimpleNamespace(**locals())
+
+
+def test_clean(completed):
+    c = completed
+    approval = c.run()["confirm"]
+    assert not c.calls
+    c.run(confirm=approval, exclusive=False, ok=False)
+    c.run(confirm="0" * 64, ok=False)
+    assert not c.calls
+    assert c.run(confirm=approval)["status"] == "purged"
+    assert c.calls == ["trash", "purge"] and len(c.checks) >= 3
+    assert c.run(confirm=approval)["status"] == "purged"
+    assert c.calls == ["trash", "purge"]
+
+
+def test_lost_trash_reply_and_restore(completed):
+    c = completed
+    c.store.loss = "trash"
+    approval = c.run("trash")["confirm"]
+    c.run("trash", approval, ok=False)
+    assert c.run("trash")["status"] == "pending"
+    assert c.run("trash", approval)["status"] == "isolated"
+    c.run("clean", approval, ok=False)
+    restore = c.run("restore")["confirm"]
+    assert c.run("restore", restore)["status"] == "restored"
+    assert c.calls == ["trash", "restore"]
+
+
+def test_missing_purge_receipt(completed):
+    c = completed
+    c.store.loss = "purge"
+    approval = c.run()["confirm"]
+    c.run(confirm=approval, ok=False)
+    c.run(confirm=approval, ok=False)
+    assert c.calls == ["trash", "purge"]
+    with pytest.raises(Exception, match="unresolved"):
+        cleanup.recovery(c.folder, c.name, "detail", "code", slot=c.slot, token=c.token)
+
+
+def test_replay(completed):
+    c = completed
+    c.run(confirm=c.run()["confirm"])
+    recovery = cleanup.recovery(
+        c.folder, c.name, "detail", "code", slot=c.slot, token=c.token
+    )
+    assert recovery("workspace", None) == c.content
+    for workspace, live in [("other", None), ("workspace", c.content)]:
+        with pytest.raises(Exception, match="conflict"):
+            recovery(workspace, live)
+
+
+def test_drift(completed):
+    c = completed
+    approval = c.run()["confirm"]
+    c.store.result["file"]["ctime"] += 1
+    c.run(confirm=approval, ok=False)
+    c.store.result["file"]["ino"] += 1
+    c.run(ok=False)
+    assert c.calls == []
+
+
+def test_purge_reply_missing_stays_pending(completed):
+    c = completed
+    c.store.loss = "purge"
+    c.run(confirm=c.run()["confirm"], ok=False)
+    assert c.run()["status"] == "pending"
+
+
+def test_clean_export(completed, monkeypatch):
+    from joinquant_sync import space
+    from joinquant_sync.sync_pipeline import _research_remote_fingerprint
+
+    c = completed
+    name = "jq_auto_exports/archive_sync_" + 32 * "a" + ".json"
+    bundle = dict(status="done", metadata=dict(backtest_id="opaque"))
+    raw = json.dumps(bundle).encode()
+    proof = fixed.read(c.proof)
+    proof["history"]["facts"] = _research_remote_fingerprint(
+        dict(bundle=bundle, attribution=c.content)
+    )
+    c.proof.write_text(json.dumps(proof))
+    owner = dict(
+        path=name,
+        size=len(raw),
+        sha256=backup.digest(raw),
+        ino=22,
+        dev=1,
+        space=c.owner["space"],
+        ctime=4,
+    )
+    space.keep_export(c.slot, c.folder, proof, owner, raw, c.content)
+    c.version.update(size=len(raw), ino=22, ctime=4, sha256=owner["sha256"])
+    original = c.store.request
+
+    def request(path, *args):
+        assert path == name
+        answer = original(c.name, *args)
+        if "name" in answer:
+            answer["name"] = Path(name).name
+        return answer
+
+    c.store.request = request
+    real = jq_sync.main
+    monkeypatch.setattr(jq_sync, "main", lambda args: real([*args, "--export", name]))
+    c.run(confirm=c.run()["confirm"])
+    assert c.calls == ["trash", "purge"]
+    assert not (space.root(c.slot, c.token) / "log").exists()
+
+
+def test_pending_and_invalid_remote(completed, monkeypatch):
+    from joinquant_sync import archive
+
+    c = completed
+    with archive.object_lock(c.slot):
+        c.run(ok=False)
+    state = c.slot / "state.json"
+    state.write_text(json.dumps(dict(name=c.target, pending="other")))
+    c.run(ok=False)
+    state.write_text(json.dumps(dict(name=c.target, pending=None)))
+
+    def missing(*args, **kwargs):
+        raise ValueError("unavailable")
+
+    monkeypatch.setattr(backup, "verify", missing)
+    c.run(ok=False)
+    assert not c.calls

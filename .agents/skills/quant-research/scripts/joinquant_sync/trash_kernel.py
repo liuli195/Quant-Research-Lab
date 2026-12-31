@@ -1,0 +1,100 @@
+"""Sent via the existing research kernel. Never operate on a directory or a selection."""
+
+import hashlib
+import json
+import os
+import re
+import stat
+from urllib.parse import unquote
+
+
+def _snapshot(path):
+    before = os.lstat(path)
+    if not stat.S_ISREG(before.st_mode):
+        raise ValueError("not a regular file")
+    with open(path, "rb") as stream:
+        if os.name != "nt" and not os.path.samestat(before, os.fstat(stream.fileno())):
+            raise ValueError("file replaced")
+        raw = stream.read()
+        end = os.lstat(path)
+    if (
+        not stat.S_ISREG(end.st_mode)
+        or end.st_nlink != 1
+        or not end.st_ino
+        or not os.path.samestat(before, end)
+        or before.st_ctime_ns != end.st_ctime_ns
+        or len(raw) != end.st_size
+    ):
+        raise ValueError("unstable file")
+    blocks = getattr(end, "st_blocks", None)
+    return dict(
+        dev=end.st_dev,
+        ino=end.st_ino,
+        size=end.st_size,
+        ctime=end.st_ctime_ns,
+        mtime=end.st_mtime_ns,
+        allocated=None if blocks is None else blocks * 512,
+        sha256=hashlib.sha256(raw).hexdigest(),
+    )
+
+
+def operate(source, action, expected):
+    if not re.fullmatch(
+        r"jq93[a-f0-9]{32}\.jsonl|jq_auto_exports/archive_sync_[a-f0-9]{32}\.json",
+        source,
+    ):
+        raise ValueError("invalid source")
+    home = os.path.abspath(os.path.expanduser("~"))
+    path = os.path.abspath(os.path.join(home, source))
+    name = os.path.basename(path)
+    root = os.path.join(home, ".local", "share", "Trash")
+    files, infos = [os.path.join(root, part) for part in ("files", "info")]
+    item = os.path.join(files, name)
+    meta = os.path.join(infos, name + ".trashinfo")
+
+    def inspect():
+        for p in (path, item, meta):
+            if os.path.realpath(p) != p:
+                raise ValueError("redirected path")
+        for directory, exact in ((files, name), (infos, name + ".trashinfo")):
+            if os.path.isdir(directory):
+                for entry in os.listdir(directory):
+                    if entry.startswith(name) and entry != exact:
+                        raise ValueError("ambiguous trash")
+        live, isolated, marker = map(os.path.lexists, (path, item, meta))
+        if isolated != marker or (isolated and live):
+            raise ValueError("conflicting locations")
+        if isolated:
+            info = _snapshot(meta)
+            with open(meta, encoding="utf8") as stream:
+                rows = stream.read().splitlines()
+            paths = [unquote(x[5:]) for x in rows if x.startswith("Path=")]
+            if rows[:1] != ["[Trash Info]"] or paths != [path]:
+                raise ValueError("wrong original path")
+            return dict(location="trash", name=name, file=_snapshot(item), info=info)
+        return (
+            dict(location="source", file=_snapshot(path))
+            if live
+            else dict(location="missing")
+        )
+
+    current = inspect()
+    if action == "inspect":
+        return current
+    if expected != current:
+        raise ValueError("changed since preview")
+    if action == "trash" and current["location"] == "source":
+        from send2trash import send2trash
+
+        send2trash(path)
+    elif action in ("purge", "restore") and current["location"] == "trash":
+        if action == "restore":
+            os.link(item, path)  # atomic no-overwrite restore on the same filesystem
+        # Only the verified pair in Trash, never the original or a directory.
+        os.unlink(item)
+        if _snapshot(meta) != current["info"]:
+            raise ValueError("trash metadata changed")
+        os.unlink(meta)
+    else:
+        raise ValueError("wrong cleanup stage")
+    return inspect()

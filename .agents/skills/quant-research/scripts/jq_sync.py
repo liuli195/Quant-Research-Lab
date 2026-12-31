@@ -76,7 +76,11 @@ def build_parser() -> argparse.ArgumentParser:
     for operation in ("cleanup-preview","cleanup-execute"):
         item=commands.add_parser(operation)
         item.add_argument("--object",required=True)
+        item.add_argument("--execution",type=Path)
+        item.add_argument("--export",help="exact archive_sync export path")
+        item.add_argument("--action",choices=("trash","restore","purge","clean"))
         if operation=="cleanup-execute":
+            item.add_argument("--exclusive",action="store_true")
             item.add_argument("--confirm",required=True)
     auth = commands.add_parser("auth")
     auth.add_argument("--profile")

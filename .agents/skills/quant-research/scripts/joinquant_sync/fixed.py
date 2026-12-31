@@ -209,6 +209,8 @@ with open(p,{"'xb'" if create else "'rb'"}) as f:
                 or dict(doc, file=original["file"]) != original
                 or any(file[key] != original["file"][key] for key in ("dev", "ino"))):
             raise ValueError("log ownership changed")
+        if not short:
+            job.log_seal = file
         return current["content"].encode()
     if not current.get("ok") or current.get("content") != "":
         raise ValueError("log readback changed")
@@ -368,6 +370,15 @@ def finish(job, repository):
         strategy=job.name,
         finished=True,
     )
+    seal = job.out / "log-seal.json"
+    if seal.exists():
+        record["seal"] = read(seal)
+    capture = job.out / "research.json"
+    if capture.exists() and (export := read(capture).get("export_owner")):
+        from .space import keep_export
+        if export["path"] != read(capture)["export"] or export["space"] != owner["space"]:
+            raise ValueError("collection export mismatch")
+        keep_export(job.slot, folder, proof, export, (job.out/"facts.json").read_bytes(), raw)
     evidence(job.out / "archived.json", record)
     evidence(job.slot / (job.token + ".json"), record)
     # Keep the last verified source and history for the next use.

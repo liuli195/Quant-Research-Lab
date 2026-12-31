@@ -924,6 +924,8 @@ class Trial:
                 raw = (self.out/"audit.jsonl").read_bytes()
                 short = self.check_logs(page, completed=True, formal=raw)
                 run_stage.check_pair(self, intent, short)
+                if getattr(self, "log_seal", None):
+                    fixed.evidence(self.out / "log-seal.json", self.log_seal)
         proof.update(target=self.name,ordinal=item["page_ordinal"],receipt=receipt,offline=False,
             executed_sha256=executed,receipt_binding=saved["binding"])
         if self.shared:
@@ -965,7 +967,8 @@ class Trial:
             )
             self.save(
                 "research.json",
-                dict(export=result["export_path"], attribution=self.path),
+                dict(export=result["export_path"], attribution=self.path,
+                     export_owner=result.get("export_owner")),
             )
             with (self.out / "audit.jsonl").open("xb") as stream:
                 stream.write(result["attribution"])

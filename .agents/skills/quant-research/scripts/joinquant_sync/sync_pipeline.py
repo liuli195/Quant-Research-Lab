@@ -186,7 +186,9 @@ def _require_legacy_identity(existing, target):
     else:
         known = {a["remote_id"] for a in stored.get("aliases", [])}
         known.add(stored["url"].split("=")[-1])
-        matched = bool(known.intersection(target["aliases"]))
+        # Older history entries may provide just the original detail URL.
+        matched = (bool(known.intersection(target["aliases"])) if target.get("aliases")
+                   else bool(stored["url"]) and target.get("detail_url") == stored["url"])
     if stored.get("history_binding") or not matched:
         raise IntegrityError("conflicting legacy archive identity")
 
@@ -1808,13 +1810,21 @@ def sync_selected_backtest(
                 locks.enter_context(object_lock(slot))
                 owners = fixed.LinkOwners(slot)
             locks.enter_context(object_lock(fixed.observations_root(repository)))
-        result = _sync_backtest(page,repository,strategy_name,target_selector,attribution_path,proof,owners)
+        retained = []
+        result = _sync_backtest(page,repository,strategy_name,target_selector,attribution_path,
+                                proof,owners,retained)
         if owners:
             owners.save()
+            if retained and result["status"] in ("committed", "unchanged"):
+                from .space import keep_export
+                folder = repository / "joinquant/strategies" / result["strategy_id"] / "backtests" / str(result["backtest_id"])
+                for sample in retained:
+                    keep_export(slot, folder, proof, sample["export_owner"],
+                                sample["raw"], sample["attribution"])
         return result
 
 
-def _sync_backtest(page, repository, strategy_name, target_selector, attribution_path, proof, owners):
+def _sync_backtest(page, repository, strategy_name, target_selector, attribution_path, proof, owners, retained):
     execution = proof is not None
     strategy = None if execution else fetch_strategy_default_code(page, strategy_name)
     targets = discover_history_targets(page, strategy_name)
@@ -1979,8 +1989,9 @@ def _sync_backtest(page, repository, strategy_name, target_selector, attribution
     if existing and selected_attribution_path:
         from .cleanup import recovery
         restore_url = existing["source"]["url"] if execution else target["detail_url"]
+        keys = dict(slot=owners.path.parent,token=proof["token"]) if owners else {}
         restore = recovery(object_dir,selected_attribution_path,str(restore_url),
-                           hashlib.sha256(str(browser["code"]).encode()).hexdigest())
+                           hashlib.sha256(str(browser["code"]).encode()).hexdigest(), **keys)
         if restore:
             restore_options["recover"] = restore
     research_before = fetch_research_backtest(
@@ -2036,6 +2047,8 @@ def _sync_backtest(page, repository, strategy_name, target_selector, attribution
         actual = dict(bundle=research["bundle"], attribution=research["attribution"])
         if _research_remote_fingerprint(actual) != proof["history"]["facts"]:
             raise IntegrityError("trial result changed")
+        retained.extend(sample for sample in (research_before, research_after)
+                        if sample.get("export_owner"))
     remote_fingerprint = _canonical_sha256(
         {
             "target": _target_fingerprint(final),

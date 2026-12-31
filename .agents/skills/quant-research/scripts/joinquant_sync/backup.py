@@ -136,13 +136,22 @@ def _restore(root, rel, paths):
     return commit, root/"copy"/rel
 
 
-def verify(folder):
+def verify(folder, *, export=None):
     local, _, paths = inspect(folder)
+    if export:
+        from .space import export_copy
+        extra = export_copy(export["path"])
+        paths.append(extra)
     with tempfile.TemporaryDirectory(prefix="jq-backup-") as tmp:
         commit, restored = _restore(Path(tmp),local["object"],paths)
         remote, _, _ = inspect(restored)
         if local!=remote or any((restored/p).stat().st_size!=(folder/p).stat().st_size for p in paths):
             raise ValueError("remote content mismatch")
+        if export:
+            if ((folder/extra).resolve() != (folder/extra).absolute()
+                    or (restored/extra).read_bytes() != (folder/extra).read_bytes()
+                    or digest(gzip.decompress((restored/extra).read_bytes())) != export["sha256"]):
+                raise ValueError("remote export mismatch")
         if inspect(folder)[0]!=local:
             raise ValueError("local archive changed")
         return dict(remote,repository=REMOTE,commit=commit,status="verified")

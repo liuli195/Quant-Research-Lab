@@ -21,7 +21,25 @@ def build_research_export_script(
     export_path: str,
     *,
     after_times: dict[str, str] | None = None,
+    exclusive: bool = False,
 ) -> str:
+    write = """write_file(_path, json.dumps(payload, ensure_ascii=False), append=False)
+print("joinquant archive export written: " + _path)"""
+    if exclusive:
+        write = """import hashlib
+_full = os.path.abspath(os.path.join(os.path.expanduser('~'), _path))
+if os.path.realpath(_full) != _full:
+    raise ValueError("unsafe export")
+_raw = json.dumps(payload, ensure_ascii=False).encode("utf8")
+with open(_full, "xb") as _f:
+    _f.write(_raw)
+    _f.flush()
+    os.fsync(_f.fileno())
+    _s = os.fstat(_f.fileno())
+    if _s.st_nlink != 1 or not os.path.samestat(_s, os.lstat(_full)):
+        raise ValueError("export identity changed")
+    print(json.dumps(dict(path=_path, dev=_s.st_dev, ino=_s.st_ino, size=_s.st_size,
+                          ctime=_s.st_ctime_ns, sha256=hashlib.sha256(_raw).hexdigest())))"""
     return f"""
 import datetime
 import decimal
@@ -105,8 +123,7 @@ payload = {{
 directory = os.path.dirname(_path)
 if directory:
     os.makedirs(os.path.join(os.path.expanduser("~"), directory), exist_ok=True)
-write_file(_path, json.dumps(payload, ensure_ascii=False), append=False)
-print("joinquant archive export written: " + _path)
+{write}
 """.strip()
 
 
@@ -280,7 +297,7 @@ def fetch_research_backtest(
         _EXECUTE_JS,
         {
             "code": build_research_export_script(
-                backtest_id, export_path, after_times=after_times
+                backtest_id, export_path, after_times=after_times, exclusive=retain_export
             )
         },
     )
@@ -295,6 +312,15 @@ def fetch_research_backtest(
         raise ResearchCloudError("research export is invalid JSON") from error
     if not isinstance(bundle, dict):
         raise ResearchCloudError("research export root is not an object")
+    if retain_export:
+        from . import backup, fixed
+        owner = json.loads(execution["stdout"].splitlines()[-1])
+        raw = raw_text.encode()
+        if (owner["path"] != export_path or not owner["ino"]
+                or owner["size"] != len(raw) or owner["sha256"] != backup.digest(raw)
+                or bundle["metadata"]["backtest_id"] != backtest_id):
+            raise ResearchCloudError("export changed")
+        owner.update(space=fixed.fingerprint(workspace(frame)))
     attribution = b""
     if attribution_path:
         try:
@@ -311,5 +337,5 @@ def fetch_research_backtest(
         "raw": raw_text.encode("utf-8"),
         "attribution": attribution,
         "execution": execution,
-        **({"export_path":export_path} if retain_export else {}),
+        **({"export_path":export_path, "export_owner":owner} if retain_export else {}),
     }

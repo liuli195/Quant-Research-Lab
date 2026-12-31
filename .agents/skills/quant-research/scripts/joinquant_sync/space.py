@@ -1,0 +1,405 @@
+"""Opt-in, single-object cleanup of completed fixed runs."""
+
+import gzip
+import json
+from pathlib import Path
+import re
+
+from . import archive, backup, cleanup, fixed
+
+
+def export_copy(name):
+    if not re.fullmatch(r"jq_auto_exports/archive_sync_[a-f0-9]{32}\.json", name):
+        raise ValueError("unknown export")
+    return "exports/" + Path(name).name + ".gz"
+
+
+def root(slot, token):
+    if not re.fullmatch(r"jq93[a-f0-9]{32}", token):
+        raise ValueError("invalid run")
+    return slot / "cleanup" / token
+
+
+def check_export(proof, owner, raw, audit):
+    from .sync_pipeline import _research_remote_fingerprint
+
+    if (
+        not owner["ino"]
+        or owner["size"] != len(raw)
+        or owner["sha256"] != backup.digest(raw)
+        or _research_remote_fingerprint(dict(bundle=json.loads(raw), attribution=audit))
+        != proof["history"]["facts"]
+    ):
+        raise ValueError("export does not belong to this run")
+
+
+def keep_export(slot, folder, proof, owner, raw, audit):
+    """Keep the exact original including volatile metadata, outside frozen tables."""
+    copy = folder / export_copy(owner["path"])
+    journal = root(slot, proof["token"]) / Path(owner["path"]).name
+    if copy.resolve() != copy.absolute() or journal.resolve() != journal.absolute():
+        raise ValueError("redirected export")
+    check_export(proof, owner, raw, audit)
+    copy.parent.mkdir(parents=True, exist_ok=True)
+    if not copy.exists():
+        with copy.open("xb") as stream:
+            stream.write(gzip.compress(raw, mtime=0))
+    if gzip.decompress(copy.read_bytes()) != raw:
+        raise ValueError("export backup changed")
+    journal.mkdir(parents=True, exist_ok=True)
+    fixed.evidence(
+        journal / "owner.json", dict(owner=owner, history=proof["history_binding"])
+    )
+
+
+class ExclusiveFiles(cleanup.ResearchFiles):
+    def __init__(self, frame):
+        super().__init__(frame)
+        self.account = cleanup.workspace(frame)
+
+    def request(self, source, action, expected=None):
+        from .research_cloud import _EXECUTE_JS
+
+        if cleanup.workspace(self.frame) != self.account:
+            raise ValueError("workspace changed")
+        program = Path(__file__).with_name("trash_kernel.py").read_text("utf8")
+        program += f"\nprint(json.dumps(operate({source!r}, {action!r}, {expected!r})))"
+        result = self.frame.evaluate(_EXECUTE_JS, dict(code=program))
+        if not result.get("ok"):
+            raise ValueError("unconfirmed research operation")
+        return json.loads(result["stdout"].strip())
+
+
+def eligible(slot, proof, folder, export):
+    token = proof["token"]
+    directory = root(slot, token)
+    state = fixed.read(slot / "state.json")
+    run = fixed.read(slot / (token + ".json"))
+    owner = run["ownership"]
+    intent = fixed.read(slot / (token + ".submit.json"))
+    info, audit, _ = backup.inspect(folder)
+    source = token + ".jsonl"
+    if (
+        state["pending"] is not None
+        or not run["finished"]
+        or not proof["target"].startswith("【测试】")
+        or run["strategy"] != proof["target"]
+        or state["name"] != run["strategy"]
+        or run["account"] != proof["history"]["account"]
+        or run["history"] != proof["history_binding"]
+        or not run["history"]
+        or run["archive"] != info
+        or info["source"] != source
+        or owner["slot"] != slot.name
+        or intent["slot"] != slot.name
+        or owner["token"] != token
+        or owner["path"] != source
+        or owner["file"]["size"] != 0
+        or not owner["file"]["ino"]
+        or intent["owner"] != fixed.fingerprint(owner)
+    ):
+        raise ValueError("not an exclusive completed test run")
+    if any(path.exists() for path in cleanup.paths(folder)):
+        raise ValueError("existing legacy cleanup")
+    version = dict(owner["file"], size=info["bytes"], sha256=info["sha256"])
+    if "seal" in run:
+        version["ctime"] = run["seal"]["ctime"]
+    journal = directory / "log"
+    extra = None
+    if export is not None:
+        copy = folder / export_copy(export)
+        journal = directory / Path(export).name
+        saved = fixed.read(journal / "owner.json")
+        extra = saved["owner"]
+        if (
+            saved["history"] != run["history"]
+            or extra["path"] != export
+            or extra["space"] != owner["space"]
+            or copy.resolve() != copy
+        ):
+            raise ValueError("unowned export")
+        check_export(proof, extra, gzip.decompress(copy.read_bytes()), audit)
+        source, version = export, extra
+    if journal.resolve() != journal or journal.is_symlink():
+        raise ValueError("unsafe journal")
+    return (
+        journal,
+        dict(
+            source=source,
+            version=version,
+            history=run["history"],
+            sealed=bool(extra or "seal" in run),
+            space=owner["space"],
+            account=run["account"],
+            archive=info,
+        ),
+        extra,
+    )
+
+
+def check_item(item, observed, location):
+    if observed["location"] != location:
+        raise ValueError("unexpected location")
+    if location == "missing":
+        return
+    file = observed["file"]
+    if any(file[k] != item["version"][k] for k in ("ino", "dev", "size", "sha256")):
+        raise ValueError("file identity changed")
+    if location == "trash" and (
+        observed["name"] != Path(item["source"]).name or not observed["info"]["ino"]
+    ):
+        raise ValueError("ambiguous trash item")
+
+
+def saved(path):
+    if path.is_symlink():
+        raise ValueError("redirected evidence")
+    return cleanup._read(path) if path.exists() else None
+
+
+def result(stage, plan, after):
+    before = plan["before"]["file"]["allocated"]
+    return dict(
+        status={"trash": "isolated", "purge": "purged", "restore": "restored"}[stage],
+        plan=plan,
+        after=after,
+        allocated_before=before,
+        allocated_after=0 if stage == "purge" else after["file"]["allocated"],
+        space_confirmed=False,
+    )
+
+
+def validate(plan, item):
+    cleanup.require_backup(plan["backup"])
+    if (
+        plan["item"] != item
+        or any(plan["backup"][k] != v for k, v in item["archive"].items())
+        or plan["confirm"]
+        != cleanup.checksum({k: v for k, v in plan.items() if k != "confirm"})
+    ):
+        raise ValueError("changed cleanup plan")
+
+
+def transition(
+    store, folder, journal, item, extra, action, stage, confirm, parent=None
+):
+    intent = journal / (stage + "-intent.json")
+    ack = journal / (stage + "-ack.json")
+    receipt = journal / (stage + "-receipt.json")
+    pending = saved(intent)
+    completed = saved(receipt)
+    if (
+        pending
+        and parent
+        and action == "clean"
+        and stage == "purge"
+        and confirm == parent
+    ):
+        if pending["parent"] != parent or pending["action"] != action:
+            raise ValueError("wrong parent approval")
+        confirm = pending["confirm"]
+    if completed:
+        if (
+            not pending
+            or pending != completed["plan"]
+            or completed["after"] != saved(ack)
+        ):
+            raise ValueError("missing cleanup evidence")
+        validate(pending, item)
+        if pending["stage"] != stage or pending["action"] != action:
+            raise ValueError("wrong cleanup action")
+        if confirm and confirm != pending["confirm"]:
+            raise ValueError("already processed")
+        return completed
+
+    proof = backup.verify(folder, export=extra)
+    cleanup.require_backup(proof)
+    current = store.request(item["source"], "inspect")
+    destination = {"trash": "trash", "purge": "missing", "restore": "source"}[stage]
+    if pending:
+        validate(pending, item)
+        if (
+            pending["backup"] != proof
+            or pending["action"] != action
+            or pending["stage"] != stage
+            or pending["parent"] != parent
+        ):
+            raise ValueError("pending approval changed")
+        if not confirm:
+            return dict(
+                status="pending",
+                location=current["location"],
+                confirm=parent or pending["confirm"],
+            )
+        if confirm != pending["confirm"]:
+            raise ValueError("wrong recovery approval")
+        # A newly isolated original can be identified positively. Disappearance cannot.
+        after = saved(ack)
+        if after is None:
+            if stage != "trash" or current["location"] != "trash":
+                raise ValueError("no acknowledgement; preserve and investigate")
+            check_item(item, current, "trash")
+            after = current
+            cleanup._record(ack, after)
+        plan = pending
+    else:
+        check_item(item, current, "source" if stage == "trash" else "trash")
+        if (
+            stage != "trash"
+            and current != verified_stage(journal, item, "trash")["after"]
+        ):
+            raise ValueError("trash item replaced")
+        if (
+            stage == "trash"
+            and item.get("sealed")
+            and current["file"]["ctime"] != item["version"]["ctime"]
+        ):
+            raise ValueError("file modified since capture")
+        plan = dict(
+            action=action,
+            stage=stage,
+            item=item,
+            backup=proof,
+            before=current,
+            parent=parent,
+        )
+        plan["confirm"] = cleanup.checksum(plan)
+        validate(plan, item)
+        if not confirm:
+            return dict(status="preview", **plan)
+        if confirm != plan["confirm"] and not (
+            stage == "purge" and action == "clean" and confirm == parent
+        ):
+            raise ValueError("preview changed")
+        if not eligible_from_disk(folder, item, extra):
+            raise ValueError("local backup changed")
+        cleanup._record(intent, plan)
+        after = store.request(item["source"], stage, current)
+        check_item(item, after, destination)
+        cleanup._record(ack, after)
+    check_item(item, after, destination)
+    if store.request(item["source"], "inspect") != after:
+        raise ValueError("unconfirmed final state")
+    done = result(stage, plan, after)
+    cleanup._record(receipt, done)
+    return done
+
+
+def eligible_from_disk(folder, item, extra):
+    if backup.inspect(folder)[0] != item["archive"]:
+        return False
+    if extra:
+        raw = gzip.decompress((folder / export_copy(extra["path"])).read_bytes())
+        return backup.digest(raw) == extra["sha256"]
+    return True
+
+
+def run(args, profile, folder):
+    proof = fixed.read(args.execution)
+    if proof.get("offline") is not False:
+        raise ValueError("live execution required")
+    account = proof["history"]["account"]
+    slot = fixed.slot_path(profile, account, proof["baseline"]["project_id"])
+    action = args.action or "trash"
+    confirm = getattr(args, "confirm", None)
+    if args.command == "cleanup-execute" and (
+        not args.exclusive or not re.fullmatch("[0-9a-f]{64}", confirm or "")
+    ):
+        raise ValueError("explicit exclusive window and confirmation required")
+    if not slot.is_dir() or (slot / ".sync.lock").is_symlink():
+        raise ValueError("missing fixed slot")
+    with archive.object_lock(slot):
+        journal, item, extra = eligible(slot, proof, folder, args.export)
+        with cleanup.connect(profile, account) as store:
+            if fixed.fingerprint(store.account) != item["space"]:
+                raise ValueError("wrong workspace")
+            for stage in ("purge", "restore"):
+                if (journal / (stage + "-intent.json")).exists() and not (
+                    action == stage or (stage == "purge" and action == "clean")
+                ):
+                    raise ValueError("conflicting final operation")
+            if action in ("restore", "purge"):
+                if not saved(journal / "trash-receipt.json"):
+                    raise ValueError("verified isolation required")
+                return transition(
+                    store, folder, journal, item, extra, action, action, confirm
+                )
+            moved = transition(
+                store, folder, journal, item, extra, action, "trash", confirm
+            )
+            if (
+                action == "clean"
+                and not confirm
+                and (journal / "purge-intent.json").exists()
+            ):
+                return transition(
+                    store,
+                    folder,
+                    journal,
+                    item,
+                    extra,
+                    action,
+                    "purge",
+                    None,
+                    moved["plan"]["confirm"],
+                )
+            if action != "clean" or moved["status"] != "isolated" or not confirm:
+                return moved
+            if moved["plan"]["action"] != "clean":
+                raise ValueError("separate purge approval required")
+            return transition(
+                store, folder, journal, item, extra, action, "purge", confirm, confirm
+            )
+
+
+def verified_stage(journal, item, stage):
+    pending = saved(journal / (stage + "-intent.json"))
+    reply = saved(journal / (stage + "-ack.json"))
+    receipt = saved(journal / (stage + "-receipt.json"))
+    if not pending or reply is None or not receipt:
+        raise archive.IntegrityError("unresolved cleanup request")
+    validate(pending, item)
+    check_item(
+        item, reply, {"trash": "trash", "purge": "missing", "restore": "source"}[stage]
+    )
+    if pending["stage"] != stage or receipt != result(stage, pending, reply):
+        raise archive.IntegrityError("conflicting cleanup receipt")
+    return receipt
+
+
+def recover(folder, slot, token, source, url, code):
+    journal = root(slot, token) / "log"
+    if not journal.exists():
+        return None
+    plan = saved(journal / "trash-intent.json")
+    if not plan or journal.resolve() != journal:
+        raise archive.IntegrityError("unresolved cleanup request")
+    item = plan["item"]
+    move = verified_stage(journal, item, "trash")
+    info, raw, _ = backup.inspect(folder)
+    record = fixed.read(slot / (token + ".json"))
+    if (
+        info != item["archive"]
+        or info != record["archive"]
+        or record["ownership"]["space"] != item["space"]
+        or record["history"] != item["history"]
+        or not record["finished"]
+        or source != token + ".jsonl"
+        or source != item["source"]
+        or (source, url, code) != (info["source"], info["url"], info["code"])
+    ):
+        raise archive.IntegrityError("cleanup evidence mismatch")
+    for stage in ("restore", "purge"):
+        if any(journal.glob(stage + "-*.json")):
+            final = verified_stage(journal, item, stage)
+            if final["plan"]["before"] != move["after"]:
+                raise archive.IntegrityError("conflicting isolation receipt")
+            if stage == "restore":
+                return None
+
+    def read_backup(account, observed):
+        if fixed.fingerprint(account) != item["space"] or observed is not None:
+            raise archive.IntegrityError("conflicting source")
+        return raw
+
+    return read_backup
