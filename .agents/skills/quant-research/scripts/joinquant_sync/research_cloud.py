@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import time
 import uuid
 from contextlib import contextmanager
 from urllib.parse import urlsplit
@@ -162,12 +163,16 @@ def _research_frame(page: Page) -> Frame:
 
 
 _EXECUTE_JS = r"""
-async ({ code, lifecycle, owned, timeout = 240000 }) => {
+async ({ code, lifecycle, owned, timeout = 240000, deadline }) => {
+  const expired = () => deadline !== undefined && Date.now() >= deadline;
+  const unsent = {ok:false, unsent:true, error:"research execution timeout"};
+  if (expired()) return unsent;
   const match = location.pathname.match(/^\/user\/[^/]+\//);
   if (!match) return {ok: false, error: `unexpected workspace path: ${location.pathname}`};
   const base = match[0];
   const ajax = (url, options = {}) => new Promise((resolve, reject) => {
     require(["base/js/utils"], utils => {
+      if (expired()) return reject(unsent);
       utils.ajax(url, options)
         .done((data, _status, response) => resolve({data, status: response.status}))
         .fail(response => reject(new Error(`${response.status} ${url}`)));
@@ -201,16 +206,17 @@ async ({ code, lifecycle, owned, timeout = 240000 }) => {
     const protocol = location.protocol === "https:" ? "wss:" : "ws:";
     const url = `${protocol}//${location.host}${base}api/kernels/${kernel.id}/channels?session_id=${encodeURIComponent(session)}`;
     const result = await new Promise((resolve, reject) => {
+      if (expired()) return reject(unsent);
       const ws = new WebSocket(url);
       let reply = null, idle = false, stdout = "", stderr = "";
-      const deadline = performance.now() + timeout;
+      const end = Math.min(deadline ?? Infinity, Date.now() + timeout);
       const expire = () => {
         clearTimeout(timer);
         ws.onopen = ws.onmessage = ws.onerror = null;
         ws.close();
         reject(new Error("research execution timeout"));
       };
-      const timer = setTimeout(expire, timeout);
+      const timer = setTimeout(expire, Math.max(0,end-Date.now()));
       const finish = () => {
         if (!reply || !idle) return;
         clearTimeout(timer); ws.close(); resolve({reply, stdout, stderr});
@@ -222,14 +228,15 @@ async ({ code, lifecycle, owned, timeout = 240000 }) => {
         reject(new Error("research websocket error"));
       };
       ws.onopen = () => {
-        if (performance.now() >= deadline) return expire();
-        ws.send(JSON.stringify({
+        const payload = JSON.stringify({
           header: {msg_id: messageId, username: "archive", session,
             date: new Date().toISOString(), msg_type: "execute_request", version: "5.3"},
           parent_header: {}, metadata: {}, channel: "shell", buffers: [],
           content: {code, silent: false, store_history: false, user_expressions: {},
             allow_stdin: false, stop_on_error: true},
-        }));
+        });
+        if (Date.now() >= end) return expire();
+        ws.send(payload);
       };
       ws.onmessage = event => {
         let message; try { message = JSON.parse(event.data); } catch (_) { return; }
@@ -251,6 +258,7 @@ async ({ code, lifecycle, owned, timeout = 240000 }) => {
     }
     return {ok: true, stdout: result.stdout, stderr: result.stderr};
   } catch (error) {
+    if (error === unsent) return unsent;
     return {ok: false, error: error && error.message ? error.message : String(error)};
   } finally {
     if (!lifecycle && kernel && kernel.id) { try { await api(`kernels/${kernel.id}`, {method: "DELETE"}); } catch (_) {} }
@@ -330,12 +338,22 @@ def research_session(frame, marker=None, *, remaining=None):
     origin = frame.url
     identity = fixed.fingerprint(origin)
     confirm_shutdown(frame, marker)
-    if remaining:
-        remaining()
+    budget = dict(deadline=int((time.time()+remaining())*1000)) if remaining else {}
     if marker:
         # No trustworthy identifier if the start response itself is lost.
         fixed.atomic_save(marker,dict(workspace=identity,owned=""))
-    started = frame.evaluate(_EXECUTE_JS, dict(lifecycle="start"))
+    try:
+        if remaining:
+            remaining()
+    except Exception:
+        if marker:
+            fixed.atomic_save(marker,dict(workspace=identity,owned=None))
+        raise
+    started = frame.evaluate(_EXECUTE_JS, dict(lifecycle="start", **budget))
+    if started.get("unsent") is True and not started.get("kernel") and not started.get("ok"):
+        if marker:
+            fixed.atomic_save(marker,dict(workspace=identity,owned=None))
+        raise TimeoutError("research start deadline reached")
     owned = started.get("kernel")
     if not started.get("ok") or not isinstance(owned,str) or not owned.replace("-","").isalnum():
         raise ResearchCloudError("research start unconfirmed")
@@ -345,7 +363,7 @@ def research_session(frame, marker=None, *, remaining=None):
             raise ResearchCloudError("workspace changed, check owned kernel")
         options = {}
         if action=="use" and remaining:
-            options["timeout"] = max(1,int(remaining()*1000))
+            options.update(budget,timeout=max(1,int(remaining()*1000)))
         result = frame.evaluate(_EXECUTE_JS, dict(lifecycle=action,owned=owned,code=code,**options))
         if result.get("error")=="research execution timeout":
             raise ResearchCloudError("research execution timeout")

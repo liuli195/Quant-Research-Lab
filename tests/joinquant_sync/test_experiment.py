@@ -716,7 +716,7 @@ def test_initial_dates_only_on_new_template():
             created_form(fresh, old, day)
 
 
-@pytest.mark.parametrize("failure",[True, False, "archive", "drift", "expired", "click", "empty"])
+@pytest.mark.parametrize("failure",[True, False, "archive", "drift", "expired", "click", "empty", "cap-null", "cap-403"])
 def test_existing_preview_and_approval(tmp_path, monkeypatch, capsys, failure):
     import jq_sync
     from contextlib import nullcontext
@@ -877,6 +877,12 @@ def test_existing_preview_and_approval(tmp_path, monkeypatch, capsys, failure):
             log.write_text("audit")
             def evidence(p,url):
                 pages.append(url)
+                if failure in ("cap-null","cap-403"):
+                    response = None if failure=="cap-null" else dict(code="403")
+                    return dict(code=plan["form"]["code"],normal_log=b"{}\n"*1000,normal_log_rows=1000,
+                        normal_log_status="capped_free",normal_log_error=None,official_summary=b"summary",
+                        normal_log_raw_pages=[dict(offset=0,response=dict(data=dict(logArr=["x"]*1000))),
+                                              dict(offset=1000,response=response,blocked_free=True)])
                 failed = failure=="empty" and len(pages)==1
                 return dict(code=plan["form"]["code"],normal_log=b"", normal_log_rows=0,
                     normal_log_status="failed" if failed else "complete",
@@ -906,13 +912,14 @@ def test_existing_preview_and_approval(tmp_path, monkeypatch, capsys, failure):
             monkeypatch.setattr(pipeline,"_build_backtest_batch",halt)
             assert jq_sync.main(args)==2
             error = json.loads(capsys.readouterr().out.splitlines()[-1])
-            if failure=="empty":
+            if failure in ("empty","cap-null"):
                 assert "incomplete normal log" in error["reason"],error
                 assert not samples and len(pages)==1 and not (out/"sync-start.json").exists()
                 return
-            assert ("reached archive" if failure=="archive" else "browser evidence changed") in error["reason"],error
+            expected_archive = failure in ("archive","cap-403")
+            assert ("reached archive" if expected_archive else "browser evidence changed") in error["reason"],error
             assert len(pages)==2 and len(set(pages))==2
-            assert len(samples)==(2 if failure=="archive" else 1) and len(set(samples))==len(samples)
+            assert len(samples)==(2 if expected_archive else 1) and len(set(samples))==len(samples)
             assert fixed.read(slot/"state.json")["pending"]==plan["token"]
             assert jq_sync.main(args)==2 and len(pages)==2
             return

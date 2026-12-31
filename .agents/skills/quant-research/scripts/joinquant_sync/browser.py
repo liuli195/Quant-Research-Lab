@@ -214,8 +214,13 @@ def discover_active_simulations(page: Page, *, quick=False, inventory=None) -> l
         # Only destructive batch cleanup requires a complete initial reference.
         # A blank page cannot establish that the account has no simulations.
         current = {row["page_space_id"]:(row["name"],row["status"]) for row in rows}
+        candidates = page.locator(
+            'tr[_status], tr[data-backtestspaceid], tr:has(td[_backtestid]), '
+            'tr:has(a[href*="/algorithm/live/index"])')
         if (page.url != "https://www.joinquant.com/algorithm/trade/list"
-                or not current or len(rows) != page.locator("tr[_status]").count()
+                or not current or len(rows) != candidates.count()
+                or page.locator('li.page:not(.selected):not(.active) a, li.next a, li.previous a, '
+                                'a[rel="next"], a[rel="prev"], a[href*="/algorithm/trade/list?"][href*="page="]').count()
                 or (quick and current != inventory)):
             raise SimulationDiscoveryError("incomplete or changed simulation inventory")
         if not quick:
@@ -619,6 +624,15 @@ def official_summary_csv(payload: bytes) -> bytes:
     return payload
 
 
+def backtest_log_capped(response):
+    return isinstance(response, dict) and response.get("code") in (403, "403")
+
+
+def backtest_log_terminal(data):
+    return (isinstance(data, dict) and data.get("logArr") == []
+            and (data.get("max") is True or data.get("state") in (2, 3, "2", "3")))
+
+
 def fetch_backtest_browser_evidence(page: Page, target_url: str) -> dict[str, object]:
     code,source_response=read_backtest_source(page,target_url)
     log_id = str(page.locator("#export-log-button").get_attribute("backtestid") or "")
@@ -645,7 +659,9 @@ def fetch_backtest_browser_evidence(page: Page, target_url: str) -> dict[str, ob
                 raw_pages=raw_log_pages,
             )
         response = result.get("value")
-        if not isinstance(response, dict) or response.get("code") in {403, "403"}:
+        if not isinstance(response, dict):
+            raise FreeLogIncomplete("backtest log response is invalid")
+        if backtest_log_capped(response):
             raw_log_pages.append(
                 {
                     "offset": offset,
@@ -669,10 +685,7 @@ def fetch_backtest_browser_evidence(page: Page, target_url: str) -> dict[str, ob
             {"offset": offset + index, "text": str(line)}
             for index, line in enumerate(data["logArr"])
         ]
-        terminal = not rows and (
-            data.get("max") is True or data.get("state") in {2, 3, "2", "3"}
-        )
-        return {"rows": rows, "end": terminal}
+        return {"rows": rows, "end": backtest_log_terminal(data)}
 
     logs, log_status, normal_log_error = collect_backtest_logs(fetch_log_page)
     log_bytes = (

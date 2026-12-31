@@ -44,6 +44,8 @@ from .archive import (
 from .browser import (
     FreeLogIncomplete,
     TargetDiscoveryError,
+    backtest_log_capped,
+    backtest_log_terminal,
     discover_all_simulations,
     discover_history_targets,
     discover_active_simulations,
@@ -1902,10 +1904,11 @@ def experiment_log_status(browser):
             or rows != len(browser["normal_log"].splitlines())):
         raise IntegrityError("incomplete normal log evidence")
     last = pages[-1]
-    data = (last.get("response") or {}).get("data") or {}
-    terminal = (status == "complete" and data.get("logArr") == []
-                and (data.get("max") is True or data.get("state") in (2,3,"2","3")))
-    capped = status == "capped_free" and last.get("blocked_free") is True and rows >= 1000
+    response = last.get("response")
+    terminal = (status == "complete" and isinstance(response, dict) and not last.get("blocked_free")
+                and not backtest_log_capped(response) and backtest_log_terminal(response.get("data")))
+    capped = (status == "capped_free" and last.get("blocked_free") is True
+              and rows >= 1000 and backtest_log_capped(response))
     if last.get("offset") != rows or not (terminal or capped):
         raise IntegrityError("incomplete normal log pagination")
     return status, rows
