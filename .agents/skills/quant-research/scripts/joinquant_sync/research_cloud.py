@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from contextlib import contextmanager
 from urllib.parse import urlsplit
 
 from typing import TYPE_CHECKING
@@ -161,7 +162,7 @@ def _research_frame(page: Page) -> Frame:
 
 
 _EXECUTE_JS = r"""
-async ({ code }) => {
+async ({ code, lifecycle, owned }) => {
   const match = location.pathname.match(/^\/user\/[^/]+\//);
   if (!match) return {ok: false, error: `unexpected workspace path: ${location.pathname}`};
   const base = match[0];
@@ -184,7 +185,14 @@ async ({ code }) => {
   const session = (crypto.randomUUID && crypto.randomUUID()) || `archive-${Date.now()}`;
   let kernel;
   try {
-    kernel = await api("kernels", {method: "POST", body: JSON.stringify({name: "python3"})});
+    if (lifecycle === "stop") {
+      await api("kernels/"+encodeURIComponent(owned), {method:"DELETE"});
+      return {ok:true};
+    }
+    kernel = lifecycle === "use" ? {id:owned} :
+      await api("kernels", {method: "POST", body: JSON.stringify({name: "python3"})});
+    if (lifecycle === "start") return {ok:true,kernel:kernel.id};
+    const messageId = session + "-" + Date.now();
     const protocol = location.protocol === "https:" ? "wss:" : "ws:";
     const url = `${protocol}//${location.host}${base}api/kernels/${kernel.id}/channels?session_id=${encodeURIComponent(session)}`;
     const result = await new Promise((resolve, reject) => {
@@ -197,7 +205,7 @@ async ({ code }) => {
       };
       ws.onerror = () => reject(new Error("research websocket error"));
       ws.onopen = () => ws.send(JSON.stringify({
-        header: {msg_id: `archive-${Date.now()}`, username: "archive", session,
+        header: {msg_id: messageId, username: "archive", session,
           date: new Date().toISOString(), msg_type: "execute_request", version: "5.3"},
         parent_header: {}, metadata: {}, channel: "shell", buffers: [],
         content: {code, silent: false, store_history: false, user_expressions: {},
@@ -205,6 +213,7 @@ async ({ code }) => {
       }));
       ws.onmessage = event => {
         let message; try { message = JSON.parse(event.data); } catch (_) { return; }
+        if (lifecycle && message.parent_header?.msg_id !== messageId) return;
         const type = message.header && message.header.msg_type;
         const content = message.content || {};
         if (type === "stream") {
@@ -224,7 +233,7 @@ async ({ code }) => {
   } catch (error) {
     return {ok: false, error: error && error.message ? error.message : String(error)};
   } finally {
-    if (kernel && kernel.id) { try { await api(`kernels/${kernel.id}`, {method: "DELETE"}); } catch (_) {} }
+    if (!lifecycle && kernel && kernel.id) { try { await api(`kernels/${kernel.id}`, {method: "DELETE"}); } catch (_) {} }
   }
 }
 """
@@ -280,6 +289,29 @@ def workspace(frame):
     if len(parts)<4 or parts[1]!="user" or not parts[2]:
         raise ResearchCloudError("unknown workspace")
     return parts[2]
+
+
+@contextmanager
+def research_session(frame):
+    """Own only the new kernel returned by this frame. Never attach to a listed one."""
+    origin = frame.url
+    started = frame.evaluate(_EXECUTE_JS, dict(lifecycle="start"))
+    owned = started.get("kernel")
+    if not started.get("ok") or not isinstance(owned,str) or not owned.replace("-","").isalnum():
+        raise ResearchCloudError("research start unconfirmed")
+
+    def call(action, code=None):
+        if frame.url != origin:
+            raise ResearchCloudError("workspace changed, check owned kernel")
+        result = frame.evaluate(_EXECUTE_JS, dict(lifecycle=action,owned=owned,code=code))
+        if not result.get("ok"):
+            raise ResearchCloudError("research "+action+" unconfirmed")
+        return result.get("stdout")
+
+    try:
+        yield lambda code: call("use",code)
+    finally:
+        call("stop")
 
 
 def fetch_research_backtest(

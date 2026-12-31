@@ -122,12 +122,19 @@ def usage(source=None):
     def fail(error):
         raise error
 
-    count = size = blocks = 0
+    count = size = blocks = remaining = 0
     home = os.path.expanduser("~")
     trash = os.path.join(home, ".local", "share", "Trash")
     watched = {home, os.path.join(home, "jq_auto_exports"),
                os.path.join(trash, "files"), os.path.join(trash, "info")}
-    skip = os.path.basename(source or "")
+    if isinstance(source, list):
+        skip = {os.path.join(home, name) for name in source}
+        for name in source:
+            skip.add(os.path.join(trash, "files", os.path.basename(name)))
+            skip.add(os.path.join(trash, "info", os.path.basename(name)+".trashinfo"))
+    else:
+        name = os.path.basename(source or "")
+        skip = {os.path.join(folder,n) for folder in watched for n in (name,name+".trashinfo")}
     neighbors = []
     try:
         for root, _, names in os.walk(
@@ -135,8 +142,10 @@ def usage(source=None):
         ):
             for name in names:
                 entry = os.lstat(os.path.join(root, name))
+                if os.path.join(root,name) in skip:
+                    remaining += 1
                 if stat.S_ISREG(entry.st_mode):
-                    if root in watched and name not in (skip, skip+".trashinfo"):
+                    if root in watched and os.path.join(root,name) not in skip:
                         neighbors.append((root,name,entry.st_ino,entry.st_size,entry.st_ctime_ns))
                     count += 1
                     size += entry.st_size
@@ -146,5 +155,5 @@ def usage(source=None):
                         blocks = None
     except OSError:
         return None
-    return dict(count=count, bytes=size, allocated=blocks,
+    return dict(count=count, bytes=size, allocated=blocks, remaining=remaining,
                 neighbors=hashlib.sha256(repr(sorted(neighbors)).encode()).hexdigest())

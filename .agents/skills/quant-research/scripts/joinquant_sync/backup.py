@@ -122,8 +122,9 @@ def _restore(root, rel, paths):
             cwd=root,env=env,capture_output=True,timeout=300,check=True)
         return result.stdout.decode().strip()
 
-    git("clone","--no-local","--no-checkout","--depth=1","--filter=blob:none",
-        "--single-branch","--branch","main",REMOTE,"copy")
+    if not (root/"copy").exists():
+        git("clone","--no-local","--no-checkout","--depth=1","--filter=blob:none",
+            "--single-branch","--branch","main",REMOTE,"copy")
     commit = git("-C","copy","rev-parse","refs/remotes/origin/main")
     names = [rel+"/"+name for name in paths]
     entries = git("-C","copy","ls-tree","-r","-z",commit,"--",rel).rstrip("\0").split("\0")

@@ -115,7 +115,7 @@ def test_batch_intersection_and_resume(repo,monkeypatch,capsys):
     merge = git("rev-parse","HEAD")
     monkeypatch.setattr(pending,"pull",lambda n:(merge,head,"sample"))
     calls = []
-    def clean(profile,folder,proof,exports,commit,*,authority,until):
+    def clean(profile,folder,proof,exports,commit,*,authority,until,batch):
         authority()
         calls.append(proof["token"])
         if len(calls)==1:
@@ -128,7 +128,7 @@ def test_batch_intersection_and_resume(repo,monkeypatch,capsys):
     assert run(*args)==2 and calls==tokens[:1]
     from types import SimpleNamespace
     now = int(time.time())+1000
-    monkeypatch.setattr(pending,"time",SimpleNamespace(time=lambda:now))
+    monkeypatch.setattr(pending,"time",SimpleNamespace(time=lambda:now,monotonic=time.monotonic))
     assert run(*args)==2 and calls==tokens[:1]
     renewal = [*args[:-1],"--renew-until",str(now+300)]
     assert run(*renewal)==0
@@ -137,7 +137,7 @@ def test_batch_intersection_and_resume(repo,monkeypatch,capsys):
     assert run(*args)==0 and calls==tokens[:1]*2
     report = pending.directory(jq_sync._profile_path(None))/"result-17.json"
     fixed.atomic_save(report,dict(fixed.read(report),status="pending"))
-    monkeypatch.setattr(pending,"time",SimpleNamespace(time=lambda:now+500))
+    monkeypatch.setattr(pending,"time",SimpleNamespace(time=lambda:now+500,monotonic=time.monotonic))
     monkeypatch.setattr(space,"completed_summary",lambda *args:dict(confirmed=True))
     assert run(*args)==0 and len(calls)==2
     assert fixed.read(report)["status"]=="complete"

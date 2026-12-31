@@ -1,0 +1,211 @@
+"""Offline checks of the bounded cleanup window and exact version reuse."""
+from contextlib import contextmanager
+import json
+from types import SimpleNamespace
+
+import pytest
+from joinquant_sync import backup, cleanup, space, trial, trash_kernel
+
+
+def test_history_source_requires_fresh_proof(monkeypatch):
+    from joinquant_sync.batch import Sources
+    reads = []
+    url = "https://www.joinquant.com/algorithm/backtest/source?backtestId=abc"
+    row = dict(detail_url="detail",aliases=["abc"],created_at="today")
+    def read(page, detail):
+        reads.append(detail)
+        return "example",SimpleNamespace(request=SimpleNamespace(method="GET"),url=url,
+                                           headers={"etag":'"strong"'})
+    monkeypatch.setattr(trial,"read_backtest_source",read)
+    response = SimpleNamespace(status=304,headers={"etag":'"strong"'},url=url,
+                               dispose=lambda:None)
+    def get(target,**kwargs):
+        assert kwargs["headers"]["If-None-Match"]=='"strong"' and not kwargs["max_redirects"]
+        return response
+    page = SimpleNamespace(request=SimpleNamespace(get=get))
+    cache = Sources({})
+    assert cache.read(page,"slot",row)==cache.read(page,"slot",row)=="example"
+    assert reads==["detail"]
+    response.headers["etag"]='W/"strong"'
+    with pytest.raises(ValueError):
+        cache.read(page,"slot",row)
+    assert Sources({}).read(page,"slot",row)=="example"
+    assert len(reads)==2
+
+
+def test_unknown_version_reads_again(monkeypatch):
+    from joinquant_sync.batch import Sources
+    codes = iter(["original","original","changed"])
+    monkeypatch.setattr(trial,"read_backtest_source",lambda *a:(next(codes),None))
+    row = dict(detail_url="link",created_at="time",aliases=[])
+    cache = Sources({})
+    assert cache.read(None,"slot",row)==cache.read(None,"slot",row)
+    with pytest.raises(ValueError):
+        cache.read(None,"slot",row)
+
+
+def test_capacity_skips_only_approved_names(tmp_path,monkeypatch):
+    monkeypatch.setenv("USERPROFILE",str(tmp_path))
+    monkeypatch.setenv("HOME",str(tmp_path))
+    (tmp_path/"jq_auto_exports").mkdir()
+    files = ["a.jsonl","jq_auto_exports/b.json"]
+    for name in files:
+        (tmp_path/name).write_bytes(b"data")
+    first = trash_kernel.usage(files)
+    (tmp_path/files[0]).rename(tmp_path/(files[1]+".extra"))
+    assert trash_kernel.usage(files)["neighbors"]!=first["neighbors"]
+    (tmp_path/(files[1]+".extra")).unlink()
+    assert trash_kernel.usage(files)["neighbors"]==first["neighbors"]
+
+
+def test_kernel_owned_for_one_window(monkeypatch):
+    from joinquant_sync.research_cloud import research_session
+    calls=[]
+    class Frame:
+        url="https://www.joinquant.com/user/test/tree"
+        def evaluate(self,script,args):
+            calls.append(args)
+            return dict(ok=True,kernel="owned",stdout="done")
+    frame=Frame()
+    with pytest.raises(TimeoutError):
+        with research_session(frame) as execute:
+            assert execute("one")=="done"
+            assert execute("two")=="done"
+            raise TimeoutError()
+    assert [a.get("lifecycle") for a in calls]==["start","use","use","stop"]
+    assert all(a.get("owned")=="owned" for a in calls[1:])
+
+
+def test_one_backup_checkout_and_frozen_bytes(tmp_path,monkeypatch):
+    import subprocess
+    from joinquant_sync import batch
+    repo=tmp_path/"repo"
+    repo.mkdir()
+    def git(*args):
+        return subprocess.run(["git",*args],cwd=repo,capture_output=True,check=True,text=True).stdout.strip()
+    git("init","-b","main")
+    (repo/".gitattributes").write_text("* -text\n")
+    folders=[]
+    for i in (1,2):
+        folder=repo/f"joinquant/strategies/strategy-100/backtests/{i}"
+        folder.mkdir(parents=True)
+        (folder/"manifest.json").write_bytes(b"{}")
+        folders.append(folder)
+    git("add",".")
+    git("-c","user.name=test","-c","user.email=offline@example.org",
+        "-c","commit.gpgsign=false","commit","-m","sample")
+    monkeypatch.setattr(backup,"REMOTE",repo.as_uri())
+    version=git("rev-parse","HEAD")
+    with batch.Window(tmp_path/"profile",version,tmp_path/"record",[]) as scope:
+        for folder in folders:
+            value=dict(files={"manifest.json":backup.digest(b"{}")},archive=dict(archive=dict(
+                object=backup.relative(folder))))
+            assert scope.verify(folder,value)["commit"]==version
+        assert scope.stats["checkouts"]==1
+        (folders[-1]/"manifest.json").write_bytes(b"[]")
+        with pytest.raises(ValueError):
+            scope.verify(folders[-1],value)
+
+
+def test_window_reuses_private_session_and_measures_batch(monkeypatch,tmp_path):
+    from joinquant_sync import batch
+    events=[]
+    @contextmanager
+    def connect(profile,account):
+        events.append("open")
+        yield SimpleNamespace(account="workspace",frame=object(),quota_display=lambda:None)
+        events.append("closed")
+    @contextmanager
+    def kernel(frame):
+        events.append("start")
+        values=iter([100,60])
+        def execute(code):
+            events.append("usage")
+            return json.dumps(dict(allocated=next(values),neighbors="fixed",remaining=0))
+        yield execute
+        events.append("stop")
+    monkeypatch.setattr(cleanup,"connect",connect)
+    monkeypatch.setattr(batch.research_cloud,"research_session",kernel)
+    monkeypatch.setattr(cleanup,"workspace",lambda frame:"workspace")
+    selected=[(n,n,dict(execution=dict(token=n,history=dict(account="account")),exports=[]))
+              for n in ("first","second")]
+    with batch.Window(tmp_path,"version",tmp_path/"result.json",selected) as window:
+        with window.connection("account") as first, window.connection("account") as second:
+            assert first is second
+        results={n:dict(files=[dict(source=n+".jsonl",allocated=20)]) for n,_,_ in selected}
+        window.finish(results)
+        assert all(r["confirmed"] for r in results.values())
+    assert events==["open","start","usage","usage","stop","closed"]
+    assert window.stats["stops"]==1 and window.stats["disk_walks"]==2
+    assert not batch.capacity_ok(dict(before=dict(neighbors="x",allocated=90),
+                                      after=dict(neighbors="y",allocated=50),expected=40))
+
+
+def test_shutdown_failure_is_not_success(tmp_path,monkeypatch):
+    from joinquant_sync import batch
+    store=SimpleNamespace(frame=object(),account="account",quota_display=lambda:None)
+    @contextmanager
+    def kernel(frame):
+        yield lambda program: json.dumps(dict(allocated=100,neighbors="same"))
+        raise TimeoutError("not closed")
+    from contextlib import nullcontext
+    monkeypatch.setattr(cleanup,"connect",lambda *args:nullcontext(store))
+    monkeypatch.setattr(cleanup,"workspace",lambda f:store.account)
+    monkeypatch.setattr(batch.research_cloud,"research_session",kernel)
+    with pytest.raises(TimeoutError):
+        with batch.Window(tmp_path,"head",tmp_path/"scope.json",[]) as window:
+            with window.connection("account"):
+                pass
+    assert window.stats["starts"]==1 and window.stats["stops"]==0
+
+
+def test_batch_conflicts_and_replaced_context(tmp_path,monkeypatch):
+    from joinquant_sync.batch import Window
+    value=dict(execution=dict(token="x",history=dict(account="account")),exports=[])
+    with Window(tmp_path,"revision",tmp_path/"report",[("x","x",value)]) as window:
+        with pytest.raises(ValueError,match="mixed accounts"):
+            with window.connection("different"):
+                pytest.fail("should not connect")
+    with pytest.raises(ValueError,match="shared"):
+        Window(tmp_path,"revision",tmp_path/"report",[("x","x",value),("y","y",value)])
+
+
+def test_drift_after_first_history_check(tmp_path,monkeypatch):
+    from unittest.mock import Mock
+    from joinquant_sync import batch, fixed
+    from scripts.research import deployment
+    from joinquant_sync import sync_pipeline
+    monkeypatch.setattr(cleanup,"workspace",lambda frame:"workspace")
+    store = space.ExclusiveFiles(Mock())
+    store.slot, store.source = tmp_path,"example.jsonl"
+    store.proof=dict(token="example",target="sample",receipt="url",history=dict(created_at="a",account="a"))
+    history=[dict(created_at="a",date_range="day",status="done",detail_url="url",aliases=[])]
+    fixed.evidence(tmp_path/"state.json",dict(pending=None,name="sample",history=history))
+    monkeypatch.setattr(trial.Trial,"account",lambda *args,**kw:0)
+    monkeypatch.setattr(trial.Trial,"listing",lambda *a:[])
+    monkeypatch.setattr(fixed,"editor_row",lambda *a:None)
+    monkeypatch.setattr(trial,"discover_active_simulations",lambda *a:[])
+    monkeypatch.setattr(trial,"discover_history_targets",lambda *a,**kw:history)
+    monkeypatch.setattr(trial,"read_backtest_source",lambda *a:("code",None))
+    monkeypatch.setattr(sync_pipeline,"select_execution",lambda *a:history[0])
+    monkeypatch.setattr(deployment,"archive_target",lambda *a:None)
+    with batch.Window(tmp_path,"version",tmp_path/"report",[]) as window:
+        store.batch=window
+        store.recheck()
+        history.append(dict(history[0],created_at="b"))
+        with pytest.raises(ValueError,match="changed"):
+            store.recheck()
+        assert window.stats["histories"]==2 and window.stats["rows"]==3
+
+
+def test_use_only_fresh_listing():
+    from unittest.mock import Mock
+    from joinquant_sync import browser
+    page = Mock(url=trial.LIST)
+    page.locator.return_value.evaluate_all.return_value=[]
+    with pytest.raises(browser.TargetDiscoveryError):
+        browser.discover_history_targets(page,"missing",listed=True)
+    page.goto.assert_not_called()
+    with pytest.raises(browser.TargetDiscoveryError):
+        browser.discover_history_targets(page,"missing")
+    page.goto.assert_called_once()

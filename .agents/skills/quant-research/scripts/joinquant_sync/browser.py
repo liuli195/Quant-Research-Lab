@@ -310,13 +310,13 @@ def parse_history_rows(
     return sorted(targets.values(), key=lambda item: int(str(item["page_ordinal"])))
 
 
-def discover_history_targets(page: Page, strategy_name: str) -> list[dict[str, object]]:
+def discover_history_targets(page: Page, strategy_name: str, *, listed=False) -> list[dict[str, object]]:
     selected = strategy_name.strip()
     if not selected:
         raise TargetDiscoveryError("strategy name is required")
-    page.goto(
-        "https://www.joinquant.com/algorithm/index/list", wait_until="networkidle"
-    )
+    listing_url = "https://www.joinquant.com/algorithm/index/list"
+    if not listed or page.url!=listing_url:
+        page.goto(listing_url, wait_until="networkidle")
     ensure_authenticated(page)
     strategies = page.locator("tr.algorithm_list").evaluate_all(
         """

@@ -587,6 +587,31 @@ def test_disk_usage_ignores_visible_memory(monkeypatch, values, expected):
     frame.locator.assert_called_once_with("#show-disk-usage")
 
 
+def test_batch_receipts_do_not_repeat_actions(completed,monkeypatch):
+    from joinquant_sync import batch,space
+    c=completed
+    version="1"*40
+    proof=fixed.read(c.proof)
+    rel=backup.relative(c.folder)
+    value=dict(execution=proof,exports=[])
+    c.store.frame=object()
+    c.store.quota_display=lambda:None
+    monkeypatch.setattr(backup,"main_commit",lambda:version)
+    monkeypatch.setattr(batch,"sealed",lambda folder,value:backup.inspect(folder))
+    monkeypatch.setattr(batch.Window,"verify",lambda self,f,v:dict(c.verify(f),files={}))
+    monkeypatch.setattr(cleanup,"workspace",lambda f:c.store.account)
+    values=iter([8192,4096])
+    monkeypatch.setattr(batch.research_cloud,"research_session",
+        lambda frame:nullcontext(lambda code:json.dumps(dict(allocated=next(values),neighbors="ok",remaining=0))))
+    with batch.Window(c.profile,version,c.tmp_path/"report.json",[(rel,c.token,value)]) as window:
+        report=space.clean_run(c.profile,c.folder,proof,[],version,authority=lambda:None,batch=window)
+        assert not report["confirmed"]
+        window.finish({rel:report})
+    assert report["confirmed"] and window.stats["disk_walks"]==2
+    assert space.completed_summary(c.profile,c.folder,value,report)==report
+    assert c.calls==["trash","purge"] and len(c.checks)==1
+
+
 def test_one_restore_for_entire_experiment(completed, monkeypatch):
     from joinquant_sync import space
     c = completed

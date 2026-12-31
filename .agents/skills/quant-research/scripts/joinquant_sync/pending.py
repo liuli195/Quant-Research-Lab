@@ -258,6 +258,7 @@ def merged(repo, number, event):
 
 
 def cleanup(repo, profile, number, event, resume, renew, confirm):
+    started=time.monotonic()
     if type(number)!=int or number<1:
         raise ValueError("invalid pull request")
     current, merge, head, branch, runs = merged(repo,number,event)
@@ -300,10 +301,13 @@ def cleanup(repo, profile, number, event, resume, renew, confirm):
         return result
     report = directory(profile)/("result-"+str(number)+".json")
     if resume and selected:
+        from .batch import Window
         prior = read(report) if report.exists() else None
         if prior:
             if prior["pr"]!=number or prior["merged"]!=merge:
                 raise ValueError("different merged run")
+            if "metrics" in prior:
+                result["metrics"]=prior["metrics"]
             for rel, _, value in selected:
                 saved = prior["runs"].get(rel)
                 if isinstance(saved,dict) and saved.get("confirmed"):
@@ -315,22 +319,41 @@ def cleanup(repo, profile, number, event, resume, renew, confirm):
                 return result
         result["status"]="pending"
         fixed.atomic_save(report,result)
-    for rel, token, value in selected:
-        if not resume or result["runs"][rel]!="pending":
-            continue
-        def authority():
-            if (time.time()>=plan["until"] or approved(profile,head)!=plan
-                    or receipt(profile,token)!=value):
-                raise ValueError("expired or changed cleanup authorization")
-        authority()
-        summary = space.clean_run(profile,repo/rel,value["execution"],value["exports"],
-                                  current,authority=authority,until=plan["until"])
-        result["runs"][rel]=summary
-        fixed.atomic_save(report,result)
-    if resume and selected and all(result["runs"][rel]["confirmed"] for rel,_,_ in selected):
-        result["status"]="complete"
-        fixed.atomic_save(report,result)
+        remaining = [row for row in selected if result["runs"][row[0]]=="pending"]
+        window = Window(profile,current,report,remaining)
+        window.stats["preflight_seconds"]=time.monotonic()-started
+        finished = False
+        try:
+            with window.timer("window_seconds"),window:
+                for rel, token, value in remaining:
+                    with window.timer("run_seconds"):
+                        result["runs"][rel]=clean_one(repo/rel,window,head,plan,token,value)
+                    fixed.atomic_save(report,result)
+                window.finish(result["runs"])
+            finished = True
+        finally:
+            window.stats["elapsed_seconds"]=time.monotonic()-started
+            if not finished:
+                for rel,_,_ in remaining:
+                    if isinstance(result["runs"][rel],dict):
+                        result["runs"][rel]["confirmed"]=False
+            result["metrics"]=window.stats
+            fixed.atomic_save(report,result)
+        if all(result["runs"][rel]["confirmed"] for rel,_,_ in selected):
+            result["status"]="complete"
+            fixed.atomic_save(report,result)
     return result
+
+
+def clean_one(folder,window,head,plan,token,value):
+    profile = window.profile
+    def authority():
+        if (time.time()>=plan["until"] or approved(profile,head)!=plan
+                or receipt(profile,token)!=value):
+            raise ValueError("expired or changed cleanup authorization")
+    authority()
+    return space.clean_run(profile,folder,value["execution"],value["exports"],
+                           window.commit,authority=authority,until=plan["until"],batch=window)
 
 
 def run(args, profile):

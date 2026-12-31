@@ -58,6 +58,12 @@ class ExclusiveFiles:
         self.account = cleanup.workspace(frame)
 
     def recheck(self):
+        if hasattr(self,"batch"):
+            with self.batch.timer("history_seconds"):
+                return self.check_history()
+        return self.check_history()
+
+    def check_history(self):
         from . import trial
         from scripts.research import deployment
 
@@ -73,7 +79,11 @@ class ExclusiveFiles:
             ):
                 raise ValueError("active simulation")
             listing = job.listing(page)
-            history = trial.discover_history_targets(page, name)
+            history = (trial.discover_history_targets(page,name,listed=True) if hasattr(self,"batch")
+                       else trial.discover_history_targets(page,name))
+            if hasattr(self,"batch"):
+                self.batch.stats["histories"]+=1
+                self.batch.stats["rows"]+=len(history)
             fixed.editor_row(listing, name, history)
             state = fixed.read(self.slot / "state.json")
             if (
@@ -88,7 +98,10 @@ class ExclusiveFiles:
             for row in history:
                 if row["status"] not in ("done", "failed"):
                     raise ValueError("unfinished history")
-                code, _ = trial.read_backtest_source(page, row["detail_url"])
+                if hasattr(self,"batch"):
+                    code = self.batch.sources.read(page,self.slot,row)
+                else:
+                    code, _ = trial.read_backtest_source(page, row["detail_url"])
                 if not code.strip():
                     raise ValueError("history source missing")
                 if (
@@ -141,6 +154,11 @@ class ExclusiveFiles:
             raise ValueError("workspace changed")
         program = Path(__file__).with_name("trash_kernel.py").read_text("utf8")
         changing = action != "inspect"
+        if hasattr(self,"batch"):
+            if changing:
+                self.authority()
+            program += f"\nprint(json.dumps(operate({source!r},{action!r},{expected!r},until={self.until!r})))"
+            return self.batch.request(program)
         display = self.quota_display() if changing else None
         program += f"""
 _before = usage({source!r}) if {changing!r} else None
@@ -567,25 +585,28 @@ def completed_summary(profile, folder, value, prior):
     proof = value["execution"]
     slot = fixed.slot_path(profile, proof["history"]["account"], proof["baseline"]["project_id"])
     with archive.object_lock(slot):
-        inspected = backup.inspect(folder)
+        from .batch import sealed,capacity_ok
+        inspected = sealed(folder,value) if "capacity" in prior else backup.inspect(folder)
         items = [eligible(slot,proof,folder,name,inspected=inspected)
                  for name in [None,*value["exports"]]]
         if any(any(journal.glob("restore-*")) for journal,_,_ in items):
             raise ValueError("restore requested")
-        current = summary(items,None,prior["commit"])
-        if not current["confirmed"] or current["files"]!=prior["files"]:
+        current = summary(items,None,prior["commit"],batched="capacity" in prior)
+        confirmed = capacity_ok(prior["capacity"]) if "capacity" in prior else current["confirmed"]
+        if not confirmed or current["files"]!=prior["files"]:
             raise ValueError("completed report changed")
     return prior
 
 
-def clean_run(profile, folder, proof, exports, commit, *, authority, until=None):
+def clean_run(profile, folder, proof, exports, commit, *, authority, until=None, batch=None):
     """Caller supplies the frozen sync+collection list and the approved merge commit."""
     account = proof["history"]["account"]
     slot = fixed.slot_path(profile, account, proof["baseline"]["project_id"])
     if (proof.get("offline") is not False or not slot.is_dir() or (slot/".sync.lock").is_symlink()
             or not re.fullmatch("[0-9a-f]{40}", commit)):
         raise ValueError("exclusive completed run required")
-    with archive.object_lock(slot), cleanup.connect(profile, account) as store:
+    connection = batch.connection(account) if batch else cleanup.connect(profile, account)
+    with archive.object_lock(slot), connection as store:
         def inventory():
             authority()
             if sorted(exports) != owned_exports(slot, folder, proof) or any(p.exists() for p in cleanup.paths(folder)):
@@ -598,7 +619,14 @@ def clean_run(profile, folder, proof, exports, commit, *, authority, until=None)
             return [backup.digest(path.read_bytes()) for path in paths]
 
         frozen = inventory()
-        inspected = backup.inspect(folder)
+        if batch:
+            from .batch import sealed
+            value = batch.selected[backup.relative(folder)]
+            if value["execution"]!=proof or value["exports"]!=exports or commit!=batch.commit:
+                raise ValueError("cleanup window changed")
+            inspected = sealed(folder,value)
+        else:
+            inspected = backup.inspect(folder)
         items = [eligible(slot, proof, folder, source, inspected=inspected) for source in [None, *exports]]
         if len({(item["version"]["dev"], item["version"]["ino"]) for _, item, _ in items}) != len(items):
             raise ValueError("duplicate physical object")
@@ -658,7 +686,8 @@ def clean_run(profile, folder, proof, exports, commit, *, authority, until=None)
 
         verified = None
         if len(completed) < len(items):
-            verified = backup.verify(folder, exports=[e for _, _, e in items if e])
+            verified = (batch.verify(folder,value) if batch else
+                        backup.verify(folder, exports=[e for _, _, e in items if e]))
             cleanup.require_backup(verified)
             if verified["commit"] != commit:
                 raise ValueError("merge revision changed")
@@ -690,10 +719,10 @@ def clean_run(profile, folder, proof, exports, commit, *, authority, until=None)
 
         if inventory() != frozen:
             raise ValueError("cleanup records changed")
-        return summary(items,verified,commit,observe)
+        return summary(items,verified,commit,observe,batched=batch is not None)
 
 
-def summary(items, verified, commit, observe=None):
+def summary(items, verified, commit, observe=None, *, batched=False):
     results = []
     for journal, item, _ in items:
         move_receipt = verified_stage(journal, item, "trash")
@@ -702,6 +731,10 @@ def summary(items, verified, commit, observe=None):
             raise ValueError("isolation receipt mismatch")
         if observe and observe(item) != receipt["after"]:
             raise ValueError("unconfirmed removal")
+        if batched:
+            results.append(dict(source=item["source"],status=receipt["status"],
+                                allocated=receipt["allocated_before"],capacity_scope="batch"))
+            continue
         usage = saved(journal/"purge-usage.json") or {}
         before, after = usage.get("before") or {}, usage.get("after") or {}
         delta = (before["allocated"] - after["allocated"] if before.get("allocated") is not None
@@ -719,5 +752,5 @@ def summary(items, verified, commit, observe=None):
                             trash=saved(journal/"trash-usage.json"),
                             purge=saved(journal/"purge-usage.json")))
     return dict(files=results, downloads=int(verified is not None), commit=commit,
-                confirmed=all(r["neighbors"] and r["released"] for r in results),
+                confirmed=not batched and all(r["neighbors"] and r["released"] for r in results),
                 bytes=sum(x["size"] for x in verified["files"].values()) if verified else 0)
