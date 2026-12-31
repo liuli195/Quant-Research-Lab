@@ -151,86 +151,55 @@ OLD_TRANSFERS = {
 
 
 def equity_source(table, stock, codes, pub, day, staging):
-    """Check identities and previous content before advancing either table."""
+    """Read the complete range, subdividing only a saturated response."""
     from jqdata import finance, query
     date_field = getattr(table,pub)
     first = "2000-01-01"
     scope = ("stock" if stock else "fund",tuple(sorted(codes)))
-    history = getattr(g,"event_history",{}).get(scope) if staging is not None else None
     names = ["code",pub]+(
         ["bonus_cancel_pub_date","a_registration_date","a_xr_date","a_bonus_date",
          "plan_progress","transfer_ratio","dividend_ratio","bonus_ratio_rmb","note_of_no_dividend"]
         if stock else ["dividend_cancel_date","record_date","ex_date","otc_ex_date",
                        "pay_date","fund_paid_date","process_id","event_id","proportion","split_ratio"])
 
-    def fetch(selection,start):
-        result = measured("query",finance.run_query,selection.filter(table.code.in_(list(codes)),
-                                   date_field < day, date_field >= start).limit(3000))
-        g.equity_check["requests"].append([scope[0],scope[1],start,day,len(result)])
+    def page(start,stop,lo=None,hi=None):
+        criteria = [table.code.in_(list(codes)),date_field<stop,date_field>=start]
+        if lo is not None:
+            criteria.append(table.id>=lo)
+        if hi is not None:
+            criteria.append(table.id<hi)
+        request = [scope[0],scope[1],start,stop,None,lo,hi]
+        g.equity_check["requests"].append(request)
+        result = measured("query",finance.run_query,query(table).filter(*criteria).limit(3000))
         g.query_rows += len(result)
         g.empty_queries += int(len(result)==0)
-        if len(result)>=3000:
-            raise ValueError("权益查询不完整，请分段核实 "+str(list(codes)))
-        return result.to_dict("records")
+        request[4] = len(result)
+        rows = {}
+        for row in result.to_dict("records"):
+            key = field(row,"id")
+            published = str(row.get(pub))[:10]
+            if (str(row.get("code")) not in codes or not start<=published<stop
+                    or key is None or key in rows or (lo is not None and key<lo) or (hi is not None and key>=hi)):
+                raise ValueError(str(row.get("code"))+" 权益查询不完整，越界或重复编号")
+            rows[key] = {name:field(row,name) for name in names}
+            rows[key]["id"] = key
+        if len(rows)<3000:
+            return rows
+        # Half-open id ranges preserve all rows even on one publication day.
+        mid = sorted(rows)[len(rows)//2]
+        left,right = page(start,stop,lo,mid),page(start,stop,mid,hi)
+        left.update(right)
+        if any(left.get(key)!=value for key,value in rows.items()):
+            raise ValueError("权益查询不完整，分页前后不一致")
+        return left
 
-    # In the absence of a reliable modification clock, a date alone
-    # cannot reveal a deleted row, backfill or silent amendment. Ask for
-    # each id, its publication date and equality to its last visible version.
-    start = first
-    previous = {}
-    seen = None
-    if history and history[0]<=day and history[1]:
-        previous = history[1]
-        probe = None
-        if all(hasattr(table,k) for k in ["id"]+names) and scope not in getattr(g,"full_checks",set()):
-            try:
-                matches = []
-                for key,row in previous.items():
-                    match = table.id==key
-                    for name in names:
-                        match = match & (getattr(table,name)==row[name])
-                    matches.append(match)
-                while len(matches)>1:
-                    matches = [a|b for a,b in zip(matches[::2],matches[1::2])]+(
-                        matches[-1:] if len(matches)%2 else [])
-                probe = fetch(query(table.id,date_field,matches[0].label("unchanged")),first)
-            except (AttributeError,TypeError,NotImplementedError):
-                # Older query builders may not implement column expressions.
-                # Keep the original full check, never assume nothing changed.
-                g.full_checks = getattr(g,"full_checks",set()) | {scope}
-        if probe is not None:
-            seen = {}
-            changes = []
-            for row in probe:
-                key = field(row,"id")
-                stamp = str(field(row,pub))[:10]
-                if key is None or key in seen or not first<=stamp<day or "unchanged" not in row:
-                    raise ValueError("权益索引缺失或重复 "+str(list(codes)))
-                seen[key] = stamp
-                if key not in previous or field(row,"unchanged")!=1:
-                    changes.append(stamp)
-            if not changes:
-                retained = {k:previous[k] for k in seen}
-                staging[scope] = (day,retained)
-                return retained.values()
-            overlap = (pd.Timestamp(history[0])-pd.Timedelta(days=1)).date().isoformat()
-            start = max(first,min([overlap]+changes))
-
-    rows = {k:r for k,r in previous.items()
-            if seen is not None and k in seen and seen[k]<start}
-    for row in fetch(query(table),start):
-        key = field(row,"id")
-        if field(row,pub) is None:
-            raise ValueError(str(row["code"])+" 缺少权益公告时间")
-        if str(row["code"]) not in codes or str(row[pub])[:10]>=day:
-            continue
-        if key is None or key in rows:
-            raise ValueError(str(row["code"])+" 重复或缺少权益编号")
-        rows[key] = dict([(name,field(row,name)) for name in names]+[("id",key)])
-    if seen is not None and {k:str(row[pub])[:10] for k,row in rows.items()}!=seen:
-        raise ValueError("权益增量与索引不一致 "+str(list(codes)))
+    rows = page(first,day)
     if staging is not None:
-        staging[scope] = (day,rows)
+        for row in rows.values():
+            identity = (scope[0],row["id"])
+            if identity in staging:
+                raise ValueError(str(row["code"])+" 权益跨范围重复")
+            staging[identity] = row
     return rows.values()
 
 
@@ -421,6 +390,9 @@ def recheck_conflict(day,code):
 
 
 def begin_check(context,phase):
+    if g.simulation and getattr(g,"prepared",None):
+        if getattr(g,"table_seal",None)!=table_version():
+            raise ValueError("前次权益资料损坏，须重放 "+str(g.closed))
     g.equity_check = dict(at=str(context.current_dt),phase=phase,reads=0,requests=[],conflicts=[],
                           source="tables" if g.simulation else "archive",complete=False)
 
@@ -440,31 +412,58 @@ def check_notices(day,rows):
     if errors:
         g.equity_check["notice_errors"] = errors
         raise ValueError(str(errors))
-    g.equity_notices.clear()
 
 
-def decide_events(day,only=None):
+def decide_events(day):
     if g.simulation:
-        rows = update_events(day,only)
+        rows = update_events(day)
     else:
         rows = public_events(day)
         if not getattr(g,"prepared",None):
             compare_equity(day,rows)
-        apply_events(day,rows,{})
+        apply_events(day,rows,None)
         check_notices(day,rows)
-    g.equity_check["complete"] = True
+    finish_check(rows)
     return rows
 
 
-def update_events(day,only=None):
+def finish_check(rows):
+    import hashlib,json
+    digest = hashlib.sha256(json.dumps(rows,sort_keys=True,allow_nan=False).encode("utf8")).hexdigest()
+    g.equity_check.update(complete=True,version=digest)
+    g.equity_notices.clear()
+    if g.simulation:
+        g.equity_ready = (g.equity_check["at"],g.equity_check["phase"],digest)
+        g.equity_check["table_version"] = g.table_seal
+
+
+def table_version():
+    import hashlib,json
+    content = sorted(g.event_history.items())
+    return hashlib.sha256(json.dumps(content,default=str,sort_keys=True).encode("utf8")).hexdigest()
+
+
+def errors_for_missing(day,staging,only=None):
+    for key,row in g.event_history.items():
+        if only and row["code"] not in (only,only.split(".")[0]):
+            continue
+        after = staging.get(key)
+        if not after or after["code"]!=row["code"]:
+            raise ValueError(str(row["code"])+" 既有权益记录消失，请核实 "+day+" 后重放")
+
+
+def update_events(day):
     staging = {}
-    rows = list(native_events(day,only,staging))
-    if only:
-        rows += [v for v in g.observed_events.values() if v["code"]!=only]
+    evidence = set(g.equity_notices)
+    rows = list(native_events(day,None,staging))
+    if evidence!=g.equity_notices:
+        raise ValueError("权益查询中出现新提示")
+    if g.simulation:
+        check_notices(day,rows)
     return apply_events(day,rows,staging)
 
 
-def apply_events(day,rows,staging):
+def validate_rows(rows):
     cash, forecasts, observed = [], {}, {}
     ids = set()
     for event in rows:
@@ -481,6 +480,11 @@ def apply_events(day,rows,staging):
             cash.append((code,rec,ex,event["pay"],event["cash"]))
         else:
             forecasts.setdefault(ex,{})[code] = (event["known"],event["ratio"])
+    return cash,forecasts,observed
+
+
+def apply_events(day,rows,staging):
+    cash,forecasts,observed = validate_rows(rows)
     if getattr(g,"prepared",None):
         previous = g.observed_events
         for key in set(previous)|set(observed):
@@ -488,8 +492,11 @@ def apply_events(day,rows,staging):
             for item in (old,new):
                 if (item and old!=new and (item["record"] if key[2] else key[1])<=g.closed):
                     raise ValueError(key[0]+" "+key[1]+" 既有权益发生修订，请核实分户与登记日后重放")
-    g.event_history = dict(getattr(g,"event_history",{}))
-    g.event_history.update(staging)
+    if staging is not None:
+        errors_for_missing(day,staging)
+        g.event_history = staging
+        if g.simulation:
+            g.table_seal = table_version()
     g.observed_events = observed
     g.event_inputs = (cash, forecasts)
     restore_events()
@@ -569,6 +576,12 @@ def measured(key, function, *args, **kwargs):
 
 def initialize(context):
     from datetime import datetime, timezone
+    if getattr(g,"equity_owner",None):
+        if g.equity_owner!=(JQ_SOURCE_SHA,context.run_params.type,JQ_LIVE_OWNER,JQ_ORIGINAL_START):
+            raise ValueError("重启权益来源不符")
+        restore_events()
+        register_sessions()
+        return
     g.started_at = datetime.now(timezone.utc)
     g.timings = {"day_write":[0,0.]}
     g.batch_lines, g.batch_days, g.batch_bytes = [],set(),0
@@ -605,8 +618,13 @@ def initialize(context):
     g.platform_rights, g.timing_gap, g.tax_total = {}, 0., 0.
     g.hold_buys = False
     g.published = set()
-    g.event_history, g.full_checks = {},set()
+    g.event_history = {}
     g.effective_splits, g.confirmed, g.observed_events = {},set(),{}
+    g.equity_owner = (JQ_SOURCE_SHA,context.run_params.type,JQ_LIVE_OWNER,JQ_ORIGINAL_START)
+    register_sessions()
+
+
+def register_sessions():
     run_daily(deliver, time="15:40", reference_security="000300.XSHG")
     run_daily(on_open, time="open", reference_security="000300.XSHG")
     run_daily(on_close, time="15:30", reference_security="000300.XSHG")
@@ -753,7 +771,7 @@ def prepare(context, day):
         raise ValueError("511090.XSHG 缺少首日行情")
     for d, bars in zip(days, measured("prices",prices,days)):
         if not g.simulation:
-            apply_events(d,public_events(d),{})
+            apply_events(d,public_events(d),None)
         confirm_splits(d,bars=bars)
         observe(d, bars)
     if len(g.valid) < g.cfg.warm:
@@ -779,24 +797,43 @@ def prepare(context, day):
 
 
 def retry_tables(day, failure):
-    errors = {}
+    # A failed multi-symbol response is never committed piecemeal.
+    errors,staging,rows = {},{},[]
+    g.equity_check["retry"] = str(failure) or type(failure).__name__
+    evidence = set(g.equity_notices)
     for code in g.cfg.codes:
         try:
-            update_events(day,code)
+            group = list(native_events(day,code,staging))
+            validate_rows(group)
+            errors_for_missing(day,staging,code)
+            rows.extend(group)
         except Exception as error:
             errors[code] = str(error) or type(error).__name__
+    if not errors:
+        try:
+            if evidence!=g.equity_notices:
+                raise ValueError("重试期间收到新提示")
+            check_notices(day,rows)
+            apply_events(day,rows,staging)
+            finish_check(rows)
+        except Exception as error:
+            errors = {s:str(error) for s in g.cfg.codes}
     return errors
 
 
 def retry_events(day, failure):
+    if g.equity_check.get("notice_errors"):
+        return g.equity_check["notice_errors"]
     if g.simulation:
         return retry_tables(day,failure)
-    return g.equity_check.get("notice_errors") or {code:str(failure) or type(failure).__name__ for code in g.cfg.codes}
+    return {code:str(failure) or type(failure).__name__ for code in g.cfg.codes}
 
 
 def on_open(context):
     day = str(context.current_dt.date())
-    if g.opened == day:
+    if getattr(g,"placing",None):
+        raise ValueError(g.placing+" 下单中断，核对原委托后重放")
+    if g.opened == day or (g.closed and day<=g.closed):
         return
     if not getattr(g,"prepared",None):
         g.activation = g.activation or day
@@ -866,6 +903,7 @@ def on_open(context):
         book.retry,book.guard.action,book.deferred = pending
     else:
         plan = measured("open",m09.plan,book,bars,g.weekly)
+    g.placing = day
     g.book, g.opened, g.plan, g.requests = book, day, plan, []
     # Never fund purchases from assumed sale proceeds. Reserve pending buys at
     # their planned cost and stop new purchases on any sale shortfall.
@@ -931,6 +969,7 @@ def on_open(context):
                 platform_cash = m09.cash_change(platform_cash,-bought["amount"],-max(bought["fee"],getattr(result,"commission",0.) or 0.))
         else:
             shortfall = True
+    g.placing = None
 
 
 def reported_fill(result, leg, identifier, trades, day, cutoff):
@@ -1058,6 +1097,8 @@ def reconcile():
 
 def on_close(context):
     day = str(context.current_dt.date())
+    if g.closed and day<g.closed:
+        return
     if g.closed == day:
         deliver(context)
         flush(context)
@@ -1065,6 +1106,8 @@ def on_close(context):
     if not getattr(g,"prepared",None):
         prepare(context, day)
         return
+    if getattr(g,"placing",None):
+        raise ValueError(g.placing+" 下单中断，核对原委托后重放")
     if g.opened != day:
         raise ValueError("opening not processed")
     restore_events()
@@ -1073,15 +1116,15 @@ def on_close(context):
     snapshot = (g.previous_day,g.previous,g.valid,g.cash_offsets,deepcopy(g.index),g.factor.copy())
     try:
         fills, rejected, statuses = reconcile()
-        if g.equity_block or not g.simulation:
-            decide_events(day)
+        decide_events(day)
+        if g.equity_block or g.simulation:
             changed = sorted(key for key in set(g.open_events)|set(g.observed_events)
                              if key[1]<=day and g.open_events.get(key)!=g.observed_events.get(key))
             if changed:
                 raise ValueError(str(changed)+" 开盘已用权益发生变化，请核对重放")
             if any(ex<=day and (ex,s) not in g.confirmed and g.open_holdings[g.cfg.codes.index(s)]
                    and s in g.blocked_codes for ex,row in SPLIT_ANNOUNCEMENTS.items() for s in row):
-                raise ValueError(g.equity_block+" 请复核开盘份额并重放")
+                raise ValueError((g.equity_block or day)+" 请复核开盘份额并重放")
         bars = measured("prices",prices,[day])[0]
         book = deepcopy(g.book)
         for leg in fills:

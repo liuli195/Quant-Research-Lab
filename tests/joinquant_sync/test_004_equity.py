@@ -504,3 +504,93 @@ def test_warm_split(tmp_path, monkeypatch):
     assert h.g.confirmed == {("2023-11-03", "513100.XSHG")}
     h.call("2024-01-02", "open")
     assert not h.g.equity_block and len(h.queries) == 2
+
+
+@pytest.mark.parametrize("change", ("add", "correct", "cancel", "overnight", "revoke"))
+def test_decision_rounds(product004, monkeypatch, change):
+    h = make_platform(product004, monkeypatch, simulation=True, files={})
+    h.call("2023-12-29", "15:30")
+    for phase in ("open", "15:30"):
+        h.call("2024-01-02", phase)
+    row = dict(
+        id=102,
+        code="600900.XSHG",
+        implementation_pub_date="2024-01-02",
+        a_registration_date="2024-01-03",
+        a_xr_date="2024-01-04",
+        a_bonus_date="2024-01-05",
+        bonus_ratio_rmb=0.08,
+        plan_progress="实施方案",
+    )
+    early, close, tomorrow = noon_versions(change)
+    if early:
+        h.events["stock"].append(row)
+    h.call("2024-01-03", "open")
+    assert not h.g.plan["orders"]
+    if early is None:
+        h.events["stock"].append(row)
+    if close is None:
+        row["bonus_cancel_pub_date"] = "2024-01-02"
+    else:
+        row["bonus_ratio_rmb"] = close / 100
+    if change == "revoke":
+        row["bonus_cancel_pub_date"] = "2024-01-03"
+    h.call("2024-01-03", "15:30")
+    for d in ("2024-01-02", "2024-01-03"):
+        for phase in ("open", "15:30"):
+            assert_cycle(calls_on(h, d, phase), h.g.cfg.codes, d)
+    assert sum(x[-1] for _, x in h.g.book.registered) == pytest.approx(
+        24900 * (close or 0) / 1000
+    )
+    if change == "overnight":
+        row["bonus_ratio_rmb"] = 0.04
+    h.call("2024-01-04", "open")
+    assert bool(h.g.equity_block) == (tomorrow != close)
+    assert h.reads and set(h.reads) == {h.g.audit_path}
+
+
+def test_paging_and_restart(product004, monkeypatch):
+    import runpy
+    import json
+
+    h = make_platform(product004, monkeypatch, simulation=True, files={})
+    # Already settled before START, same announcement day, different ids.
+    row = dict(
+        code="511090",
+        pub_date="2023-01-02",
+        event_id=404001,
+        process_id=405002,
+        record_date="2023-01-03",
+        ex_date="2023-01-04",
+        pay_date="2023-01-05",
+        proportion=1.0,
+    )
+    for n in (2999, 3000, 3001):
+        h.events["fund"] = [dict(row, id=i + 1) for i in range(n)]
+        if n == 2999:
+            h.call("2023-12-29", "15:30")
+        else:
+            h.call("2024-01-02", "open" if n == 3000 else "15:30")
+        assert len(h.g.event_history) == n + 1
+        assert len(h.g.equity_check["requests"]) == (2 if n == 2999 else 4)
+        assert h.g.equity_check["complete"]
+    before = len(h.queries), len(h.orders)
+    h.api["g"] = h.g = deepcopy(h.g)
+    app = runpy.run_path(str(product004[1]), init_globals=h.api)
+    with pytest.raises(ValueError, match="来源"):
+        app["initialize"](h.context)
+    app["initialize"].__globals__.update(
+        JQ_LIVE_LOG=h.log_path, JQ_LIVE_OWNER="offline", JQ_ORIGINAL_START="2023-12-29"
+    )
+    app["initialize"](h.context)
+    app["on_open"](h.context)
+    app["on_close"](h.context)
+    assert before == (len(h.queries), len(h.orders))
+    assert h.g.closed == "2024-01-02"
+    h.events["fund"].pop()
+    h.context.current_dt = h.context.current_dt.replace(day=3, hour=9, minute=30)
+    app["on_open"](h.context)
+    assert h.g.equity_block and not h.g.equity_check["complete"]
+    assert len(h.g.event_history) == 3002 and len(h.orders) == before[1]
+    assert "消失" in h.g.equity_block
+    assert all(json.loads(x) for x in h.log.splitlines())

@@ -289,6 +289,13 @@ def run(source, sim, label):
                 dates[start - 1]
             ] + dates[:start] + [d for d in days for _ in range(2)]
             assert len(h.queries) == 4 and h.reads.count("equity004.json") == 1
+        if sim and label!="old":
+            from test_004_equity import assert_cycle,calls_on
+            assert len(h.queries)==2886 and set(h.reads)=={h.g.audit_path}
+            assert_cycle(calls_on(h,"2023-12-29","15:30"),facts["pool"],"2023-12-29")
+            for day in days:
+                for phase in ("open","15:30"):
+                    assert_cycle(calls_on(h,day,phase),facts["pool"],day)
         assert len(h.orders) == 294
         check_reference(results, sim, label)
         print(

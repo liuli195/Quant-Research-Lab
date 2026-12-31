@@ -194,18 +194,20 @@ class Platform:
             def __init__(self,kind,name): self.kind,self.name=kind,name
             def __eq__(self,value): return Value(lambda row:row.get(self.name)==value)
             def in_(self,values): return list(values)
-            def __lt__(self,day): return str(day)
-            def __ge__(self,day): return str(day)
+            def __lt__(self,day): return ("lt",day) if self.name=="id" else str(day)
+            def __ge__(self,day): return ("ge",day) if self.name=="id" else str(day)
         class Query:
             def __init__(self,table,*args): self.table,self.args=table,args
             def filter(self,*criteria): self.criteria=criteria;return self
             def limit(self,n): self.maximum=n;return self
         def read(q):
-            codes,cutoff,start=q.criteria
+            codes,cutoff,start,*bounds=q.criteria
             assert cutoff<=str(self.context.current_dt.date()) and codes and start
             kind=q.table.kind
             pub="pub_date" if kind=="fund" else "implementation_pub_date"
             rows=[row for row in self.events[kind] if row["code"] in codes and start<=row[pub]<cutoff]
+            for op,n in bounds:
+                rows=[r for r in rows if (r["id"]<n)==(op=="lt")]
             rows=rows[:getattr(q,"maximum",3000)]
             self.timeline.append((self.context.current_dt.isoformat(),kind,tuple(sorted(codes)),start,cutoff,len(rows),bool(q.args)))
             self.queries.append((kind,bool(q.args),start,cutoff,len(rows)))
@@ -299,8 +301,8 @@ class NativeTables(Platform):
             env = self.callbacks["open"].__globals__
             self.context.current_dt = __import__("datetime").datetime.fromisoformat(day)
             self.snapshot = []
-            def capture(stamp,only=None):
-                self.snapshot = env["update_events"](stamp,only)
+            def capture(stamp):
+                self.snapshot = env["update_events"](stamp)
                 return self.snapshot
             env["decide_events"] = capture
         super().call(day,time)
@@ -360,7 +362,7 @@ def test_dynamic_actions(tmp_path,monkeypatch):
     with pytest.raises(ValueError,match="511090"):
         h.call("2024-01-03","15:30")
     assert "pending_equity" in h.log
-    h.events["fund"]=[cash]
+    h.events["fund"]=[cash,dict(cash,id=3,dividend_cancel_date="2023-12-28")]
     h.price[("2024-01-03","511090.XSHG")]=dict(paused=1)
     h.price[("2024-01-04","511090.XSHG")]=dict(pre_close=8.5)
     entitlement = 1.5*h.g.book.quantity()[1]
@@ -807,7 +809,7 @@ def test_raw_difference(monkeypatch):
     assert report["differences"] == [dict(day=day, field="plan", local=1, cloud=close["plan"])]
 
 
-def test_incremental_rights(tmp_path,monkeypatch):
+def test_complete_rights(tmp_path,monkeypatch):
     import datetime
     from copy import deepcopy
     home = setup_project(tmp_path)
@@ -822,7 +824,7 @@ def test_incremental_rights(tmp_path,monkeypatch):
     h.call("2024-01-02","open")
     assert h.g.event_inputs[0][0][-1]==1.5
     assert original != h.g.event_history
-    assert h.queries[-1][:2]==("stock",True)
+    assert h.queries[-1][:2]==("stock",False)
     api = h.callbacks["open"].__globals__
     update = api["update_events"]
     for day in ("2024-01-02","2024-01-03","2024-01-04"):
@@ -833,10 +835,7 @@ def test_incremental_rights(tmp_path,monkeypatch):
         if day=="2024-01-04":
             changes["dividend_cancel_date"]="2024-01-03"
         got = update(day)
-        if day=="2024-01-02":
-            assert len(h.queries)==count+2 and all(q[1] for q in h.queries[count:])
-        else:
-            assert h.queries[count+1][:3]==("fund",False,"2023-12-31")
+        assert len(h.queries)==count+2 and all(not q[1] and q[2]=="2000-01-01" for q in h.queries[count:])
         assert got==list(api["native_events"](day))
         assert update(day)==got
         if day=="2024-01-03":
@@ -850,6 +849,9 @@ def test_incremental_rights(tmp_path,monkeypatch):
     for value in (8.,9.,None,"delete"):
         if value=="delete":
             h.events["stock"].pop()
+            with pytest.raises(ValueError,match="消失"):
+                update(day)
+            h.events["stock"].append(stock)
         elif value is None:
             stock["bonus_cancel_pub_date"]="2024-01-03"
         else:
@@ -898,7 +900,7 @@ def test_history_vs_delta(tmp_path,monkeypatch):
                 h.events["fund"].append(dict(h.events["fund"][0],code="513100",id=45,
                                               pub_date="2023-11-25"))
             if day=="2024-01-05":
-                h.events["fund"].pop()
+                h.events["fund"][-1]["dividend_cancel_date"]="2024-01-04"
             h.call(day,"open")
             h.call(day,"15:30")
             row=deepcopy(h.g.last_row)
