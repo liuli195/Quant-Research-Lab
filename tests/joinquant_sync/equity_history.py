@@ -221,7 +221,78 @@ def notice_branch(h, day, e, expected):
         env["jq_logger"] = original
 
 
+def verify_evidence(directory, label, sim):
+    """Existing reader, independent clock and independent original audit stream."""
+    import hashlib
+    import json
+    from scripts.joinquant_sync.shared_log import restore_daily
+
+    name = "-sim" if sim else "-full"
+
+    def read(prefix):
+        raw = (directory / (prefix + name + ".log")).read_bytes()
+        lines = raw.splitlines()
+        token = json.loads(lines[0])["audit_token"]
+        report = restore_daily(raw)
+        assert [len(report[k]) for k in ("results", "balances", "orders")] == [
+            721,
+            721,
+            300,
+        ]
+        return (
+            json.loads(json.dumps(report["events"]).replace(token, "RUN")),
+            json.loads(lines[-1]),
+            len(lines),
+            len(raw),
+        )
+
+    old, _, old_count, old_size = read("clock/old" if sim else "old")
+    current, end, count, size = read(label)
+    timeline = json.loads((directory / (label + name + ".calls")).read_bytes())
+    checks = []
+    for row in current:
+        if row["event"] in ("prepare", "open", "close"):
+            trace = row.pop("equity_check")
+            assert trace["at"] == row["simulated"] and trace["phase"] == row["event"]
+            expected = hashlib.sha256(
+                json.dumps(
+                    row["payload"]["equity_events"], sort_keys=True, allow_nan=False
+                ).encode("utf8")
+            ).hexdigest()
+            assert trace["version"] == expected
+            checks.append(trace)
+    assert len(checks) == 1443 and old == current
+    if not sim:
+        checks.append(end["equity_check"])
+    assert sum(v["reads"] for v in checks) == int(not sim)
+    expected = []
+    for trace in checks:
+        assert trace["complete"] and trace["source"] == ("tables" if sim else "archive")
+        for kind, codes, start, stop, n, lo, hi in trace["requests"]:
+            assert lo is None and hi is None
+            expected.append(
+                [trace["at"].replace(" ", "T"), kind, codes, start, stop, n, False]
+            )
+    actual = [v for v in timeline if v[1] in ("stock", "fund")]
+    assert expected == actual and len(actual) == (2886 if sim else 4)
+    assert count == old_count
+    assert len([v for v in timeline if v[1] == "order"]) == 294
+    return dict(
+        decisions=len(checks),
+        events=len(current),
+        requests=len(actual),
+        empty=sum(v[5] == 0 for v in actual),
+        rows=sum(v[5] for v in actual),
+        old_size=old_size,
+        size=size,
+        records=count,
+    )
+
+
 def run(source, sim, label):
+    import time
+
+    started = time.perf_counter()
     with MonkeyPatch.context() as mp:
         mp.setattr(socket.socket, "connect", no_net)
         mp.delitem(sys.modules, "JQAuditLog", raising=False)
@@ -423,7 +494,13 @@ def run(source, sim, label):
                 for phase in ("open", "15:30"):
                     assert_cycle(calls_on(h, day, phase), facts["pool"], day)
         assert len(h.orders) == 294
+        elapsed = time.perf_counter() - started
         check_reference(results, sim, label)
+        if label != "old":
+            proof = verify_evidence(root, label, sim)
+            proof.update(seconds=elapsed, measured=h.g.timings, writes=len(h.writes))
+            with target.with_suffix(".proof").open("x", encoding="utf8") as out:
+                json.dump(proof, out)
         print(
             target,
             len(results),

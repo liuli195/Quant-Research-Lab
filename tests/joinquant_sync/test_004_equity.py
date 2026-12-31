@@ -821,3 +821,31 @@ def test_notice_inside_failed_round(product004, monkeypatch):
     with pytest.raises(ValueError, match="511090"):
         h.call("2024-01-02", "15:30")
     assert h.g.equity_notices and h.g.closed == "2023-12-29"
+
+
+def test_risk_lines(product004, monkeypatch):
+    h = make_platform(product004, monkeypatch, simulation=True, files={})
+    p = h.app["Protection"]
+    for value, expected in ((0.919999, "exit"), (0.92, "exit"), (0.920001, "hold")):
+        assert p().check(value, True, {}) == expected
+    for delta, expected in ((-1.0e-6, "flat"), (0.0, "flat"), (1.0e-6, "restore")):
+        guard = p()
+        assert guard.check(0.90, True, {}) == "exit"
+        assert guard.check(0.90, False, dict(ma40=100, ma100=100)) == "flat"
+        assert guard.check(0.90, False, dict(ma40=100 + delta, ma100=100)) == expected
+    for ratio, alert in (
+        (1.299999, "risk"),
+        (1.3, "risk"),
+        (1.300001, "warning"),
+        (1.499999, "warning"),
+        (1.5, "warning"),
+        (1.500001, None),
+    ):
+        book = h.app["Accounts"](cfg=h.g.cfg)
+        book.cash = [1100000.0 - ratio * 300000, ratio * 300000]
+        book.loans = [[2, 300000.0, 30000, "2024-07-02", 0.0, "2024-01-02"]]
+        book.calendar = ("2024-01-02", "2024-01-03", "2024-01-04", "2024-07-02")
+        book.base = 1100000.0
+        book.begin("2024-01-02", [1.0] * 6)
+        book.open([10.0] * 6)
+        assert book.finish([10.0] * 6, dict(day="2024-01-02"))["alert"] == alert
