@@ -271,7 +271,8 @@ def test_independent_restore_auto_save(tmp_path, monkeypatch):
     job.listing = lambda page: []
     job.fixed_history = lambda page, name: []
     job.guard = lambda page: None
-    monkeypatch.setattr(trial.fixed, "editor_row", lambda *args: {})
+    monkeypatch.setattr(trial.fixed, "editor_row", lambda *args: dict(counts=["0","0"]))
+    job.build_count, job.build_url = 0, None
     job.open_editor = lambda page, row: page.goto(offline_page.ORIGIN + offline_page.EDITOR)
     stats = dict(intercepted=0, blocked=0)
     writes = []
@@ -285,10 +286,12 @@ def test_independent_restore_auto_save(tmp_path, monkeypatch):
 
 @pytest.mark.real
 @pytest.mark.parametrize("recover,early", [(False,False),(True,False),(False,True)])
-def test_delayed_extra_save_no_receipt(tmp_path, recover, early):
+def test_delayed_extra_save_no_receipt(tmp_path, recover, early, monkeypatch):
     from joinquant_sync import offline_page, trial
     job = trial.Trial(tmp_path)
     job.slot = tmp_path
+    monkeypatch.setattr(trial.run_stage, "stage_budget", lambda *a: None)
+    monkeypatch.setattr(trial.run_stage, "recheck_credits", lambda *a: None)
     job.guard = lambda page: None
     job.check_logs = lambda *a, **kw: None
     cfg = dict(start_date="2025-01-01",end_date="2025-02-01",capital="1000",
@@ -400,10 +403,12 @@ def test_reload_notice(extra):
 
 @pytest.mark.real
 @pytest.mark.parametrize("recover,changed", [(False, False), (True, False), (False, True)])
-def test_slow_log_check_does_not_leave_editor_autosaving(tmp_path, recover, changed):
+def test_slow_log_check_does_not_leave_editor_autosaving(tmp_path, recover, changed, monkeypatch):
     from joinquant_sync import offline_page, trial
     job = trial.Trial(tmp_path)
     job.slot = tmp_path
+    monkeypatch.setattr(trial.run_stage, "stage_budget", lambda *a: None)
+    monkeypatch.setattr(trial.run_stage, "recheck_credits", lambda *a: None)
     job.guard = lambda page: None
     job.recheck_slot = lambda *args: None
     cfg = dict(start_date="2025-01-01", end_date="2025-02-01", capital="1000",
@@ -436,3 +441,35 @@ def test_slow_log_check_does_not_leave_editor_autosaving(tmp_path, recover, chan
             assert rehearsal.read(tmp_path/"readback.json") == job.form
         assert checks == [not recover]
         assert state["uploads"] == int(not recover and not changed)
+
+
+@pytest.mark.real
+def test_independent_build_table_and_clock():
+    from types import SimpleNamespace
+    from joinquant_sync import offline_page, trial, run_stage, fixed
+    name = "【测试】另一策略"
+    link = "https://www.joinquant.com/algorithm/backtest/buildList?algorithmId="+"f"*32
+    listing = f"""<table><thead><tr><th>历史回测</th><th>名称</th><th>历史编译运行</th></tr></thead>
+    <tr class="algorithm_list"><td>7</td><td><a class="file_name">{name}</a></td>
+    <td><a href="{link}">2</a></td></tr></table>"""
+    table = f"""共有2个编译运行<table><tr><th>状态</th><th>名称</th><th>编译用时</th>
+    <th>时间范围</th><th>创建时间</th></tr>
+    <tr class="backtest-tr"><td>完成</td><td>{name}</td><td>00分06秒</td>
+    <td>2026-03-02 - 2026-04-01</td><td>2026-04-02 10:10:10</td>
+    <td><a class="view-code-button" onclick="document.body.appendChild(document.createElement('div')).id='code-view'">代码</a></td></tr>
+    <tr class="backtest-tr"><td>完成</td><td>其他策略</td></tr></table>
+    <script>window.ace={{edit:()=>({{getValue:()=>"# other code"}})}}</script>"""
+    with offline_page.fixture({},None,lambda *_:None,dict(intercepted=0,blocked=0)) as page:
+        page.context.route(trial.LIST,lambda route:route.fulfill(content_type="text/html;charset=utf-8",body=listing))
+        page.context.route(link,lambda route:route.fulfill(content_type="text/html;charset=utf-8",body=table))
+        row, = trial.Trial.listing(None,page)
+        assert row["counts"]==["2","7"]
+        assert fixed.build_url(dict(counts=["0","1"])) is None
+        job=SimpleNamespace(name=name,build_count=2,build_url=fixed.build_url(row),form=dict(code="# other code"))
+        intent=dict(builds=1,report=dict(date="2026-04-02",settings=dict(start_date="2026-03-02",end_date="2026-04-01")))
+        assert run_stage.build_record(job,page,intent)["seconds"]==6
+        table=table.replace("完成","失败")
+        assert run_stage.build_record(job,page,intent)["status"]=="失败"
+        job.build_count=3
+        with pytest.raises(ValueError,match="count"):
+            run_stage.build_record(job,page,intent)

@@ -127,6 +127,18 @@ def confirm(job, item, extra=()):
     checkpoint(job, dict(job.state, current_ids=incoming))
 
 
+def build_url(row):
+    if row["counts"][0] == "0":
+        return None  # The empty compilation column has no link.
+    url = row.get("builds") or ""
+    if not re.fullmatch(
+        r"https://www[.]joinquant[.]com/algorithm/backtest/buildList\?algorithmId=[a-fA-F0-9]{32}",
+        url,
+    ):
+        raise ValueError("unexpected compile history link")
+    return url
+
+
 def editor_row(rows, name, history):
     matches = [r for r in rows if r["name"] == name]
     if len(matches) != 1 or len(matches[0]["counts"]) != 2 or not (

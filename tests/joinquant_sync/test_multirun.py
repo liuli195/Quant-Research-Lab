@@ -151,7 +151,7 @@ def test_fixed_target_requires_project_and_anchor(tmp_path, monkeypatch, capsys)
     assert json.loads(capsys.readouterr().out)["reason"] == "prepare_required"
 
 
-@pytest.mark.parametrize("replace_log, cross_run", [(True, False), (False, True), (False, False), ("error", False), ("error", True)])
+@pytest.mark.parametrize("replace_log, cross_run", [(True, False), (False, True), (False, False), ("error", False), ("error", True), ("error", None)])
 def test_existing_strategy_new_run_and_disconnect(
     tmp_path, monkeypatch, capsys, replace_log, cross_run
 ):
@@ -226,6 +226,7 @@ def test_existing_strategy_new_run_and_disconnect(
     listing = dict(
         name=prior_name,
         counts=["0", "1"],
+        builds=base+"backtest/buildList?algorithmId="+"b"*32,
         url=base + "index/edit?algorithmId=" + "a" * 32 + "&backtest=1",
     )
     monkeypatch.setattr(trial.Trial, "listing", lambda *a: [listing])
@@ -345,6 +346,11 @@ def test_existing_strategy_new_run_and_disconnect(
     call("upload", reason="exists",extra=approve)
     assert log.read_bytes() == b"" and not first.with_name("ownership.json").exists()
     log.unlink()
+    with monkeypatch.context() as patch:
+        credits = iter([0,1])
+        patch.setattr(trial.Trial,"account",lambda *a,**kw: next(credits))
+        call("upload",reason="credits changed")
+        assert not first.with_name("upload.json").exists()
     row.update(detail_url=receipt[:-32] + "6" * 32, aliases=["6" * 32])
     with monkeypatch.context() as patch:
         patch.setattr(
@@ -409,6 +415,13 @@ def test_existing_strategy_new_run_and_disconnect(
     call("compile", reason="approval")
     usage.update(used=1.,remaining=59.)
     assert not clicks
+    with monkeypatch.context() as patch:
+        changed = dict(listing, counts=["2", "1"])
+        observed = iter([[listing], [changed]])
+        patch.setattr(trial.Trial, "listing", lambda *a: next(observed))
+        call("compile",reason="compile history changed",extra=approved)
+        assert not clicks
+    doc.update(settings=defaults)
     if replace_log=="error":
         call("compile",reason="compile error",extra=approved)
         previous_digest="wrong"
@@ -421,6 +434,13 @@ def test_existing_strategy_new_run_and_disconnect(
             previous_digest=next(item["review"] for item in early if "review" in item)
         else:
             call("compile-status",reason="termination unconfirmed")
+        if cross_run is None:
+            monkeypatch.setattr(trial.run_stage,"build_record",lambda *a: dict(seconds=1,status="失败"))
+            failed = call("compile-status",reason="compile error")
+            key = next(item["review"] for item in failed if "review" in item)
+            call("compile-close",extra=["--confirm-failure",key])
+            assert clicks == ["compile"] and len(history)==1
+            return
         assert not first.with_name("compile-checked.json").exists()
         short_cfg=doc["settings"]
         history.insert(0,dict(row, status="failed",name=name,created_at="2026-12-31 10:00:00",
@@ -600,6 +620,10 @@ def test_existing_strategy_new_run_and_disconnect(
     call("status", reason="receipt_mismatch")
     shared.unlink()
     wrong.unlink(missing_ok=True)
+    usage.update(used=3.5,remaining=56.5)
+    call("status",reason="formal budget exceeded")
+    assert not first.with_name("settlement.json").exists()
+    usage.update(used=2.,remaining=58.)
     call("status")
     assert (
         json.loads(first.with_name("target.json").read_bytes())["created_at"]

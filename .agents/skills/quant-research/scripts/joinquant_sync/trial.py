@@ -236,7 +236,7 @@ class Trial:
         if op=="bind":
             self.requested=args.target
             return fixed.dispatch(self,args,plan,profile())
-        if op in ("finish","compile","compile-status","compile-close","submit"):
+        if op in ("finish","upload","compile","compile-status","compile-close","submit"):
             raise ValueError("fixed binding required")
         return self.remote(args,profile())
 
@@ -467,7 +467,7 @@ class Trial:
         history = self.fixed_history(page, name)
         row = fixed.editor_row(rows, name, history)
         self.build_count = int(row["counts"][0])
-        self.build_url = row.get("builds")
+        self.build_url = fixed.build_url(row)
         previous = self.state["previous"] if self.state else self.anchor
         if (
             not self.state
@@ -571,6 +571,10 @@ class Trial:
                 rows = self.listing(probe)
                 current = self.fixed_history(probe, self.name)
                 row = fixed.editor_row(rows, self.name, current)
+                if int(row["counts"][0]) != self.build_count:
+                    raise ValueError("compile history changed")
+                # Both links rotate on each read. Use the fresh link from the same verified row.
+                self.build_url = fixed.build_url(row)
                 if fixed.index(current) != fixed.index(self.snapshot):
                     raise ValueError("concurrent history change")
                 self.open_editor(probe, row)
@@ -693,6 +697,7 @@ class Trial:
         url = page.url
         page.goto("about:blank")
         self.check_logs(page, create=create)
+        run_stage.recheck_credits(self, page)
         self.open_editor(page, {"url": url})
         editor.stable_editor(page)
         if editor.read_form(page) != doc:
@@ -738,6 +743,7 @@ class Trial:
                 raise ValueError("unexpected_template")
             if self.slot:
                 self.recheck_slot(page,doc)
+                run_stage.stage_budget(self, page, self.form["settings"])
             if requests:
                 raise ValueError("unexpected_save_request")
             self.save("upload.json", expected)

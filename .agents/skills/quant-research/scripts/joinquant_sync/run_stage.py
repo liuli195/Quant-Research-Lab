@@ -319,10 +319,8 @@ def build_record(job, page, intent):
     """Only the single new compilation of the exact artifact can supply its clock."""
     from .browser import ensure_authenticated
 
-    if (job.build_count != intent.get("builds", 0) + 1 or not re.fullmatch(
-            r"https://www[.]joinquant[.]com/algorithm/backtest/buildList\?algorithmId=[a-fA-F0-9]{32}",
-            job.build_url or "")):
-        raise ValueError("unexpected compile history count or link")
+    if job.build_count != intent.get("builds", 0) + 1:
+        raise ValueError("unexpected compile history count")
     probe = page.context.new_page()
     try:
         probe.goto(job.build_url, wait_until="networkidle")
@@ -423,14 +421,14 @@ def compile_receipt(job, page, rows):
         partial = json.loads(raw.splitlines()[-1]).get("event") != "run_end"
         performance(raw, job, report["settings"], partial=partial)
     perf = performance(raw, job, report["settings"]) if complete else None
-    if perf is not None:
+    if perf is not None or job.build_count != intent.get("builds", 0):
         receipt["build"] = build_record(job, page, intent)
     if added and added["status"] == "failed":
         receipt["failed_row"] = added["created_at"]
         receipt["failure"] = "compile error"
     elif errors(result) or receipt.get("build", {}).get("status") == "失败":
         receipt["failure"] = "compile error"
-        if not added and marker not in result["log"]:
+        if not added and not complete and receipt.get("build", {}).get("status") != "失败":
             job.log(pending_termination=True, evidence=receipt)
             raise ValueError("compile error; termination unconfirmed")
     elif perf is None:
@@ -542,6 +540,8 @@ def settle(job, page, intent, rows):
         report = intent["report"]
         delta = usage["used"] - report["used"]
         job.log(actual_minutes=delta, remaining=usage["remaining"], credits=job.credits)
+        if experiment_path(job).exists() and delta > report["estimate"] + 1e-9:
+            raise ValueError("formal budget exceeded")
         if (
             report["date"] != today().isoformat()
             or report["limit"] != usage["limit"]
