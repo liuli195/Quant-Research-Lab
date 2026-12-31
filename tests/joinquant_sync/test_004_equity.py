@@ -345,10 +345,12 @@ def test_notice_conflict(product004, monkeypatch):
     h.call("2024-01-02", "open")
     assert h.g.equity_block and not h.orders and len(h.queries) == 3
     assert h.queries[-1][0] == "stock"
+    assert h.g.blocked_codes == {"600900.XSHG"}
 
 
 @pytest.mark.parametrize("source", ["stock", "fund"])
-def test_verified_overwrite(tmp_path, monkeypatch, source):
+@pytest.mark.parametrize("later", ["single", "removed", "revised", "cancelled"])
+def test_verified_overwrite(tmp_path, monkeypatch, source, later):
     stock = source == "stock"
     symbol = "600900.XSHG" if stock else "511090.XSHG"
     early = dict(
@@ -386,11 +388,32 @@ def test_verified_overwrite(tmp_path, monkeypatch, source):
         data["later_snapshots"] = [
             dict(
                 original=early,
-                snapshot=dict(early, cash=0.2),
+                snapshot=dict(early, cash=0.2) if later == "single" else None,
                 known="2024-01-02",
                 ref="revision",
             )
         ]
+
+        if later != "single":
+            latest = (
+                dict(early, cash=0.3 if later == "revised" else 0.2)
+                if later != "removed"
+                else None
+            )
+            data["events"].append(
+                dict(
+                    item,
+                    known="2024-01-03",
+                    replaces="2024-01-02",
+                    ref="later",
+                    status="active" if later == "revised" else "cancelled",
+                    value="3" if stock else ".3",
+                )
+            )
+            data["later_snapshots"] = [
+                dict(original=r, snapshot=latest, known="2024-01-03", ref="later")
+                for r in (early, dict(early, known="2024-01-02", cash=0.2))
+            ]
 
     product, raw = bound_product(tmp_path, change)
     h = make_platform(product, monkeypatch, files={"equity004.json": raw})
@@ -416,7 +439,17 @@ def test_verified_overwrite(tmp_path, monkeypatch, source):
             process_id=405002,
             proportion=0.2,
         )
-    h.events[source].append(item)
+    if later == "revised":
+        item["bonus_ratio_rmb" if stock else "proportion"] = 3 if stock else 0.3
+    if later != "removed" and later != "cancelled":
+        h.events[source].append(item)
+    elif later == "cancelled":
+        item["bonus_cancel_pub_date" if stock else "dividend_cancel_date"] = (
+            "2024-01-03"
+        )
+        h.events[source].append(item)
+        # Prior to the effective date the row itself is still present.
+        item["bonus_ratio_rmb" if stock else "proportion"] = 2 if stock else 0.2
     h.call("2023-12-29", "15:30")
     for day, want in [("2024-01-02", 0.1), ("2024-01-03", 0.2)]:
         for phase in ("open", "15:30"):

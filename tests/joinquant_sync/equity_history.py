@@ -94,6 +94,25 @@ def check_reference(results, sim, label):
             )
 
 
+class RestrictedArchive(list):
+    """Shield rows beyond the external announcement cut, including discarded reads."""
+
+    def __iter__(self):
+        raise AssertionError("unbounded archive iteration")
+
+    def __getitem__(self, index):
+        frame = sys._getframe(1)
+        day = frame.f_locals["day"]
+        assert day <= str(self.host.context.current_dt.date())
+        ceiling = sum(e["known"] < day for e in facts["events"])
+        assert (
+            isinstance(index, slice)
+            and index.stop is not None
+            and 0 <= index.stop <= ceiling
+        )
+        return super().__getitem__(index)
+
+
 def run(source, sim, label):
     with MonkeyPatch.context() as mp:
         mp.setattr(socket.socket, "connect", no_net)
@@ -144,6 +163,19 @@ def run(source, sim, label):
             watch.use_tool_id(tool, "equity visibility")
 
             def checked(code, offset, result):
+                if code.co_name == "load_equity":
+                    if label.startswith("shield"):
+                        archive = RestrictedArchive(h.g.equity_archive)
+                        archive.host = h
+                        h.g.equity_archive = archive
+                        day = dates[start - 1]
+                        try:
+                            archive[:2]
+                        except AssertionError:
+                            pass
+                        else:
+                            raise AssertionError("future read passed")
+                    return
                 if code.co_name == "observe":
                     day = h.g.previous_day
                     rows = list(h.g.observed_events.values())
@@ -167,7 +199,7 @@ def run(source, sim, label):
                 seen.append((code.co_name, day))
 
             watch.register_callback(tool, watch.events.PY_RETURN, checked)
-            for name in ("observe", "public_events"):
+            for name in ("load_equity", "observe", "public_events"):
                 watch.set_local_events(
                     tool, h.app[name].__code__, watch.events.PY_RETURN
                 )

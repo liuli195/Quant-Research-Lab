@@ -394,15 +394,16 @@ def compare_equity(day, rows, only=None):
         raise ValueError("平台权益编号冲突")
     for key in set(actual)|set(expected):
         old, now = expected.get(key),actual.get(key)
+        snapshot = now
         if old and now and old["known"]!=now["known"]:
-            original = min(row["known"] for row in g.equity_archive
+            original = min(row["known"] for row in g.equity_archive[:g.visible_cut]
                            if row["known"]<day and (row["source"],row["id"])==key)
             if now["known"]==original:
                 now = dict(now,known=old["known"])
         if old==now:
             continue
         if not any(p.get("ref") and p["known"]>=day and p["original"]==old
-                   and p["snapshot"]==now for p in g.later_snapshots):
+                   and p["snapshot"]==snapshot for p in g.later_snapshots):
             raise ValueError((old or now)["code"]+" 平台权益与当时公告不符 "+day)
 
 
@@ -425,13 +426,20 @@ def begin_check(context,phase):
 
 
 def check_notices(day,rows):
+    errors = {}
     for code,stamp,cash,ratio in sorted(g.equity_notices,key=str):
         if not any(v["code"]==code and stamp in (v["ex"],v["pay"],v["record"])
                    and (cash is None or abs(v["cash"]-float(cash))<1e-10)
                    and (ratio is None or (v["ratio"] or 1)==float(ratio)) for v in rows):
-            recheck_conflict(day,code)
-            raise ValueError(code+" 分红通知无对应公告")
+            errors[code] = code+" 分红通知无对应公告"
+            try:
+                recheck_conflict(day,code)
+            except Exception as failure:
+                errors[code] = str(failure) or errors[code]
     g.equity_check["notices"] = sorted(g.equity_notices,key=str)
+    if errors:
+        g.equity_check["notice_errors"] = errors
+        raise ValueError(str(errors))
     g.equity_notices.clear()
 
 
@@ -442,8 +450,8 @@ def decide_events(day,only=None):
         rows = public_events(day)
         if not getattr(g,"prepared",None):
             compare_equity(day,rows)
-        check_notices(day,rows)
         apply_events(day,rows,{})
+        check_notices(day,rows)
     g.equity_check["complete"] = True
     return rows
 
@@ -783,7 +791,7 @@ def retry_tables(day, failure):
 def retry_events(day, failure):
     if g.simulation:
         return retry_tables(day,failure)
-    return {code:str(failure) or type(failure).__name__ for code in g.cfg.codes}
+    return g.equity_check.get("notice_errors") or {code:str(failure) or type(failure).__name__ for code in g.cfg.codes}
 
 
 def on_open(context):
