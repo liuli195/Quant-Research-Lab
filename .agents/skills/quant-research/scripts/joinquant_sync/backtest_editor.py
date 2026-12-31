@@ -185,81 +185,70 @@ def restore_settings(page, account, target, expected):
         return actual
 
 
-def save_editor(page, account, target, expected):
-    """Wait for this page's save, not the navigation that loaded the editor."""
+def save_editor(page, account, target, expected, events):
+    from playwright.sync_api import TimeoutError as PageTimeout
+
+    requests, finished, failed = events
     button = page.locator("#algo-save-button")
-    with watch_saves(page) as (requests, finished, failed):
-        call(page, "writeStrategyCodeToAce", expected["code"])
-        apply_settings(page, expected["settings"])
-        if inspect(page, account, target) != expected:
-            raise ValueError("fill_mismatch")
-        if requests:
-            raise ValueError("automatic_save_detected")
-        if (
-            page.locator(".modal:visible").count()
-            or "".join(button.inner_text().split()) != "保存"
-        ):
-            raise ValueError("save_control_unconfirmed")
-        if requests:
-            raise ValueError("automatic_save_detected")
-        deadline = time.monotonic() + SAVE_TIMEOUT_SECONDS
-        button.click(timeout=SAVE_TIMEOUT_SECONDS*1000)
-        accepted = False
-        while time.monotonic() < deadline:
-            if len(requests) > 1:
-                raise ValueError("ambiguous_save")
-            if failed:
-                raise ValueError("save_response_lost")
-            if finished and not accepted:
-                response = finished[0].response()
-                if not response or response.status != 200:
-                    raise ValueError("save_rejected")
-                try:
-                    data = response.json()
-                except ValueError as exc:
-                    raise ValueError("save_response_invalid") from exc
-                if (
-                    not isinstance(data, dict)
-                    or data.get("code") != "00000"
-                    or str(data.get("status")) != "0"
-                ):
-                    raise ValueError("save_rejected")
-                accepted = True
-            if page.locator(".modal:visible").count():
-                raise ValueError("unexpected_save_dialog")
-            if (
-                accepted
-                and button.inner_text(
-                    timeout=max(1, (deadline - time.monotonic()) * 1000)
-                ).strip()
-                == "已保存"
-            ):
-                if len(requests) != 1 or failed:
-                    raise ValueError("ambiguous_save")
-                return requests[0]
-            page.wait_for_timeout(
-                min(100, max(0, (deadline - time.monotonic()) * 1000))
-            )
-        raise ValueError("save_timeout")
+    call(page, "writeStrategyCodeToAce", expected["code"])
+    apply_settings(page, expected["settings"])
+    if inspect(page, account, target) != expected:
+        raise ValueError("fill_mismatch")
+    label = "".join(button.inner_text().split())
+    modal = page.locator(".modal:visible")
+    if modal.count() or label != "保存":
+        raise ValueError("save_control_unconfirmed")
+    if requests:
+        raise ValueError("automatic_save_detected")
+
+    deadline = time.monotonic() + SAVE_TIMEOUT_SECONDS
+    button.click(timeout=SAVE_TIMEOUT_SECONDS * 1000)
+    while not finished and not failed:
+        if time.monotonic() >= deadline:
+            raise ValueError("save_timeout")
+        page.wait_for_timeout(50)
+    if failed:
+        raise ValueError("save_response_lost")
+    if len(requests) != 1:
+        raise ValueError("ambiguous_save")
+    response = finished[0].response()
+    if not response or response.status != 200:
+        raise ValueError("save_rejected")
+    data = response.json()
+    if not isinstance(data, dict) or data.get("code") != "00000" or str(data.get("status")) != "0":
+        raise ValueError("save_rejected")
+
+    # Keep the original editor confirmation. Network idle can precede the POST.
+    try:
+        button.filter(has_text="已保存").wait_for(
+            state="visible", timeout=max(1, (deadline - time.monotonic()) * 1000)
+        )
+    except PageTimeout as exc:
+        raise ValueError("save_timeout") from exc
+    if modal.count() or len(requests) != 1:
+        raise ValueError("ambiguous_save")
+    return requests[0]
 
 
 def upload(page, account, target, before, expected):
-    if inspect(page, account, target) != before:
-        raise ValueError("editor_changed")
-    saved = None
-    if before != expected:
-        saved = save_editor(page, account, target, expected)
-    page.reload(wait_until="networkidle")
-    stable_editor(page)
-    actual = inspect(page, account, target)
-    if actual["code"] != expected["code"]:
-        raise ValueError("saved_content_mismatch")
-    if actual["settings"] != expected["settings"]:
-        if not callable(target) or actual["settings"] != before["settings"]:
+    with watch_saves(page) as events:
+        if inspect(page, account, target) != before:
+            raise ValueError("editor_changed")
+        saved = None
+        if before != expected:
+            saved = save_editor(page, account, target, expected, events)
+        page.reload(wait_until="networkidle")
+        stable_editor(page)
+        actual = inspect(page, account, target)
+        if actual["code"] != expected["code"]:
             raise ValueError("saved_content_mismatch")
-        # The platform may restore the previously observed defaults on reload.
-        restore_settings(page, account, target, expected)
-    return saved
+        if actual["settings"] != expected["settings"]:
+            if not callable(target) or actual["settings"] != before["settings"]:
+                raise ValueError("saved_content_mismatch")
+            restore_settings(page, account, target, expected)
+        if events[0] != ([] if saved is None else [saved]):
+            raise ValueError("unexpected_save_request")
+        return saved
 
 
 def apply_settings(page, cfg):

@@ -281,8 +281,8 @@ def test_independent_restore_auto_save(tmp_path, monkeypatch):
 
 
 @pytest.mark.real
-@pytest.mark.parametrize("recover", [False, True])
-def test_delayed_extra_save_no_receipt(tmp_path, recover):
+@pytest.mark.parametrize("recover,early", [(False,False),(True,False),(False,True)])
+def test_delayed_extra_save_no_receipt(tmp_path, recover, early):
     from joinquant_sync import offline_page, trial
     job = trial.Trial(tmp_path)
     job.slot = tmp_path
@@ -298,7 +298,7 @@ def test_delayed_extra_save_no_receipt(tmp_path, recover):
     state = dict(saved=job.form if recover else original, uploads=0)
 
     def delayed(page, expected=None):
-        if expected is None:
+        if (expected is not None) == early:
             page.evaluate("""async()=>{await fetch("/algorithm/index/save",
                            {method:"POST",body:JSON.stringify(values())})}""")
 
@@ -307,5 +307,7 @@ def test_delayed_extra_save_no_receipt(tmp_path, recover):
                               dict(intercepted=0,blocked=0)) as page:
         with pytest.raises(ValueError,match="unexpected_save_request"):
             job.apply_operation(page, "upload", state["saved"])
-    assert state["uploads"] == (1 if recover else 2)
+    assert state["uploads"] == (1 if recover or early else 2)
+    if early:
+        assert not (tmp_path/"upload.json").exists()
     assert not (tmp_path/"readback.json").exists()

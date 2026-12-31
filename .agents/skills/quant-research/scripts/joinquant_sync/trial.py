@@ -643,13 +643,15 @@ class Trial:
                     raise ValueError("auto_save_mismatch")
                 if self.slot:
                     self.check_logs(page)
-                    if doc["settings"] not in (expected["settings"],read(self.out/"template.json")["settings"]):
-                        raise ValueError("saved settings changed")
+                if requests:
+                    raise ValueError("unexpected_save_request")
                 if doc != expected:
+                    if doc["settings"] != read(self.out/"template.json")["settings"]:
+                        raise ValueError("saved settings changed")
                     editor.restore_settings(page, None, self.guard, expected)
                 saved = None
             else:
-                saved = self.write_trial(page, "upload", doc)
+                saved = self.write_trial(page, "upload", doc, requests)
             actual = editor.inspect(page, None, self.guard)
             if actual != self.form:
                 raise ValueError("not_verified")
@@ -693,7 +695,7 @@ class Trial:
     def submission_binding(self):
         return fingerprint([self.name, self.token, read(self.out/"plan.json")["account"]])
 
-    def write_trial(self, page, op, doc):
+    def write_trial(self, page, op, doc, requests=None):
         expected = self.form
         if (self.out / "submit-intent.json").exists():
             raise ValueError("never_resubmit")
@@ -705,6 +707,8 @@ class Trial:
                 raise ValueError("unexpected_template")
             if self.slot:
                 self.recheck_slot(page,doc)
+            if requests:
+                raise ValueError("unexpected_save_request")
             self.save("upload.json", expected)
             try:
                 return editor.upload(page, None, self.guard, doc, expected)
