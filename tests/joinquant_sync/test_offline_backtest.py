@@ -362,3 +362,37 @@ def test_dialog_during_fill(delayed):
                           dict(code="# candidate",settings=cfg))
     assert state["uploads"] == 0
     assert saves == []
+
+
+@pytest.mark.real
+@pytest.mark.parametrize("extra", ["", "确认扣费", "second"])
+def test_reload_notice(extra):
+    from joinquant_sync import offline_page, backtest_editor as editor
+    state = dict(uploads=0)
+    cfg = dict(start_date="2025-01-01", end_date="2025-02-01",
+               capital="1000", frequency="day", py_version="3")
+    with offline_page.fixture(state, None, lambda k,v: rehearsal.apply(state,k,v),
+                              dict(intercepted=0, blocked=0)) as page:
+        notice = """<div class="modal"><button>×</button>提示
+为了合理优化资源，在运行编译、回测时，平台将会在回测结束时计算CPU实际占用耗时，超过当前自然日免费时长的部分，每30分钟将消耗2积分。
+回测开启后将运行至结束(最长3天)，没必要的运行中回测可在右下角选择关闭，避免耗费积分/免费时长。
+积分为负时，回测/克隆功能可能无法正常使用，需要通过签到、分享文章等方式获取积分；
+免费回测时间的使用情况，可以在回测页面右上方时钟标志、或右下角的浮标内查看。
+<button>不再提示</button><button onclick="this.parentNode.remove()">确定</button></div>"""
+        if extra == "second":
+            notice += '<div class="modal">未知</div>'
+        elif extra:
+            notice = notice.replace("提示", "提示" + extra, 1)
+        page.add_init_script("addEventListener('DOMContentLoaded',()=>document.body.insertAdjacentHTML('beforeend',"
+                             + repr(notice) + "))")
+        expected = dict(code="# candidate",settings=cfg)
+        args = page,offline_page.ACCOUNT,offline_page.TARGET,editor.read_form(page),expected
+        if extra:
+            with pytest.raises(ValueError, match="unsaved editor"):
+                editor.upload(*args)
+            assert page.locator(".modal:visible").count() == (2 if extra == "second" else 1)
+        else:
+            editor.upload(*args)
+            assert editor.read_form(page) == expected
+            assert not page.locator(".modal:visible").count()
+        assert state["uploads"] == 1

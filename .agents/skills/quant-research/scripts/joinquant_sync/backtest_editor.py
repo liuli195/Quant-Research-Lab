@@ -37,6 +37,30 @@ def quota(page):
     return dict(used=used, limit=limit, remaining=limit - used)
 
 
+# Match the entire informational notice. Never consent to billing or change preferences.
+QUOTA_NOTICE = """×提示
+为了合理优化资源，在运行编译、回测时，平台将会在回测结束时计算CPU实际占用耗时，超过当前自然日免费时长的部分，每30分钟将消耗2积分。
+回测开启后将运行至结束(最长3天)，没必要的运行中回测可在右下角选择关闭，避免耗费积分/免费时长。
+积分为负时，回测/克隆功能可能无法正常使用，需要通过签到、分享文章等方式获取积分；
+免费回测时间的使用情况，可以在回测页面右上方时钟标志、或右下角的浮标内查看。
+不再提示确定"""
+
+
+def dismiss_quota_notice(page):
+    # Check and acknowledge the same visible dialog in one browser turn.
+    if page.locator(".modal:visible").evaluate_all(r"""(dialogs, expected) => {
+        const compact = text => text.replace(/\s/g, "");
+        if (dialogs.length !== 1 || compact(dialogs[0].innerText) !== compact(expected))
+            return false;
+        const buttons = [...dialogs[0].querySelectorAll("button")].filter(
+            b => b.getClientRects().length && !b.disabled && b.innerText.trim() === "确定");
+        if (buttons.length !== 1) return false;
+        buttons[0].click();
+        return true;
+    }""", QUOTA_NOTICE):
+        page.locator(".modal:visible").wait_for(state="hidden")
+
+
 def stable_editor(page):
     label = "".join(page.locator("#algo-save-button").inner_text().split())
     if label not in ("保存", "已保存") or page.locator(".modal:visible").count():
@@ -94,11 +118,15 @@ def confirm_free(page):
     return dict(label=label,quota=quota(page))
 
 
-def inspect(page, account, target):
+def check_target(page, account, target):
     if callable(target):
         target(page)
     else:
         check_fixture(page, account, target)
+
+
+def inspect(page, account, target):
+    check_target(page, account, target)
     quota(page)
     return read_form(page)
 
@@ -292,6 +320,8 @@ def upload(page, account, target, before, expected):
             with watch_save_dialog(page) as dialogs:
                 saved = save_editor(page, account, target, expected, events, dialogs)
         page.reload(wait_until="networkidle")
+        check_target(page, account, target)
+        dismiss_quota_notice(page)
         stable_editor(page)
         actual = inspect(page, account, target)
         if actual["code"] != expected["code"]:

@@ -609,14 +609,7 @@ class Trial:
     def open_editor(self,page,row):
         page.goto(row["url"], wait_until="networkidle")
         self.guard(page)
-        notices = page.locator(".modal:visible")
-        if (
-            notices.count() == 1
-            and "为了合理优化资源" in notices.inner_text()
-            and "超过当前自然日免费时长" in notices.inner_text()
-        ):
-            notices.get_by_text("确定", exact=True).click()
-            notices.wait_for(state="hidden")
+        editor.dismiss_quota_notice(page)
 
     def apply_operation(self,page,op,doc):
         self.log(settings=doc["settings"], size=len(doc["code"]))
