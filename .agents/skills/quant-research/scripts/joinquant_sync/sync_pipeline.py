@@ -1824,6 +1824,56 @@ def sync_selected_backtest(
         return result
 
 
+def select_execution(rows, proof, strategy_name, target_selector, owners, prior_ids,
+                     selected_ids, *, initial=False):
+    """Resolve rotating history links before using the frozen label and ordinal."""
+    history = proof["history"]
+    matches = [
+        row
+        for row in rows
+        if row["created_at"] == history["created_at"]
+        and row["date_range"] == history["date_range"]
+    ]
+    if len(matches) != 1 or matches[0]["status"] != "done":
+        raise IntegrityError("ambiguous or missing execution history")
+    current = matches[0]
+    prior_ids.update(history.get("prior_ids", []))
+    for other in rows:
+        if other is not current:
+            prior_ids.update(other["aliases"])
+    selected_ids.update(current["aliases"])
+    selected_ids.update(history.get("observed_ids", []))
+    selected_ids.add(proof["receipt"].split("=")[-1])
+    if owners:
+        owners.observe(rows)
+        owners.claim(current, selected_ids)
+    if prior_ids.intersection(selected_ids):
+        raise IntegrityError("conflicting history aliases")
+    if (
+        any(
+            r is not current
+            and (
+                r["detail_url"] == proof["receipt"]
+                or initial
+                and r["page_ordinal"] == target_selector
+            )
+            for r in rows
+        )
+        or current["name"] not in (strategy_name, proof["target"])
+        or target_selector
+        not in (
+            proof["receipt"],
+            current["detail_url"],
+            current["page_ordinal"],
+        )
+        and initial
+    ):
+        raise IntegrityError("wrong history selection")
+    # Freeze the original label and ordinal only after resolving the observed row.
+    # Full source, account, audit and result checks below remain mandatory.
+    return dict(current, name=proof["target"], page_ordinal=proof["ordinal"])
+
+
 def _sync_backtest(page, repository, strategy_name, target_selector, attribution_path, proof, owners, retained):
     execution = proof is not None
     strategy = None if execution else fetch_strategy_default_code(page, strategy_name)
@@ -1836,51 +1886,8 @@ def _sync_backtest(page, repository, strategy_name, target_selector, attribution
 
     def select(rows, *, initial=False):
         if execution and "history" in proof:
-            history = proof["history"]
-            matches = [
-                row
-                for row in rows
-                if row["created_at"] == history["created_at"]
-                and row["date_range"] == history["date_range"]
-            ]
-            if len(matches) != 1 or matches[0]["status"] != "done":
-                raise IntegrityError("ambiguous or missing execution history")
-            current = matches[0]
-            prior_ids.update(history.get("prior_ids", []))
-            for other in rows:
-                if other is not current:
-                    prior_ids.update(other["aliases"])
-            selected_ids.update(current["aliases"])
-            selected_ids.update(history.get("observed_ids", []))
-            selected_ids.add(proof["receipt"].split("=")[-1])
-            if owners:
-                owners.observe(rows)
-                owners.claim(current, selected_ids)
-            if prior_ids.intersection(selected_ids):
-                raise IntegrityError("conflicting history aliases")
-            if (
-                any(
-                    r is not current
-                    and (
-                        r["detail_url"] == proof["receipt"]
-                        or initial
-                        and r["page_ordinal"] == target_selector
-                    )
-                    for r in rows
-                )
-                or current["name"] not in (strategy_name, proof["target"])
-                or target_selector
-                not in (
-                    proof["receipt"],
-                    current["detail_url"],
-                    current["page_ordinal"],
-                )
-                and initial
-            ):
-                raise IntegrityError("wrong history selection")
-            # Freeze the original label and ordinal only after resolving the observed row.
-            # Full source, account, audit and result checks below remain mandatory.
-            return dict(current, name=proof["target"], page_ordinal=proof["ordinal"])
+            return select_execution(rows, proof, strategy_name, target_selector, owners,
+                                    prior_ids, selected_ids, initial=initial)
         if execution:
             if (
                 len(rows) != 1

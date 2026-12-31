@@ -483,6 +483,7 @@ def test_reference_conflict(tmp_path, monkeypatch):
     monkeypatch.setattr(cleanup, "workspace", lambda f: "workspace")
     store = space.ExclusiveFiles(frame)
     store.slot = tmp_path
+    store.source = "jq_auto_exports/archive_sync_" + "1" * 32 + ".json"
     store.proof = dict(
         target="【测试】other",
         history=dict(account="acct", created_at="2020"),
@@ -504,9 +505,55 @@ def test_reference_conflict(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="another run"):
         store.recheck()
     monkeypatch.setattr(
+        trial, "read_backtest_source", lambda *_: (Path(store.source).name, None)
+    )
+    with pytest.raises(ValueError, match="uses"):
+        store.recheck()
+    monkeypatch.setattr(
         trial,
         "discover_active_simulations",
         lambda *_: [dict(name=store.proof["target"])],
     )
     with pytest.raises(ValueError, match="active simulation"):
         store.recheck()
+
+
+def test_observation_failure(completed, monkeypatch):
+    c = completed
+    c.store.measurement = {"before": None, "after": None}
+    real = cleanup._record
+
+    def write(path, value):
+        if path.name.endswith("-usage.json"):
+            raise OSError("usage not writable")
+        real(path, value)
+
+    monkeypatch.setattr(cleanup, "_record", write)
+    key = c.run()["confirm"]
+    assert c.run(confirm=key)["status"] == "purged"
+    assert c.calls == ["trash", "purge"]
+
+
+def test_ordinal_rotation(tmp_path):
+    from joinquant_sync.sync_pipeline import select_execution
+
+    row = dict(
+        created_at="then",
+        date_range="dates",
+        name="test",
+        aliases=["new"],
+        detail_url="url=new",
+        page_ordinal="4",
+        status="done",
+    )
+    proof = dict(
+        history=dict(created_at="then", date_range="dates"),
+        receipt="url=old",
+        target="test",
+        ordinal="1",
+    )
+    actual = select_execution(
+        [row], proof, "test", "url=old", fixed.LinkOwners(tmp_path), set(), set()
+    )
+    assert actual["page_ordinal"] == "1" and actual["detail_url"] == "url=new"
+    assert row["page_ordinal"] == "4"

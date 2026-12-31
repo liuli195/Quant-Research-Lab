@@ -82,6 +82,8 @@ class ExclusiveFiles:
                 or fixed.index(history) != fixed.index(state["history"])
             ):
                 raise ValueError("changed or in-use history")
+            from .sync_pipeline import select_execution
+
             matched = 0
             for row in history:
                 if row["status"] not in ("done", "failed"):
@@ -89,10 +91,26 @@ class ExclusiveFiles:
                 code, _ = trial.read_backtest_source(page, row["detail_url"])
                 if not code.strip():
                     raise ValueError("history source missing")
+                if (
+                    self.source != proof["token"] + ".jsonl"
+                    and Path(self.source).name in code
+                ):
+                    raise ValueError("history uses this export")
                 if row["created_at"] == proof["history"]["created_at"]:
                     if row["status"] != "done":
                         raise ValueError("unfinished target")
-                    deployment.archive_target(proof, row, code.replace("\r\n", "\n"))
+                    original = select_execution(
+                        history,
+                        proof,
+                        name,
+                        proof["receipt"],
+                        fixed.LinkOwners(self.slot),
+                        set(),
+                        set(),
+                    )
+                    deployment.archive_target(
+                        proof, original, code.replace("\r\n", "\n")
+                    )
                     matched += 1
                 elif proof["token"] in code:
                     raise ValueError("another run uses this log")
@@ -355,8 +373,6 @@ def transition(
             raise ValueError("local backup changed")
         cleanup._record(intent, plan)
         after = store.request(item["source"], stage, current)
-        if getattr(store, "measurement", None):
-            cleanup._record(journal / (stage + "-usage.json"), store.measurement)
         check_item(item, after, destination)
         if (
             destination != "missing"
@@ -364,6 +380,11 @@ def transition(
         ):
             raise ValueError("object changed during transition")
         cleanup._record(ack, after)
+        if getattr(store, "measurement", None):
+            try:
+                cleanup._record(journal / (stage + "-usage.json"), store.measurement)
+            except OSError:
+                pass  # Missing observation stays unknown; the response is already durable.
     check_item(item, after, destination)
     if store.request(item["source"], "inspect") != after:
         raise ValueError("unconfirmed final state")
@@ -398,7 +419,7 @@ def run(args, profile, folder):
     with archive.object_lock(slot):
         journal, item, extra = eligible(slot, proof, folder, args.export)
         with cleanup.connect(profile, account) as store:
-            store.slot, store.proof = slot, proof
+            store.slot, store.proof, store.source = slot, proof, item["source"]
             if fixed.fingerprint(store.account) != item["space"]:
                 raise ValueError("wrong workspace")
             for stage in ("purge", "restore"):
