@@ -1,7 +1,8 @@
 """Orchestrate one run using the same stage handlers as the individual commands."""
+import re
 import time
 from argparse import Namespace
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 from . import fixed, backtest_editor as editor
@@ -69,9 +70,150 @@ def prepare(job, args, profile):
     return True
 
 
+class Timing:
+    def __init__(self, job, args):
+        self.path = job.out / "timing.json"
+        self.data = read(self.path) if self.path.exists() else dict(
+            start=args.started, waits=[], commands=[], token=None)
+        data = self.data
+        if data["token"] and read(job.out/"plan.json")["token"] != data["token"]:
+            raise ValueError("experiment clock mismatch")
+        wait = data.pop("pending", None)
+        if (wait and args.started >= wait["start"] and getattr(args, wait["kind"]) == wait["key"]
+                and (wait["kind"] != "review" or args.assessment == "pass")):
+            data["waits"].append(dict(wait, end=args.started))
+        self.command = dict(start=args.started, reason="interrupted", steps=[])
+        data["commands"].append(self.command)
+        self.wait = None
+        self.save()
+
+    def count(self,key):
+        self.data[key] = self.data.get(key,0)+1
+        self.command[key] = self.command.get(key,0)+1
+
+    def save(self):
+        fixed.atomic_save(self.path, self.data)
+
+    def check(self):
+        data = self.data
+        if "end" not in data:
+            now = time.time()
+            if now < data.get("last", data["start"]):
+                self.fail("experiment clock moved backwards")
+            data.update(last=now, natural=now-data["start"])
+            data["elapsed"] = data["natural"] - sum(w["end"]-w["start"] for w in data["waits"])
+            if data["elapsed"] > 180:
+                self.fail("experiment exceeded 180 seconds")
+        if "limit_failure" in data:
+            raise TimeoutError(data["limit_failure"]["reason"])
+        return max(0, 180 - data["elapsed"])
+
+    def fail(self, reason):
+        self.data.setdefault("limit_failure", dict(at=time.time(), reason=reason))
+        self.save()
+        raise TimeoutError(reason)
+
+
+def check_time(job):
+    clock = getattr(getattr(job, "session", None), "clock", None)
+    return clock.check() if clock is not None else 180
+
+
+def research(job, page):
+    from .research_cloud import _research_frame, research_session
+    session = job.session
+    check_time(job)
+    if not hasattr(session, "research"):
+        other = page.context.new_page()
+        session.stack.callback(other.close)
+        frame = _research_frame(other)
+        check_time(job)
+        @contextmanager
+        def owned():
+            with ExitStack() as engine:
+                execute = engine.enter_context(research_session(
+                    frame, job.out/"research.kernel", remaining=session.clock.check))
+                session.clock.count("starts")
+                job.log(research="started")
+                try:
+                    yield execute
+                finally:
+                    engine.close()
+                    session.clock.count("stops")
+                    job.log(research="closed")
+
+        execute = session.stack.enter_context(owned())
+
+        def request(code):
+            session.clock.check()
+            session.clock.count("requests")
+            result = execute(code)
+            job.log(research="request")
+            return result
+        session.research = frame, request
+    return session.research
+
+
+def confirm_previous(job, profile, account):
+    from .research_cloud import _research_frame, confirm_shutdown
+    marker = job.out/"research.kernel"
+    if marker.exists() and read(marker)["owned"] is not None:
+        with job.connection(profile()) as context:
+            job.account(context.pages[0], account)
+            page = context.pages[0].context.new_page()
+            try:
+                confirm_shutdown(_research_frame(page), marker)
+            finally:
+                page.close()
+
+
 def execute(job, args, profile):
+    clock = Timing(job, args)
+    job.clock = clock
+    try:
+        try:
+            clock.check()
+        except TimeoutError:
+            if args.live and clock.data["token"] and prepare(job, args, profile):
+                confirm_previous(job, profile, args.account)
+                plan = read(job.out/"plan.json")
+                slot = fixed.slot_path(profile(), fingerprint(plan["account"]), plan["baseline"]["project_id"])
+                if ("platform_seconds" not in clock.data
+                        and (slot/(plan["token"]+".submit.json")).is_file()
+                        and not (slot/(plan["token"]+".collected.json")).exists()):
+                    query = Namespace(**vars(args))
+                    query.operation = "status"
+                    job.execute(query, profile)
+                    job.log(timeout_check="status", completed=job.completed)
+            raise
+        result = run(job, args, profile)
+        clock.check()
+        clock.command["reason"] = "stopped" if result else "returned"
+        if clock.wait:
+            clock.data["pending"] = dict(clock.wait, start=time.time())
+            clock.command["reason"] = clock.wait["kind"]
+        return result
+    except Exception as exc:
+        try:
+            clock.check()
+        except TimeoutError:
+            pass
+        clock.command["reason"] = str(exc).splitlines()[0][:160] if str(exc) else type(exc).__name__
+        clock.data.setdefault("first_failure", dict(at=time.time(), reason=clock.command["reason"]))
+        raise
+    finally:
+        clock.command["end"] = time.time()
+        clock.save()
+        if args.live:
+            job.log(natural=clock.data.get("natural"), elapsed=clock.data.get("elapsed"),
+                    outcome=clock.command["reason"])
+
+
+def run(job, args, profile):
     if not prepare(job, args, profile):
         return 2
+    job.clock.data["token"] = read(job.out/"plan.json")["token"]
+    job.clock.save()
     if not args.live:
         return
     if args.public_backup:
@@ -85,32 +227,48 @@ def execute(job, args, profile):
     from . import publication
     plan = read(job.out/"plan.json")
     with one_run(plan["token"]) as stats, ExitStack() as stack:
-        job.session = Namespace(stack=stack, context=None)
+        job.session = Namespace(stack=stack, context=None, clock=job.clock)
         try:
+            confirm_previous(job, profile, args.account)
             if not (job.out / "binding.json").exists():
                 stage(job, args, profile, "bootstrap" if args.new_position else "bind")
                 if not (job.out / "binding.json").exists():
                     return
             proof = advance(job, args, profile)
             if proof:
+                check_time(job)
                 publication.archive_run(job, args, profile, proof)
         finally:
             job.session = None
+            job.clock.data.update(replays=stats["count"]+job.clock.data.get("replays",0))
             job.log(replays=stats["count"], reused=stats["hits"], digest=stats.get("digest"))
 
 
 def stage(job, args, profile, op):
     request = Namespace(**vars(args))
+    check_time(job)
     request.operation = op
     if op == "compile":
         request.estimate_minutes = args.compile_minutes
     step = type(job)(job.out)
     step.session = job.session
     started = time.monotonic()
-    if step.execute(request, profile):
-        raise ValueError("stage stopped: " + op)
-    job.log(stage=op, seconds=time.monotonic() - started)
-    return step
+    clock = job.session.clock
+    event = dict(stage=op, start=time.time())
+    clock.command["steps"].append(event)
+    clock.save()
+    try:
+        if step.execute(request, profile):
+            raise ValueError("stage stopped: " + op)
+        check_time(job)
+        return step
+    except Exception as exc:
+        event["failure"] = type(exc).__name__
+        raise
+    finally:
+        event.update(end=time.time(), seconds=time.monotonic()-started)
+        clock.save()
+        job.log(**event)
 
 
 def creation_estimate(job, page, rows):
@@ -305,11 +463,22 @@ def advance(job, args, profile):
             stage(job, args, profile, "submit")
             if not requested("submit"):
                 return
-        deadline = time.monotonic() + 180
-        while not stage(job, args, profile, "status").completed:
-            if time.monotonic() >= deadline:
-                raise TimeoutError("resume pending run by original identifier")
-            time.sleep(3)
+        while True:
+            status = stage(job, args, profile, "status")
+            if status.completed:
+                break
+            time.sleep(min(3, check_time(job)))
+        if getattr(job, "clock", None):
+            row = status.status_row
+            match = re.fullmatch(r"(?:(\d+)时)?(\d+)分([0-5]?\d)秒", row.get("duration", ""))
+            if not match:
+                raise ValueError("formal platform duration missing")
+            h, m, s = map(int, match.groups("0"))
+            seconds = h*3600 + m*60 + s
+            job.clock.data.update(platform_seconds=seconds, created_at=row["created_at"])
+            job.log(platform_seconds=seconds, created_at=row["created_at"])
+            if seconds > 50:
+                job.clock.fail("formal run exceeded 50 seconds")
         stage(job, args, profile, "collect")
     proof = read(job.out / "execution.json")
     if (not seal.is_file() or read(seal) != fingerprint(proof) or proof["token"] != plan["token"]

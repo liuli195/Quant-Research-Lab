@@ -132,6 +132,10 @@ class Trial:
         self.shared = False
         self.slot = None
 
+    def remaining(self):
+        from .experiment import check_time
+        return check_time(self)
+
     def execute(self, args, profile):
         op = args.operation
         if op == "prepare":
@@ -266,6 +270,7 @@ class Trial:
             self.session.profile = profile
             self.session.context = self.session.stack.enter_context(
                 open_authenticated_context(profile, headless=True))
+            self.session.clock.count("connections")
         if profile != self.session.profile:
             raise ValueError("experiment profile changed")
         return nullcontext(self.session.context)
@@ -275,6 +280,16 @@ class Trial:
         with self.connection(profile) as context:
             page = context.pages[0]
             page.set_default_timeout(12000)
+            if op=="status" and self.session and getattr(self.session,"history",None):
+                try:
+                    targets = discover_history_targets(page,self.name,location=self.session.history)
+                    self.history(page,op,poll=targets)
+                except Exception as exc:
+                    self.log(poll_stopped=type(exc).__name__)
+                    self.session.history = {}
+                else:
+                    if not self.completed:
+                        return
             credits=self.account(page,args.account)
             self.log(request=op, credits=credits)
             self.credits = credits
@@ -286,6 +301,8 @@ class Trial:
                 if self.active_names & names:
                     raise ValueError("active simulation present")
             rows = self.listing(page)
+            if op == "status" and self.session:
+                self.session.history = {}
             if op == "preflight":
                 if not (self.out / "before.json").exists():
                     self.save("before.json", rows)
@@ -373,6 +390,7 @@ class Trial:
             fixed.evidence(self.slot / "creation.json", dict(intent, token=self.token,
                            target=self.requested, before=fingerprint(before)))
         self.save("create-intent.json", intent)
+        self.remaining()
         choice.click()
         probe = page.context.new_page()
         for _ in range(6):
@@ -415,18 +433,25 @@ class Trial:
             os.fsync(stream.fileno())
 
     def log(self, **fields):
+        clock = getattr(self.session, "clock", None)
+        if clock:
+            if fields.get("approval"):
+                clock.wait = dict(kind="approve", key=fields["approval"])
+            if fields.get("paused") == "compile-review":
+                clock.wait = dict(kind="review", key=fields["review"])
         with (self.out / "actions.jsonl").open("a", encoding="utf8") as stream:
             stream.write(
                 json.dumps(dict(time=time.time(), **fields), ensure_ascii=False) + "\n"
             )
         print(json.dumps(fields, ensure_ascii=False), flush=True)
 
-    def account(self, page, expected, *, hashed=False):
+    def account(self, page, expected, *, hashed=False, quick=False):
         page.goto(
             BASE + "/view/user/floor?type=creditsdesc", wait_until="domcontentloaded"
         )
         ensure_authenticated(page)
-        page.wait_for_load_state("networkidle")
+        if not quick:
+            page.wait_for_load_state("networkidle")
         text = page.locator("body").inner_text()
 
         names = [line.strip() for line in text.splitlines()]
@@ -468,7 +493,13 @@ class Trial:
         if "正在模拟交易" in page.locator("body").inner_text()[:170]:
             raise ValueError("simulation_not_allowed")
 
-    def fixed_history(self, page, name):
+    def history_options(self, listing):
+        options = dict(listed=True) if listing is not None else {}
+        if self.session and self.args.operation == "status":
+            options.update(location=self.session.history)
+        return options
+
+    def fixed_history(self, page, name, *, listing=None):
         from scripts.research import deployment
 
         anchor = self.anchor if self.state is None else self.state["anchor"]
@@ -487,17 +518,17 @@ class Trial:
                     raise ValueError("invalid failed compile proof")
             elif created["token"] != self.token or self.state["pending"] != self.token:
                 raise ValueError("missing first-run proof")
-            rows = self.listing(page)
+            rows = self.listing(page) if listing is None else listing
             matches = [r for r in rows if r["name"] == name]
             if len(matches) == 1 and matches[0]["counts"][1] == "0":
                 fixed.editor_row(rows, name, [])
                 return []
-            history = discover_history_targets(page, name)
+            history = discover_history_targets(page, name, **self.history_options(listing))
             fixed.editor_row(rows, name, history)
             fixed.index(history)
             fixed.observe(self, history)
             return history
-        history = discover_history_targets(page, name)
+        history = discover_history_targets(page, name, **self.history_options(listing))
         fixed.index(history)
         found = [
             row
@@ -530,7 +561,22 @@ class Trial:
             name = self.anchor["target"]
         else:
             name = self.name
-        history = self.fixed_history(page, name)
+        if op == "bind" and self.session and not self.args.approve:
+            if name != self.requested:
+                raise ValueError("fixed name changed")
+            target, = [r for r in rows if r["name"] == name]
+            count = target["counts"][1]
+            if not count.isdecimal() or (self.state and int(count) != len(self.state["history"])):
+                raise ValueError("slot history changed")
+            row = fixed.editor_row(rows, name, range(int(count)))
+            self.build_count = int(row["counts"][0])
+            self.open_editor(page, row)
+            self.args.operation = "upload"
+            run_stage.approved(self, run_stage.estimate(self, page, self.form["settings"]))
+            page.goto("about:blank")
+            return
+        history = (self.fixed_history(page, name, listing=rows) if self.session
+                   else self.fixed_history(page, name))
         row = fixed.editor_row(rows, name, history)
         self.build_count = int(row["counts"][0])
         self.build_url = fixed.build_url(row)
@@ -631,7 +677,7 @@ class Trial:
                 return run_stage.status(self,page,history,doc)
             if op == "compile":
                 return run_stage.compile_run(self,page)
-            review = run_stage.require_review(self,page)
+            review = run_stage.review_evidence(self) if self.session else run_stage.require_review(self,page)
             self.budget = run_stage.stage_budget(self,page,self.form["settings"],review)
             if not run_stage.approved(self,self.budget):
                 return
@@ -642,7 +688,8 @@ class Trial:
         with editor.watch_saves(probe) as (requests, _, _):
             try:
                 rows = self.listing(probe)
-                current = self.fixed_history(probe, self.name)
+                current = (self.fixed_history(probe, self.name, listing=rows) if self.session
+                           else self.fixed_history(probe, self.name))
                 row = fixed.editor_row(rows, self.name, current)
                 if int(row["counts"][0]) != self.build_count:
                     raise ValueError("compile history changed")
@@ -792,9 +839,14 @@ class Trial:
     def check_logs(self, page,create=False, completed=False, formal=None):
         from .research_cloud import _research_frame, _FILE_JS
 
-        other = page.context.new_page()
+        other = None
         try:
-            frame = _research_frame(other)
+            if self.session and self.slot:
+                from .experiment import research
+                frame, self.research_request = research(self, page)
+            else:
+                other = page.context.new_page()
+                frame = _research_frame(other)
             if self.slot:
                 if not self.short_path:
                     raise ValueError("missing isolated compile path")
@@ -812,7 +864,8 @@ class Trial:
                 raise ValueError("audit_destination_not_confirmed_empty")
             self.log(log_absent=self.path)
         finally:
-            other.close()
+            if other:
+                other.close()
 
     def submission_binding(self):
         plan = read(self.out/"plan.json")
@@ -837,6 +890,7 @@ class Trial:
                     raise ValueError("approval changed")
             if requests:
                 raise ValueError("unexpected_save_request")
+            self.remaining()
             self.save("upload.json", expected)
             try:
                 return editor.upload(page, None, self.guard, doc, expected)
@@ -867,7 +921,7 @@ class Trial:
             )
             if doc != expected or page.locator(".modal:visible").count():
                 raise ValueError("not_verified")
-            page.set_default_timeout(60000)
+            page.set_default_timeout(max(1,min(60000,int(self.remaining()*1000))))
             editor.submit(
                 page,
                 None,
@@ -886,6 +940,7 @@ class Trial:
         self.save("receipt.json",receipt)
 
     def record_intent(self,page):
+        self.remaining()
         intent=dict(strategy=self.name,time=time.time(),binding=self.submission_binding())
         if self.slot:
             rows=self.recheck_slot(page)
@@ -899,6 +954,7 @@ class Trial:
             intent.update(report=report, approval=self.args.approve,
                           before=rows,count=len(rows),slot=self.slot.name,
                           owner=fingerprint(read(self.out/"ownership.json")))
+            self.remaining()
             # Reserve the click before the local journal. A copied worktree
             # cannot repeat it, even if the browser loses its redirect.
             with self.shared_intent.open("x",encoding="utf8") as stream:
@@ -907,13 +963,17 @@ class Trial:
                 os.fsync(stream.fileno())
         self.save("submit-intent.json",intent)
 
-    def history(self, page, op):
+    def history(self, page, op, *, poll=None):
         if not (self.out / "submit-intent.json").exists():
             raise ValueError("missing_trial")
         if self.slot:
             intent=fixed.submission(self)
-            targets=self.fixed_history(page,self.name)
-            fixed.editor_row(self.rows,self.name,targets)
+            if poll is None:
+                targets = (self.fixed_history(page,self.name,listing=self.rows) if self.session
+                           else self.fixed_history(page,self.name))
+                fixed.editor_row(self.rows,self.name,targets)
+            else:
+                targets = poll
             item=fixed.current_row(self,intent,targets)
             if item["status"] not in ("running","done"):
                 raise ValueError("trial failed or unknown")
@@ -957,11 +1017,29 @@ class Trial:
         if not previous.exists() and item["status"] != "done":
             self.save("target.json", item)
         self.completed = item["status"] == "done"
-        if op == "status" and not self.completed:
+        self.status_row = item
+        if op == "status" and self.session:
+            fixed.confirm(self,item)
+        if op == "status" and (not self.completed or poll is not None):
             return
         if item["status"] != "done":
             raise ValueError("not_completed")
-        code, _ = read_backtest_source(page, item["detail_url"])
+        initial = op == "collect" and self.session and not self.args.public_backup
+        if initial and not (self.out/"collect-intent.json").exists():
+            from .browser import fetch_backtest_browser_evidence
+            from .sync_pipeline import _backtest_browser_fingerprint
+            from .experiment import check_time
+            import base64
+            check_time(self)
+            browser = fetch_backtest_browser_evidence(page, item["detail_url"])
+            code = browser["code"]
+            evidence = {k:base64.b64encode(v).decode("ascii") if isinstance(v,bytes) else v
+                        for k,v in browser.items()}
+            fixed.evidence(self.out/"first-page.json", dict(
+                token=self.token, identity=identity, url=item["detail_url"],
+                digest=_backtest_browser_fingerprint(browser), data=evidence))
+        else:
+            code, _ = read_backtest_source(page, item["detail_url"])
         if code.replace("\r\n", "\n").strip() != self.form["code"].strip():
             raise ValueError("executed_source_mismatch")
         self.log(source_match=True)
@@ -970,7 +1048,7 @@ class Trial:
         if not previous.exists():
             self.save("target.json", item)
         if op == "status":
-            if self.slot:
+            if self.slot and not self.session:
                 fixed.confirm(self,item)
             return
         plan=read(self.out/"plan.json")
@@ -995,7 +1073,11 @@ class Trial:
         else:
             origin = dict(token=self.token, history=identity, id=item["aliases"][0],
                           links=sorted(fixed.aliases([item])))
+            if initial:
+                origin["page"] = fingerprint(read(self.out/"first-page.json"))
             collected = self.collect(page, item["aliases"][0], origin)
+            if initial and collected["page"] != origin["page"]:
+                raise ValueError("first page changed")
             current=self.fixed_history(page,self.name)
             final=fixed.current_row(self,intent,current)
             latest,_=read_backtest_source(page,final["detail_url"])
@@ -1029,6 +1111,8 @@ class Trial:
             facts = _research_remote_fingerprint(dict(bundle=read(self.out/"facts.json"),attribution=raw))
             proof["history"] = dict(identity, account=fingerprint(plan["account"]),
                                     audit=hashlib.sha256(raw).hexdigest(), facts=facts)
+            if initial:
+                proof["history"]["first_page"] = collected["page"]
             if self.slot:
                 observed = prior or dict(prior_ids=self.state["known_ids"], observed_ids=checked)
                 proof["history"]["prior_ids"]=observed["prior_ids"]
@@ -1059,8 +1143,12 @@ class Trial:
             if self.slot:
                 intent["origin"] = origin
             self.save("collect-intent.json", intent)
+            options = {}
+            if self.session:
+                from .experiment import research
+                options["research"] = research(self, page)
             result = fetch_research_backtest(
-                page, identity, attribution_path=self.path, retain_export=True
+                page, identity, attribution_path=self.path, retain_export=True, **options
             )
             self.save(
                 "research.json",

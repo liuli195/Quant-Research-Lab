@@ -98,7 +98,8 @@ def test_batch_intersection_and_resume(repo,monkeypatch,capsys):
         (folder/"manifest.json").write_bytes(b"{}")
         values[token] = dict(files={"manifest.json":backup.digest(b"{}")},
             archive=dict(archive=dict(object=rel)),exports=[],
-            execution=dict(token=token,history=dict(account="account")))
+            execution=dict(token=token,history=dict(account="account"),baseline=dict(project_id="strategy-979")))
+    fixed.slot_path(jq_sync._profile_path(None),"account","strategy-979").mkdir(parents=True)
     monkeypatch.setattr(pending,"receipt",lambda p,t:values[t])
     git("add",".")
     git("commit","-m","data")
@@ -120,7 +121,7 @@ def test_batch_intersection_and_resume(repo,monkeypatch,capsys):
         calls.append(proof["token"])
         if len(calls)==1:
             raise OSError("disconnected")
-        return dict(confirmed=True)
+        return lambda:dict(confirmed=True)
     monkeypatch.setattr(space,"clean_run",clean)
     args = ["cleanup-pending","--pr","17"]
     assert run(*args)==0 and not calls

@@ -248,6 +248,54 @@ def test_experiment_reuses_connection_but_rechecks_account(tmp_path, monkeypatch
     events.clear()
     assert jq_sync.main(args) == 0
     assert events == ["open","offline","preview","close"]
+    events.clear()
+    now = flow.time.time()
+    monkeypatch.setattr(flow.time, "time", lambda: now + 181)
+    assert jq_sync.main(args) == 2
+    assert events == []
+    clock = fixed.read(tmp_path/".local/backtest-exercise/timing.json")
+    assert clock["elapsed"] >= 181 and clock["natural"] >= clock["elapsed"]
+    assert clock["limit_failure"]["reason"] == "experiment exceeded 180 seconds"
+    assert jq_sync.main(args) == 2
+
+
+def test_platform_limit_before_collection(tmp_path, monkeypatch):
+    import jq_sync
+    from joinquant_sync import trial, fixed
+
+    home = cash_project(tmp_path)
+    experiment(home, "parameters.fast=[5]", new=True)
+    monkeypatch.setenv("QUANT_PROJECT_ROOT", str(tmp_path))
+    monkeypatch.setattr(trial.rehearsal, "LOCAL", tmp_path/".local")
+    profile = tmp_path/"browser"
+    monkeypatch.setattr(jq_sync, "_profile_path", lambda *_: profile)
+    out = tmp_path/".local/backtest-exercise"
+    plan = fixed.read(out/"plan.json")
+    slot = fixed.slot_path(profile, fixed.fingerprint("offline"), plan["baseline"]["project_id"])
+    slot.mkdir(parents=True)
+    fixed.evidence(slot/(plan["token"]+".submit.json"), {})
+    fixed.evidence(out/"binding.json", {})
+    seen = []
+    def status(job, request, profile):
+        seen.append(request.operation)
+        job.completed = True
+        job.status_row = dict(created_at="today", duration="00分51秒")
+    monkeypatch.setattr(trial.Trial, "execute", status)
+    args = ["backtest","experiment","--run","exercise","--account","offline",
+            "--study","compare","--project",str(home/"deployment.json"),"--scenario",
+            str(tmp_path/"selection.json"),"--target","【测试】sample","--new-position","--live"]
+    assert jq_sync.main(args) == 2
+    assert seen == ["status"]
+    assert fixed.read(out/"timing.json")["platform_seconds"] == 51
+    assert jq_sync.main(args) == 2 and seen == ["status"]
+    # A different timed-out attempt with an outstanding formal request may only query it.
+    timing = fixed.read(out/"timing.json")
+    del timing["platform_seconds"], timing["limit_failure"]
+    timing["start"] -= 181
+    fixed.atomic_save(out/"timing.json", timing)
+    assert jq_sync.main(args)==2
+    assert seen==["status","status"]
+    assert fixed.read(out/"timing.json")["limit_failure"]["reason"]=="experiment exceeded 180 seconds"
 
 
 def test_local_receipt_before_release(tmp_path, monkeypatch, capsys):
@@ -340,7 +388,22 @@ def test_local_receipt_before_release(tmp_path, monkeypatch, capsys):
     assert jq_sync.main(args) == 2 and not receipt.exists()
     assert fixed.read(slot/"state.json")["pending"] == token
     original.write_bytes(saved)
+    from contextlib import nullcontext
+    from unittest.mock import Mock
+    from joinquant_sync import research_cloud
+    page = Mock()
+    monkeypatch.setattr(trial,"open_authenticated_context",lambda *a,**kw:nullcontext(Mock(pages=[page])))
+    monkeypatch.setattr(trial.Trial,"account",lambda *a,**kw:0)
+    frame = Mock(url="https://www.joinquant.com/user/test/tree")
+    monkeypatch.setattr(research_cloud,"_research_frame",lambda *_:frame)
+    marker = out/"research.kernel"
+    fixed.evidence(marker,dict(workspace=fixed.fingerprint(frame.url),owned="previous"))
+    frame.evaluate.return_value = dict(ok=False)
+    assert jq_sync.main(args)==2 and fixed.read(slot/"state.json")["pending"]==token
+    frame.evaluate.return_value = dict(ok=True)
     assert jq_sync.main(args) == 0
+    assert [c.args[1]["lifecycle"] for c in frame.evaluate.call_args_list]==["absent","absent"]
+    assert fixed.read(marker)["owned"] is None
     assert fixed.read(slot/"state.json")["pending"] is None
     retained = fixed.read(receipt)
     from joinquant_sync import pending
@@ -646,3 +709,188 @@ def test_initial_dates_only_on_new_template():
             created_form(old, dict(fresh, code="different"), day)
         with pytest.raises(ValueError, match="content changed"):
             created_form(fresh, old, day)
+
+
+@pytest.mark.parametrize("failure",[True, False, "archive", "drift", "expired"])
+def test_existing_preview_and_approval(tmp_path, monkeypatch, capsys, failure):
+    import jq_sync
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from joinquant_sync import trial, fixed, research_cloud
+    home = cash_project(tmp_path)
+    experiment(home, "parameters.fast=[5]")
+    monkeypatch.setenv("QUANT_PROJECT_ROOT", str(tmp_path))
+    monkeypatch.setattr(trial.rehearsal,"LOCAL",tmp_path/".local")
+    profile = tmp_path/"browser"
+    monkeypatch.setattr(jq_sync,"_profile_path",lambda *_:profile)
+    out = tmp_path/".local/backtest-exercise"
+    plan = fixed.read(out/"plan.json")
+    slot = fixed.slot_path(profile, fixed.fingerprint("offline"), plan["baseline"]["project_id"])
+    slot.mkdir(parents=True)
+    name = "【测试】sample"
+    doc = dict(code="template",settings=plan["form"]["settings"])
+    for key in ("creation","created"):
+        fixed.evidence(slot/(key+".json"), dict(token="prior",target=name))
+    closed = dict(failure="compile error")
+    fixed.evidence(slot/"prior.closed.json",closed)
+    fixed.evidence(slot/"state.json",dict(name=name, pending=None,history=[],anchor=None,
+        previous=None, failed_token="prior",failed_form=doc,known_ids=[],defaults=doc["settings"],
+        failure_digest=fixed.fingerprint([closed,doc])))
+    page = Mock()
+    page.context.new_page.return_value = page
+    page.locator.return_value.count.return_value = 0
+    monkeypatch.setattr(trial,"open_authenticated_context",lambda *a,**kw:nullcontext(SimpleNamespace(pages=[page])))
+    monkeypatch.setattr(trial.Trial,"account",lambda *a,**kw:10)
+    monkeypatch.setattr(trial,"discover_active_simulations",lambda p:[])
+    lists = []
+    row = dict(name=name, counts=["0","0"],url=trial.BASE+"/algorithm/index/edit?algorithmId="+"a"*32+"&backtest=0")
+    monkeypatch.setattr(trial.Trial,"listing",lambda *a:lists.append(1) or [row])
+    monkeypatch.setattr(trial.Trial,"guard",lambda *a:None)
+    monkeypatch.setattr(trial.editor,"stable_editor",lambda *a:None)
+    monkeypatch.setattr(trial.editor,"dismiss_quota_notice",lambda *a:None)
+    monkeypatch.setattr(trial.editor,"read_form",lambda *a:dict(doc))
+    monkeypatch.setattr(trial.editor,"inspect",lambda *a:dict(doc))
+    quota = dict(used=1.,limit=60.,remaining=59.)
+    monkeypatch.setattr(trial.editor,"quota",lambda *a:quota)
+    monkeypatch.setattr(trial.editor,"confirm_free",lambda *a:dict(quota=quota))
+    args = ["backtest","experiment","--run","exercise","--account","offline",
+            "--study","compare","--project",str(home/"deployment.json"),"--scenario",
+            str(tmp_path/"selection.json"),"--target",name,"--live","--basis","prior",
+            "--compile-minutes","0.1","--estimate-minutes","1"]
+    assert jq_sync.main(args)==0
+    output = [json.loads(x) for x in capsys.readouterr().out.splitlines()]
+    key, = [event["approval"] for event in output if "approval" in event]
+    assert len(lists)==1 and not (out/"binding.json").exists()
+    assert not (out/"ownership.json").exists()
+
+    lifecycle = []
+    frame = Mock(url="https://www.joinquant.com/user/test/tree")
+    monkeypatch.setattr(research_cloud,"_research_frame",lambda *_:frame)
+    logs = {}
+    def evaluate(script, arg):
+        if script==research_cloud._FILE_JS:
+            if arg["path"]=="JQAuditLog.py":
+                return dict(ok=True,content=(tmp_path/"joinquant/libraries/JQAuditLog.py").read_text("utf8"))
+            return (dict(ok=True,content=logs[arg["path"]]) if arg["path"] in logs else dict(ok=False,status=404))
+        action = arg.get("lifecycle","once")
+        lifecycle.append(action)
+        if action=="start":
+            return dict(ok=True,kernel="owned")
+        if action=="stop":
+            return dict(ok=True,status=204)
+        import contextlib, io
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            exec(arg["code"],{})
+        logs.update({p.name:p.read_text("utf8") for p in tmp_path.glob("*.jsonl")})
+        return dict(ok=True,stdout=output.getvalue())
+    frame.evaluate.side_effect=evaluate
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(trial.editor,"upload",lambda *a:doc.update(plan["form"]))
+    monkeypatch.setattr(trial.editor,"compile_control",lambda p:None)
+    monkeypatch.setattr(trial.editor,"compile_state",lambda p:dict(running=False))
+    monkeypatch.setattr(trial.editor,"apply_settings",lambda p,cfg:doc.update(settings=cfg))
+    def compile_once(page,persist,**kw):
+        persist()
+        if failure is True:
+            return dict(errors="ValueError",log="",running=False)
+        row.update(counts=["1","0"],builds=trial.BASE+"/algorithm/backtest/buildList?algorithmId="+"a"*32)
+        short, = [p for p in tmp_path.glob("*.jsonl") if p.stem!=plan["token"]]
+        short.write_text("test")
+        return dict(errors="",log="compile-complete "+short.name,running=False)
+    monkeypatch.setattr(trial.editor,"compile_once",compile_once)
+    checks = []
+    monkeypatch.setattr(trial.run_stage,"performance",lambda *a:dict(seconds=1.,timings={"sample":[1,1.]}))
+    monkeypatch.setattr(trial.run_stage,"build_record",lambda *a:checks.append(1) or dict(status="完成",seconds=2))
+    now = trial.time.time()
+    monkeypatch.setattr(trial.time,"time",lambda:now+200)
+    rc=jq_sync.main([*args,"--approve",key])
+    output = [json.loads(x) for x in capsys.readouterr().out.splitlines()]
+    if failure is not True:
+        assert rc==0,output[-1]
+        review, = [r["review"] for r in output if r.get("paused")=="compile-review"]
+        assert len(checks)==1 and lifecycle==["start"]+["use"]*6+["stop"]
+        checks.clear()
+        lifecycle.clear()
+        page.locator.return_value.evaluate_all.return_value=[]
+        def submit(page, account, guard, expected, persist):
+            if failure=="expired":
+                monkeypatch.setattr(trial.time,"time",lambda:now+390)
+            persist()
+            raise TimeoutError("lost after click")
+        monkeypatch.setattr(trial.editor,"submit",submit)
+        assert jq_sync.main([*args,"--review",review,"--assessment","pass"])==2
+        if failure=="expired":
+            assert not (out/"submit-intent.json").exists()
+            assert "exceeded 180" in capsys.readouterr().out
+            timing = fixed.read(out/"timing.json")
+            assert timing["commands"][-1]["steps"][-1]["stage"]=="submit"
+            return
+        assert "lost after click" in capsys.readouterr().out
+        assert len(checks)==1 and lifecycle==["start","use","use","stop"]
+        metrics = fixed.read(out/"timing.json")
+        assert metrics["starts"]==metrics["stops"]==2
+        assert metrics["requests"]==8 and metrics["connections"]==3
+        lists.clear()
+        row.update(counts=["1","1"], url=row["url"][:-1]+"1")
+        polls = []
+        def history(page,name,**kw):
+            polls.append(kw)
+            if "location" in kw:
+                kw["location"]["url"] = "history"
+            dates = plan["form"]["settings"]
+            return [dict(name=name,page_ordinal="1",created_at="today",
+                         date_range=dates["start_date"]+" "+dates["end_date"],
+                         status="running" if len(polls)<3 else "done",
+                         duration="00分51秒" if failure is False else "00分50秒",
+                         aliases=[format(len(polls),"032x")],
+                         detail_url=trial.BASE+"/algorithm/backtest/detail?backtestId="+format(len(polls),"032x"))]
+        monkeypatch.setattr(trial,"discover_history_targets",history)
+        monkeypatch.setattr(trial,"read_backtest_source",lambda *a:(plan["form"]["code"],None))
+        monkeypatch.setattr(trial.time,"sleep",lambda *_:None)
+        if failure:
+            from joinquant_sync import browser, sync_pipeline as pipeline, backup, shared_log, cash_log
+            samples, pages = [], []
+            log = tmp_path/(plan["token"]+".jsonl")
+            log.write_text("audit")
+            def evidence(p,url):
+                pages.append(url)
+                return dict(code=plan["form"]["code"],normal_log=b"normal",official_summary=(
+                    b"changed" if failure=="drift" and len(pages)>1 else b"summary"))
+            def sample(p,identity,**kw):
+                samples.append(identity)
+                settings = plan["form"]["settings"]
+                bundle = dict(params=dict(settings,name=name,initial_cash=settings["capital"]),
+                              metadata=dict(backtest_id=identity),status="done",balances=[{}])
+                raw = json.dumps(bundle).encode()
+                path = "jq_auto_exports/archive_sync_"+format(len(samples),"032x")+".json"
+                owner = dict(path=path,space=fixed.fingerprint("test"),dev=1,ino=200+len(samples),
+                             ctime=1,sha256=backup.digest(raw),size=len(raw))
+                return dict(bundle=bundle,raw=raw,attribution=b"audit",export_path=path,export_owner=owner)
+            monkeypatch.setattr(research_cloud,"fetch_research_backtest",sample)
+            monkeypatch.setattr(pipeline,"fetch_research_backtest",sample)
+            monkeypatch.setattr(browser,"fetch_backtest_browser_evidence",evidence)
+            monkeypatch.setattr(pipeline,"fetch_backtest_browser_evidence",evidence)
+            monkeypatch.setattr(pipeline,"discover_history_targets",history)
+            monkeypatch.setattr(shared_log,"replay",lambda *a:dict(results=[1]))
+            monkeypatch.setattr(cash_log,"reconcile",lambda *a:None)
+            def halt(*a):
+                raise ValueError("reached archive")
+            monkeypatch.setattr(pipeline,"_build_backtest_batch",halt)
+            assert jq_sync.main(args)==2
+            error = json.loads(capsys.readouterr().out.splitlines()[-1])
+            assert ("reached archive" if failure=="archive" else "browser evidence changed") in error["reason"],error
+            assert len(pages)==2 and len(set(pages))==2
+            assert len(samples)==(2 if failure=="archive" else 1) and len(set(samples))==len(samples)
+            assert fixed.read(slot/"state.json")["pending"]==plan["token"]
+            assert jq_sync.main(args)==2 and len(pages)==2
+            return
+        assert jq_sync.main(args)==2
+        assert "formal run exceeded" in capsys.readouterr().out
+        assert len(lists)==2 and len(polls)==4
+        assert not (out/"collect-intent.json").exists()
+        return
+    assert rc==2 and "compile error" in output[-1]["reason"], output[-1]
+    assert len(logs)==2 and (out/"readback.json").exists()
+    assert lifecycle==["start","use","use","use","use","stop"]
+    assert fixed.read(out/"timing.json")["elapsed"]<180

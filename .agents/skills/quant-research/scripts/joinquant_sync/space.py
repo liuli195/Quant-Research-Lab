@@ -1,5 +1,6 @@
 """Opt-in, single-object cleanup of completed fixed runs."""
 
+from contextlib import nullcontext
 import gzip
 import json
 from pathlib import Path
@@ -74,18 +75,22 @@ class ExclusiveFiles:
             name = proof["target"]
             account = proof["history"]["account"]
             job = trial.Trial(self.slot)
-            job.account(page, account, hashed=True)
-            if any(
-                row["name"] == name for row in trial.discover_active_simulations(page)
-            ):
+            batch = getattr(self, "batch", None)
+            quick = bool(batch and batch.scanned)
+            options = dict(quick=True) if quick else {}
+            job.account(page, account, hashed=True, **options)
+            state = fixed.read(self.slot / "state.json")
+            names = {name, (state.get("anchor") or {}).get("target")}
+            if any(row["name"] in names for row in trial.discover_active_simulations(page, **options)):
                 raise ValueError("active simulation")
-            listing = job.listing(page)
-            history = (trial.discover_history_targets(page,name,listed=True) if hasattr(self,"batch")
-                       else trial.discover_history_targets(page,name))
-            if hasattr(self,"batch"):
-                self.batch.stats["histories"]+=1
-                self.batch.stats["rows"]+=len(history)
-            fixed.editor_row(listing, name, history)
+            if not quick:
+                listing = job.listing(page)
+            history = (trial.discover_history_targets(page,name,listed=True, location=batch.location)
+                       if batch else trial.discover_history_targets(page,name))
+            if batch:
+                batch.stats["history_checks"] += 1
+            if not quick:
+                fixed.editor_row(listing, name, history)
             state = fixed.read(self.slot / "state.json")
             if (
                 state["pending"] is not None
@@ -95,14 +100,13 @@ class ExclusiveFiles:
                 raise ValueError("changed or in-use history")
             from .sync_pipeline import select_execution
 
+            if hasattr(self,"batch"):
+                return self.check_group(page, state, history)
             matched = 0
             for row in history:
                 if row["status"] not in ("done", "failed"):
                     raise ValueError("unfinished history")
-                if hasattr(self,"batch"):
-                    code = self.batch.sources.read(page,self.slot,row)
-                else:
-                    code, _ = trial.read_backtest_source(page, row["detail_url"])
+                code, _ = trial.read_backtest_source(page, row["detail_url"])
                 if not code.strip():
                     raise ValueError("history source missing")
                 if (
@@ -132,6 +136,58 @@ class ExclusiveFiles:
                 raise ValueError("nonunique run")
         finally:
             page.close()
+
+    def check_group(self, page, state, history):
+        from . import browser
+        from .sync_pipeline import select_execution
+        from scripts.research import deployment
+
+        batch = self.batch
+        batch.check()
+        ids = [row.get("source_id") for row in history]
+        if not all(ids) or len(set(ids)) != len(history):
+            raise ValueError("missing or duplicate history identity")
+        anchor = state.get("anchor")
+        for row in history:
+            if row["status"] not in ("done","failed"):
+                raise ValueError("unfinished history")
+            if row["name"] != state["name"] and not (
+                    anchor and row["name"] == anchor["target"]
+                    and row["created_at"] == anchor["history"]["created_at"]
+                    and row["date_range"] == anchor["history"]["date_range"]):
+                raise ValueError("wrong strategy history")
+        identity = [dict(deployment.history_identity(r), status=r["status"]) for r in history]
+        if batch.scanned and batch.identity != identity:
+            raise ValueError("history changed")
+        selected = {}
+        for value in batch.group:
+            proof = value["execution"]
+            if proof["target"] != state["name"] or proof["history"]["created_at"] in selected:
+                raise ValueError("ambiguous slot")
+            original = select_execution(history, proof, state["name"], proof["receipt"],
+                                        batch.owners, set(), set())
+            selected[original["created_at"]] = (proof, original)
+        if batch.scanned:
+            return
+        batch.stats["histories"] += 1
+        batch.stats["rows"] += len(history)
+        for row, source in zip(history, ids):
+            batch.check()
+            batch.stats["source_reads"] += 1
+            version, = browser.fetch_simulation_code_versions(page, [dict(sourceBacktestId=source)])
+            code = version["code"].replace("\r\n", "\n")
+            if not code.strip() or version["source_backtest_id"] != source:
+                raise ValueError("history source missing")
+            for value in batch.group:
+                if any(Path(path).name in code for path in value["exports"]):
+                    raise ValueError("history uses this export")
+                proof = value["execution"]
+                if proof["history"]["created_at"] != row["created_at"] and proof["token"] in code:
+                    raise ValueError("another run uses this log")
+            if row["created_at"] in selected:
+                proof, original = selected[row["created_at"]]
+                deployment.archive_target(proof, original, code)
+        batch.identity, batch.scanned = identity, True
 
     def quota_display(self):
         # The page may be stale. Record its literal display, never infer a release.
@@ -617,7 +673,10 @@ def clean_run(profile, folder, proof, exports, commit, *, authority, until=None,
             or not re.fullmatch("[0-9a-f]{40}", commit)):
         raise ValueError("exclusive completed run required")
     connection = batch.connection(account) if batch else cleanup.connect(profile, account)
-    with archive.object_lock(slot), connection as store:
+    grouped = batch is not None and batch.slot is not None
+    if grouped and batch.slot != slot:
+        raise ValueError("wrong locked slot")
+    with (nullcontext() if grouped else archive.object_lock(slot)), connection as store:
         def inventory():
             authority()
             if sorted(exports) != owned_exports(slot, folder, proof) or any(p.exists() for p in cleanup.paths(folder)):
@@ -641,6 +700,12 @@ def clean_run(profile, folder, proof, exports, commit, *, authority, until=None,
         items = [eligible(slot, proof, folder, source, inspected=inspected) for source in [None, *exports]]
         if len({(item["version"]["dev"], item["version"]["ino"]) for _, item, _ in items}) != len(items):
             raise ValueError("duplicate physical object")
+        if grouped:
+            for _, item, _ in items:
+                physical = item["version"]["dev"], item["version"]["ino"]
+                if physical in batch.identities:
+                    raise ValueError("duplicate physical object")
+                batch.identities.add(physical)
         store.slot, store.proof = slot, proof
         store.authority = authority
         store.until = until
@@ -649,7 +714,8 @@ def clean_run(profile, folder, proof, exports, commit, *, authority, until=None,
             if space != item["space"] or account != item["account"]:
                 raise ValueError("workspace changed")
             store.source = item["source"]
-            store.recheck()
+            if not grouped or not batch.scanned:
+                store.recheck()
             return store.request(store.source, "inspect")
 
         completed = {}
@@ -695,7 +761,8 @@ def clean_run(profile, folder, proof, exports, commit, *, authority, until=None,
                     if saved(journal/"trash-ack.json") not in (None, current):
                         raise ValueError("trash item replaced")
 
-        verified = None
+        verified = window = None
+        pending = []
         if len(completed) < len(items):
             verified = (batch.verify(folder,value) if batch else
                         backup.verify(folder, exports=[e for _, _, e in items if e]))
@@ -711,7 +778,6 @@ def clean_run(profile, folder, proof, exports, commit, *, authority, until=None,
                     raise ValueError("backup or ownership changed")
                 return verified
             store.window = window
-            pending = []
             for journal, item, extra in items:
                 if item["source"] in completed:
                     continue
@@ -720,6 +786,9 @@ def clean_run(profile, folder, proof, exports, commit, *, authority, until=None,
                 preview = transition(*args, "trash", None)
                 confirm = preview.get("confirm") or preview["plan"]["confirm"]
                 pending.append((args, confirm))
+        def execute():
+            store.slot, store.proof, store.window = slot, proof, window
+            store.authority, store.until = authority, until
             for args, confirm in pending:
                 _, _, journal, item, _, _ = args
                 store.source = item["source"]
@@ -728,9 +797,10 @@ def clean_run(profile, folder, proof, exports, commit, *, authority, until=None,
                     raise ValueError("unconfirmed move")
                 transition(*args, "purge", confirm, confirm)
 
-        if inventory() != frozen:
-            raise ValueError("cleanup records changed")
-        return summary(items,verified,commit,observe,batched=batch is not None)
+            if inventory() != frozen:
+                raise ValueError("cleanup records changed")
+            return summary(items,verified,commit,observe,batched=batch is not None)
+        return execute if grouped else execute()
 
 
 def summary(items, verified, commit, observe=None, *, batched=False):

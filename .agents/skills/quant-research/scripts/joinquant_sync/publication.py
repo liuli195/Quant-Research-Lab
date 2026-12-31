@@ -124,8 +124,12 @@ def sync(job, profile, proof, repo, folder, slot):
             with job.connection(profile) as context:
                 job.account(context.pages[0], proof["history"]["account"], hashed=True)
                 fixed.evidence(marker, dict(token=proof["token"]))
+                options = {}
+                if proof["history"].get("first_page"):
+                    from .experiment import research
+                    options["research"] = research(job, context.pages[0])
                 result = sync_selected_backtest(context.pages[0], repo, proof["target"],
-                    proof["receipt"], execution=job.out/"execution.json", slot_profile=profile, initial_experiment=True)
+                    proof["receipt"], execution=job.out/"execution.json", slot_profile=profile, initial_experiment=True, **options)
             if result["status"] not in ("committed","unchanged"):
                 raise ValueError("sync incomplete")
         result = read(receipt)
@@ -253,6 +257,11 @@ def archive_run(job, args, profile, proof):
         state = read(slot/"state.json")
         if state["pending"] == token:
             step = stage(job, args, profile, "finish")
+        if job.session and hasattr(job.session, "clock"):
+            clock = job.session.clock
+            clock.check()
+            clock.data.setdefault("end", clock.data["last"])
+            clock.save()
         if "local_archive" in scope:
             if state["pending"] == token:
                 result = step.local_object

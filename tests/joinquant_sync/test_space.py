@@ -789,3 +789,138 @@ def test_resync_preserves_first_export_set(completed, monkeypatch):
         assert space.owned_exports(c.slot,c.folder,proof)==names[:1]
         assert fixed.read(c.slot/(c.token+".sync.json"))["owned_exports"]==names[:1]
     assert len(list((c.slot/"resync"/c.token).rglob("owner.json")))==2
+
+
+@pytest.mark.parametrize("change", ["none","changed","duplicate","occupied","second backup","rotate","conflict","old","reference","cross","timeout","lost lock"])
+def test_same_slot_batch_before_first_move(completed, monkeypatch, change):
+    from unittest.mock import Mock
+    from joinquant_sync import batch, pending, trial, space, archive
+    from scripts.research import deployment
+    c = completed
+    monkeypatch.chdir(c.tmp_path)
+    runs, values, history, files = {}, {}, [], {}
+    profile = c.profile
+    version = "1"*40
+    reads, changes, restores = [], [], []
+    page = Mock()
+    page.context.new_page.return_value = page
+    monkeypatch.setattr(cleanup, "workspace", lambda frame:"workspace")
+    store = space.ExclusiveFiles(SimpleNamespace(page=page))
+    monkeypatch.setattr(cleanup, "connect", lambda *_:nullcontext(store))
+    monkeypatch.setattr(batch.Window, "kernel", lambda self:nullcontext(None))
+    monkeypatch.setattr(batch.Window, "measure", lambda self:dict(
+        neighbors="fixed", allocated=sum(4096 for v in files.values() if v["location"]!="missing"),
+        remaining=sum(v["location"]!="missing" for v in files.values())))
+    for i, letter in enumerate("de",1):
+        token = "jq93"+letter*32
+        name = token+".jsonl"
+        folder = c.folder.parent/str(int(token[4:],16))
+        folder.mkdir(exist_ok=True)
+        rel = backup.relative(folder)
+        runs[rel] = {}
+        info = dict(c.info, object=rel, source=name)
+        owner = dict(c.owner, token=token, path=name, file=dict(c.owner["file"], ino=122+i))
+        ver = dict(c.version, ino=122+i)
+        files[name] = dict(location="source",file=ver)
+        fixed.evidence(c.slot/(token+".json"),dict(fixed.read(c.slot/(c.token+".json")),
+            archive=info,ownership=owner,seal={k:ver[k] for k in ("dev","ino","size","ctime")}))
+        fixed.evidence(c.slot/(token+".submit.json"),dict(owner=fixed.fingerprint(owner),slot=c.slot.name))
+        row = dict(created_at=letter,name=c.target,page_ordinal=str(i),status="done",
+                   aliases=[letter,"src"+letter],source_id="src"+letter,date_range="day",detail_url=letter)
+        history.append(row)
+        proof = dict(fixed.read(c.proof),token=token,receipt=letter,ordinal=str(i),
+                     history=dict(account=c.account,created_at=letter,date_range="day"))
+        values[token] = dict(execution=proof,archive=dict(archive=info),exports=[],files={})
+        if change in ("old","reference","rotate"):
+            import gzip
+            from joinquant_sync.sync_pipeline import _research_remote_fingerprint
+            proof["history"]["facts"] = _research_remote_fingerprint(dict(bundle={},attribution=b""))
+            (folder/"exports").mkdir()
+            for n in range(3 if change=="old" else 2):
+                path = "jq_auto_exports/archive_sync_"+letter*31+str(n)+".json"
+                raw = b"{}"
+                extra = dict(dev=1,ino=200+i*10+n,path=path,space=c.owner["space"],ctime=1,
+                             size=len(raw),sha256=backup.digest(raw))
+                journal = space.root(c.slot,token)/Path(path).name
+                journal.mkdir(parents=True)
+                fixed.evidence(journal/"owner.json",dict(owner=extra,history="bound"))
+                (folder/space.export_copy(path)).write_bytes(gzip.compress(raw))
+                values[token]["exports"].append(path)
+                files[path] = dict(location="source",file=dict(extra,allocated=4096,mtime=2))
+    fixed.atomic_save(c.slot/"state.json",dict(pending=None,name=c.target,history=history))
+    plan = dict(branch="test",exclusive=list(values),until=10**11, public={
+        value["archive"]["archive"]["object"]:dict(account=c.account,token=token,
+            receipt=fixed.fingerprint(value)) for token,value in values.items()})
+    pending.directory(profile).mkdir(parents=True)
+    fixed.evidence(pending.directory(profile)/(version+".json"),{})
+    monkeypatch.setattr(pending,"merged",lambda *a:(version,version,version,"test",runs))
+    monkeypatch.setattr(pending,"receipt",lambda p,t:values[t])
+    monkeypatch.setattr(pending,"approved",lambda *a:plan)
+    monkeypatch.setattr(pending,"check_files",lambda *a:None)
+    monkeypatch.setattr(backup,"main_commit",lambda:version)
+    monkeypatch.setattr(batch,"sealed",lambda folder,value:(value["archive"]["archive"],b"",[]))
+    def verify(window,folder,value):
+        restores.append(folder)
+        if len(restores)==2 and change=="second backup":
+            raise ValueError("second backup")
+        return dict(value["archive"]["archive"],status="verified",repository=backup.REMOTE,
+                    commit=version,files={})
+    monkeypatch.setattr(batch.Window,"verify",verify)
+    monkeypatch.setattr(trial.Trial,"account",lambda *a,**kw:0)
+    lists = []
+    monkeypatch.setattr(trial.Trial,"listing",lambda *a:lists.append("read") or [])
+    monkeypatch.setattr(fixed,"editor_row",lambda *a:None)
+    monkeypatch.setattr(trial,"discover_active_simulations",lambda *a,**kw:
+                        [dict(name=c.target)] if change=="occupied" and reads else [])
+    def listing(*a,**kw):
+        rows = [dict(row) for row in history]
+        if reads and change=="changed":
+            rows[1]["status"]="running"
+        if change=="duplicate":
+            rows[1]["source_id"]=rows[0]["source_id"]
+        if reads and change=="rotate":
+            for r in rows:
+                r.update(detail_url=r["detail_url"]+"new", aliases=[r["source_id"],r["detail_url"]+"new"])
+        if reads and change=="conflict":
+            rows[1]["aliases"]=["srcd"]
+        if reads and change=="lost lock":
+            store.batch.lock_id = 0
+        if reads and change=="timeout":
+            monkeypatch.setattr(batch.time,"monotonic",lambda:10**11)
+        return rows
+    monkeypatch.setattr(trial,"discover_history_targets",listing)
+    page.url = "https://www.joinquant.com/algorithm/backtest/list?algorithmId=1"
+    def source(script, args):
+        reads.append(args["url"].split("=")[-1])
+        code = "jq93"+reads[-1][-1]*32
+        if change=="reference":
+            code += next(reversed(values.values()))["exports"][-1]
+        if change=="cross":
+            code += "jq93"+"e"*32
+        return dict(ok=True,value=dict(data=dict(source=code)))
+    page.evaluate.side_effect=source
+    monkeypatch.setattr(trial,"read_backtest_source",lambda p,url:("jq93"+url*32,None))
+    def match(proof,row,code):
+        assert proof["token"]==code
+    monkeypatch.setattr(deployment,"archive_target",match)
+    def request(path,action,expected=None):
+        with pytest.raises(archive.ObjectLocked), archive.object_lock(c.slot):
+            pass
+        if action!="inspect":
+            assert len(restores)==2
+            changes.append(action)
+            assert files[path]==expected
+            files[path]=(dict(location="trash",file=dict(expected["file"],ctime=3),
+                              info=dict(ino=9),name=Path(path).name) if action=="trash" else dict(location="missing"))
+        return files[path]
+    store.request=request
+    args=["backtest","cleanup-pending","--pr","9","--resume"]
+    rc = jq_sync.main(args)
+    if change in ("none","old","rotate"):
+        assert rc==0
+        assert lists==["read"]
+        metrics=fixed.read(pending.directory(profile)/"result-9.json")["metrics"]
+        assert metrics["histories"]==1 and metrics["source_reads"]==2
+        assert reads==["srcd","srce"] and changes==["trash","purge"]*len(files)
+    else:
+        assert rc==2 and not changes

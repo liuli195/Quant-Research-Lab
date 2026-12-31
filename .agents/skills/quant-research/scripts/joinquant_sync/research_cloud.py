@@ -162,7 +162,7 @@ def _research_frame(page: Page) -> Frame:
 
 
 _EXECUTE_JS = r"""
-async ({ code, lifecycle, owned }) => {
+async ({ code, lifecycle, owned, timeout = 240000 }) => {
   const match = location.pathname.match(/^\/user\/[^/]+\//);
   if (!match) return {ok: false, error: `unexpected workspace path: ${location.pathname}`};
   const base = match[0];
@@ -203,7 +203,7 @@ async ({ code, lifecycle, owned }) => {
     const result = await new Promise((resolve, reject) => {
       const ws = new WebSocket(url);
       let reply = null, idle = false, stdout = "", stderr = "";
-      const timer = setTimeout(() => reject(new Error("research execution timeout")), 240000);
+      const timer = setTimeout(() => reject(new Error("research execution timeout")), timeout);
       const finish = () => {
         if (!reply || !idle) return;
         clearTimeout(timer); ws.close(); resolve({reply, stdout, stderr});
@@ -296,18 +296,25 @@ def workspace(frame):
     return parts[2]
 
 
-@contextmanager
-def research_session(frame, marker=None):
-    """Own only the new kernel returned by this frame. Never attach to a listed one."""
+def confirm_shutdown(frame, marker):
     from . import fixed
-    origin = frame.url
-    identity = fixed.fingerprint(origin)
+    identity = fixed.fingerprint(frame.url)
     if marker and marker.exists():
         prior = fixed.read(marker)
         if prior["owned"] is not None:
             if (prior["workspace"]!=identity or not prior["owned"]
                     or not frame.evaluate(_EXECUTE_JS,dict(lifecycle="absent",owned=prior["owned"])).get("ok")):
                 raise ResearchCloudError("previous private kernel shutdown unconfirmed")
+            fixed.atomic_save(marker,dict(workspace=identity,owned=None))
+
+
+@contextmanager
+def research_session(frame, marker=None, *, remaining=None):
+    """Own only the new kernel returned by this frame. Never attach to a listed one."""
+    from . import fixed
+    origin = frame.url
+    identity = fixed.fingerprint(origin)
+    confirm_shutdown(frame, marker)
     if marker:
         # No trustworthy identifier if the start response itself is lost.
         fixed.atomic_save(marker,dict(workspace=identity,owned=""))
@@ -319,7 +326,10 @@ def research_session(frame, marker=None):
     def call(action, code=None):
         if frame.url != origin:
             raise ResearchCloudError("workspace changed, check owned kernel")
-        result = frame.evaluate(_EXECUTE_JS, dict(lifecycle=action,owned=owned,code=code))
+        options = {}
+        if action=="use" and remaining:
+            options["timeout"] = max(1,int(remaining()*1000))
+        result = frame.evaluate(_EXECUTE_JS, dict(lifecycle=action,owned=owned,code=code,**options))
         if result.get("error")=="research execution timeout":
             raise ResearchCloudError("research execution timeout")
         if not result.get("ok") or (action=="stop" and result.get("status")!=204):
@@ -344,17 +354,17 @@ def fetch_research_backtest(
     after_times: dict[str, str] | None = None,
     retain_export: bool = False,
     recover=None,
+    research=None,
 ) -> dict[str, object]:
     export_path = f"jq_auto_exports/archive_sync_{uuid.uuid4().hex}.json"
-    frame = _research_frame(page)
-    execution = frame.evaluate(
-        _EXECUTE_JS,
-        {
-            "code": build_research_export_script(
-                backtest_id, export_path, after_times=after_times, exclusive=retain_export
-            )
-        },
-    )
+    code = build_research_export_script(
+        backtest_id, export_path, after_times=after_times, exclusive=retain_export)
+    if research:
+        frame, request = research
+        execution = dict(ok=True, stdout=request(code))
+    else:
+        frame = _research_frame(page)
+        execution = frame.evaluate(_EXECUTE_JS, {"code":code})
     if not execution.get("ok"):
         raise ResearchCloudError(
             str(execution.get("error") or "research execution failed")

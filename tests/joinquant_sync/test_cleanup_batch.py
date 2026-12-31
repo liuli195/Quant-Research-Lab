@@ -7,43 +7,6 @@ import pytest
 from joinquant_sync import backup, cleanup, space, trial, trash_kernel
 
 
-def test_history_source_requires_fresh_proof(monkeypatch):
-    from joinquant_sync.batch import Sources
-    reads = []
-    url = "https://www.joinquant.com/algorithm/backtest/source?backtestId=abc"
-    row = dict(detail_url="detail",aliases=["abc"],created_at="today")
-    def read(page, detail):
-        reads.append(detail)
-        return "example",SimpleNamespace(request=SimpleNamespace(method="GET"),url=url,
-                                           headers={"etag":'"strong"'})
-    monkeypatch.setattr(trial,"read_backtest_source",read)
-    response = SimpleNamespace(status=304,headers={"etag":'"strong"'},url=url,
-                               dispose=lambda:None)
-    def get(target,**kwargs):
-        assert kwargs["headers"]["If-None-Match"]=='"strong"' and not kwargs["max_redirects"]
-        return response
-    page = SimpleNamespace(request=SimpleNamespace(get=get))
-    cache = Sources({})
-    assert cache.read(page,"slot",row)==cache.read(page,"slot",row)=="example"
-    assert reads==["detail"]
-    response.headers["etag"]='W/"strong"'
-    with pytest.raises(ValueError):
-        cache.read(page,"slot",row)
-    assert Sources({}).read(page,"slot",row)=="example"
-    assert len(reads)==2
-
-
-def test_unknown_version_reads_again(monkeypatch):
-    from joinquant_sync.batch import Sources
-    codes = iter(["original","original","changed"])
-    monkeypatch.setattr(trial,"read_backtest_source",lambda *a:(next(codes),None))
-    row = dict(detail_url="link",created_at="time",aliases=[])
-    cache = Sources({})
-    assert cache.read(None,"slot",row)==cache.read(None,"slot",row)
-    with pytest.raises(ValueError):
-        cache.read(None,"slot",row)
-
-
 def test_capacity_skips_only_approved_names(tmp_path,monkeypatch):
     monkeypatch.setenv("USERPROFILE",str(tmp_path))
     monkeypatch.setenv("HOME",str(tmp_path))
@@ -172,34 +135,6 @@ def test_batch_conflicts_and_replaced_context(tmp_path,monkeypatch):
                 pytest.fail("should not connect")
     with pytest.raises(ValueError,match="shared"):
         Window(tmp_path,"revision",tmp_path/"report",[("x","x",value),("y","y",value)])
-
-
-def test_drift_after_first_history_check(tmp_path,monkeypatch):
-    from unittest.mock import Mock
-    from joinquant_sync import batch, fixed
-    from scripts.research import deployment
-    from joinquant_sync import sync_pipeline
-    monkeypatch.setattr(cleanup,"workspace",lambda frame:"workspace")
-    store = space.ExclusiveFiles(Mock())
-    store.slot, store.source = tmp_path,"example.jsonl"
-    store.proof=dict(token="example",target="sample",receipt="url",history=dict(created_at="a",account="a"))
-    history=[dict(created_at="a",date_range="day",status="done",detail_url="url",aliases=[])]
-    fixed.evidence(tmp_path/"state.json",dict(pending=None,name="sample",history=history))
-    monkeypatch.setattr(trial.Trial,"account",lambda *args,**kw:0)
-    monkeypatch.setattr(trial.Trial,"listing",lambda *a:[])
-    monkeypatch.setattr(fixed,"editor_row",lambda *a:None)
-    monkeypatch.setattr(trial,"discover_active_simulations",lambda *a:[])
-    monkeypatch.setattr(trial,"discover_history_targets",lambda *a,**kw:history)
-    monkeypatch.setattr(trial,"read_backtest_source",lambda *a:("code",None))
-    monkeypatch.setattr(sync_pipeline,"select_execution",lambda *a:history[0])
-    monkeypatch.setattr(deployment,"archive_target",lambda *a:None)
-    with batch.Window(tmp_path,"version",tmp_path/"report",[]) as window:
-        store.batch=window
-        store.recheck()
-        history.append(dict(history[0],created_at="b"))
-        with pytest.raises(ValueError,match="changed"):
-            store.recheck()
-        assert window.stats["histories"]==2 and window.stats["rows"]==3
 
 
 def test_use_only_fresh_listing():

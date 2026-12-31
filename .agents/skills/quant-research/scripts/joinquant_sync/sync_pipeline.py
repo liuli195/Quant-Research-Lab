@@ -1795,6 +1795,7 @@ def sync_selected_backtest(
     execution: Path | None = None,
     slot_profile: Path | None = None,
     initial_experiment: bool = False,
+    research=None,
 ) -> dict[str, object]:
     from contextlib import ExitStack
 
@@ -1815,8 +1816,13 @@ def sync_selected_backtest(
                 or (slot/(proof["token"]+".sync.json")).exists()):
             raise IntegrityError("initial synchronization already recorded or unauthorized")
         retained = []
+        options = {}
+        if initial_experiment and proof["history"].get("first_page"):
+            if fixed.read(slot/(proof["token"]+".collected.json")) != fixed.fingerprint(proof):
+                raise IntegrityError("collection proof changed")
+            options.update(first=execution.parent, research_session=research)
         result = _sync_backtest(page,repository,strategy_name,target_selector,attribution_path,
-                                proof,owners,retained)
+                                proof,owners,retained,**options)
         if owners:
             owners.save()
             if retained and result["status"] in ("committed", "unchanged"):
@@ -1887,7 +1893,42 @@ def select_execution(rows, proof, strategy_name, target_selector, owners, prior_
     return dict(current, name=proof["target"], page_ordinal=proof["ordinal"])
 
 
-def _sync_backtest(page, repository, strategy_name, target_selector, attribution_path, proof, owners, retained):
+def first_sample(folder, proof, browser):
+    from .space import check_export
+    from scripts.research.deployment import history_identity
+    import base64
+
+    saved = fixed.read(folder/"first-page.json")
+    origin = fixed.read(folder/"collect-intent.json")["origin"]
+    capture = fixed.read(folder/"research.json")
+    owner = capture["export_owner"]
+    raw = (folder/"facts.json").read_bytes()
+    audit = (folder/"audit.jsonl").read_bytes()
+    check_export(proof, owner, raw, audit)
+    bundle = json.loads(raw)
+    if (fixed.fingerprint(saved) != proof["history"]["first_page"]
+            or origin["page"] != proof["history"]["first_page"]
+            or saved["token"] != proof["token"] or origin["token"] != proof["token"]
+            or saved["identity"] != history_identity(proof["history"])
+            or origin["history"] != saved["identity"]
+            or saved["url"].split("=")[-1] != origin["id"]
+            or origin["id"] not in proof["history"]["observed_ids"]
+            or bundle["metadata"]["backtest_id"] != origin["id"]
+            or capture["export"] != owner["path"]
+            or capture["attribution"] != proof["token"]+".jsonl"):
+        raise IntegrityError("collection evidence changed")
+    data = saved["data"]
+    for key in ("normal_log","official_summary","performance_profile"):
+        if key in data:
+            data[key] = base64.b64decode(data[key], validate=True)
+    if (saved["digest"] != _backtest_browser_fingerprint(data)
+            or saved["digest"] != _backtest_browser_fingerprint(browser)):
+        raise IntegrityError("backtest browser evidence changed during synchronization")
+    return dict(bundle=bundle, raw=raw, attribution=audit, export_owner=owner)
+
+
+def _sync_backtest(page, repository, strategy_name, target_selector, attribution_path, proof, owners,
+                   retained, *, first=None, research_session=None):
     execution = proof is not None
     strategy = None if execution else fetch_strategy_default_code(page, strategy_name)
     targets = discover_history_targets(page, strategy_name)
@@ -2014,12 +2055,14 @@ def _sync_backtest(page, repository, strategy_name, target_selector, attribution
                            hashlib.sha256(str(browser["code"]).encode()).hexdigest(), **keys)
         if restore:
             restore_options["recover"] = restore
-    research_before = fetch_research_backtest(
-        page,
-        str((target.get("aliases") or [""])[0]),
-        attribution_path=selected_attribution_path,
-        **restore_options, **export_options,
-    )
+    if first:
+        research_before = first_sample(first, proof, browser)
+        if research_session:
+            export_options["research"] = research_session
+    else:
+        research_before = fetch_research_backtest(
+            page, str((target.get("aliases") or [""])[0]),
+            attribution_path=selected_attribution_path, **restore_options, **export_options)
     def refresh():
         rows = discover_history_targets(page, strategy_name)
         current = select(rows)
@@ -2033,11 +2076,10 @@ def _sync_backtest(page, repository, strategy_name, target_selector, attribution
     refreshed = refresh()
     if refreshed is None or _target_fingerprint(refreshed) != before:
         raise IntegrityError("history target changed during synchronization")
-    refreshed_browser = fetch_backtest_browser_evidence(
-        page, str(refreshed["detail_url"])
-    )
-    if browser_before_fingerprint != _backtest_browser_fingerprint(refreshed_browser):
-        raise IntegrityError("backtest browser evidence changed during synchronization")
+    if not first:
+        refreshed_browser = fetch_backtest_browser_evidence(page, str(refreshed["detail_url"]))
+        if browser_before_fingerprint != _backtest_browser_fingerprint(refreshed_browser):
+            raise IntegrityError("backtest browser evidence changed during synchronization")
     research_after = fetch_research_backtest(
         page,
         str((refreshed.get("aliases") or [""])[0]),
@@ -2054,14 +2096,16 @@ def _sync_backtest(page, repository, strategy_name, target_selector, attribution
     final = refresh()
     if final is None or _target_fingerprint(final) != before:
         raise IntegrityError("history target changed after research synchronization")
-    final_browser = fetch_backtest_browser_evidence(page, str(final["detail_url"]))
-    if _backtest_browser_fingerprint(
-        refreshed_browser
-    ) != _backtest_browser_fingerprint(final_browser):
-        raise IntegrityError(
-            "backtest browser evidence changed after research synchronization"
-        )
-    browser = final_browser
+    if first:
+        a, b = research_before["export_owner"], research_after["export_owner"]
+        if (a["path"] == b["path"] or a["space"] != b["space"]
+                or (a["dev"],a["ino"]) == (b["dev"],b["ino"])
+                or research_after["bundle"]["metadata"]["backtest_id"] != refreshed["aliases"][0]):
+            raise IntegrityError("independent export identity missing")
+    else:
+        browser = fetch_backtest_browser_evidence(page, str(final["detail_url"]))
+        if _backtest_browser_fingerprint(refreshed_browser) != _backtest_browser_fingerprint(browser):
+            raise IntegrityError("backtest browser evidence changed after research synchronization")
     research = research_after
     if execution and "history" in proof:
         actual = dict(bundle=research["bundle"], attribution=research["attribution"])
@@ -2070,7 +2114,8 @@ def _sync_backtest(page, repository, strategy_name, target_selector, attribution
         if proof.get("experiment") and not all(
                 sample.get("export_owner") for sample in (research_before, research_after)):
             raise IntegrityError("missing export owner")
-        retained.extend(sample for sample in (research_before, research_after)
+        samples = (research_after,) if first else (research_before, research_after)
+        retained.extend(sample for sample in samples
                         if sample.get("export_owner"))
     remote_fingerprint = _canonical_sha256(
         {
@@ -2092,7 +2137,7 @@ def _sync_backtest(page, repository, strategy_name, target_selector, attribution
         ),
         "collection_after_sha256": _canonical_sha256(
             {
-                "browser": _backtest_browser_fingerprint(final_browser),
+                "browser": _backtest_browser_fingerprint(browser),
                 "research": _research_remote_fingerprint(research_after),
             }
         ),

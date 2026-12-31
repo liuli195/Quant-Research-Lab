@@ -99,15 +99,19 @@ def compile_state(page):
     return page.evaluate(CONTROLS.with_name("compile.js").read_text("utf8"))
 
 
-def compile_once(page, persist):
+def compile_once(page, persist, *, remaining=None):
     button = compile_control(page)
     if compile_state(page)["running"]:
         raise ValueError("already running")
     persist()
+    if remaining:
+        remaining()
     button.click()
     deadline = time.monotonic() + 300
     started = False
     while time.monotonic() < deadline:
+        if remaining:
+            remaining()
         state = compile_state(page)
         if page.locator(".modal:visible").count():
             raise ValueError("unexpected compile dialog")

@@ -208,16 +208,16 @@ def parse_simulation_rows(
     return candidates
 
 
-def discover_active_simulations(page: Page) -> list[dict[str, object]]:
+def discover_active_simulations(page: Page, *, quick=False) -> list[dict[str, object]]:
     return [
-        item for item in discover_all_simulations(page) if item["status"] == "active"
+        item for item in discover_all_simulations(page, quick=quick) if item["status"] == "active"
     ]
 
 
-def discover_all_simulations(page: Page) -> list[dict[str, object]]:
+def discover_all_simulations(page: Page, *, quick=False) -> list[dict[str, object]]:
     page.goto(
         "https://www.joinquant.com/algorithm/trade/list",
-        wait_until="networkidle",
+        wait_until="load" if quick else "networkidle",
     )
     ensure_authenticated(page)
     rows = page.locator("tr[_status]").evaluate_all(
@@ -264,7 +264,7 @@ def _clean_page_text(value: object) -> str:
 
 
 def parse_history_rows(
-    rows: Iterable[dict[str, object]],
+    rows: Iterable[dict[str, object]], *, evidence=False,
 ) -> list[dict[str, object]]:
     targets: dict[str, dict[str, object]] = {}
     status_names = {
@@ -303,6 +303,10 @@ def parse_history_rows(
             ),
             "aliases": list(dict.fromkeys(alias for alias in aliases if alias)),
         }
+        if evidence and row.get("source_id"):
+            target["source_id"] = _clean_page_text(row["source_id"])
+        if evidence and row.get("duration"):
+            target["duration"] = _clean_page_text(row["duration"])
         existing = targets.get(ordinal)
         if existing is not None and existing != target:
             raise TargetDiscoveryError(f"conflicting history page ordinal: {ordinal}")
@@ -310,10 +314,17 @@ def parse_history_rows(
     return sorted(targets.values(), key=lambda item: int(str(item["page_ordinal"])))
 
 
-def discover_history_targets(page: Page, strategy_name: str, *, listed=False) -> list[dict[str, object]]:
+def discover_history_targets(page: Page, strategy_name: str, *, listed=False, location=None) -> list[dict[str, object]]:
     selected = strategy_name.strip()
     if not selected:
         raise TargetDiscoveryError("strategy name is required")
+    if location and location.get("url"):
+        url = location["url"]
+        page.goto(url, wait_until="domcontentloaded")
+        ensure_authenticated(page)
+        if page.url != url:
+            raise TargetDiscoveryError("history redirect")
+        return history_pages(page)
     listing_url = "https://www.joinquant.com/algorithm/index/list"
     if not listed or page.url!=listing_url:
         page.goto(listing_url, wait_until="networkidle")
@@ -338,6 +349,15 @@ def discover_history_targets(page: Page, strategy_name: str, *, listed=False) ->
         wait_until="networkidle",
     )
     ensure_authenticated(page)
+    if location is not None:
+        if (urlsplit(page.url).netloc != "www.joinquant.com"
+                or urlsplit(page.url).path != "/algorithm/backtest/list"):
+            raise TargetDiscoveryError("unexpected history page")
+        location["url"] = page.url
+    return history_pages(page)
+
+
+def history_pages(page):
     count_match = re.search(r"共有\s*(\d+)\s*个回测", page.locator("body").inner_text())
     if count_match is None:
         raise TargetDiscoveryError("history total count is missing")
@@ -348,11 +368,15 @@ def discover_history_targets(page: Page, strategy_name: str, *, listed=False) ->
     row_script = """
         elements => elements.map(row => {
           const cells = row.querySelectorAll('td');
+          const headers = Array.from(row.closest('table').rows[0].cells, h => h.textContent.trim());
+          const duration = headers.indexOf('回测用时') === headers.lastIndexOf('回测用时')
+              ? headers.indexOf('回测用时') : -1;
           const source = row.querySelector('.source-code');
           const name = row.querySelector('.backtest-name');
           const status = row.querySelector('.backtest-list__backtest-status');
           const created = row.querySelector('.backtest-list__td_create-time');
           return {
+            duration: cells[duration]?.textContent.trim() || '',
             page_ordinal: row.getAttribute('_idx') || '',
             name: name ? (name.getAttribute('title') || name.textContent || '').trim() : '',
             status_text: status ? (status.textContent || '').trim() : '',
@@ -380,7 +404,7 @@ def discover_history_targets(page: Page, strategy_name: str, *, listed=False) ->
         if not total or int(total[1]) != expected_count:
             raise TargetDiscoveryError("history total changed")
         rows = page.locator("tr.backtest-tr").evaluate_all(row_script)
-        for row in parse_history_rows(rows):
+        for row in parse_history_rows(rows, evidence=True):
             if row["detail_url"] in seen:
                 raise TargetDiscoveryError("repeated history across pages")
             seen.add(row["detail_url"])

@@ -324,17 +324,25 @@ def cleanup(repo, profile, number, event, resume, renew, confirm):
         remaining = [row for row in selected if result["runs"][row[0]]=="pending"]
         attempts = result.setdefault("attempts",[])
         window = Window(profile,current,report,remaining,list(attempts))
+        window.deadline = started + 60 * len(selected)
         attempts.append(window.stats)
         window.stats["preflight_seconds"]=time.monotonic()-started
         finished = False
         try:
             with window.timer("window_seconds"),window:
-                for rel, token, value in remaining:
-                    with window.run(rel):
-                        result["runs"][rel]=clean_one(repo/rel,window,head,plan,token,value)
-                    fixed.atomic_save(report,result)
+                for rows in window.groups(remaining):
+                    prepared = {}
+                    for rel, token, value in rows:
+                        with window.run(rel):
+                            prepared[rel] = clean_one(repo/rel,window,head,plan,token,value)
+                    for rel, execute in prepared.items():
+                        window.check()
+                        with window.run(rel):
+                            result["runs"][rel] = execute()
+                        fixed.atomic_save(report,result)
                 window.finish(result["runs"])
                 window.stats["stage"]="shutdown"
+            window.check()
             finished = True
             window.stats["stage"]="closed"
         except Exception as exc:
@@ -358,6 +366,7 @@ def cleanup(repo, profile, number, event, resume, renew, confirm):
 def clean_one(folder,window,head,plan,token,value):
     profile = window.profile
     def authority():
+        window.check()
         if (time.time()>=plan["until"] or approved(profile,head)!=plan
                 or receipt(profile,token)!=value):
             raise ValueError("expired or changed cleanup authorization")

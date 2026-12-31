@@ -183,17 +183,25 @@ def log_file(job, frame, create, *, short=False, completed=False):
         )
     elif not owner.exists():
         raise ValueError("missing log ownership")
-    code = f"""import os,json,stat
+    code = f"""import os,json,stat,hashlib
 p={path!r}
 with open(p,{"'xb'" if create else "'rb'"}) as f:
     s=os.fstat(f.fileno())
     if not stat.S_ISREG(s.st_mode) or s.st_nlink!=1 or os.path.islink(p) or not os.path.samestat(s,os.lstat(p)):
         raise ValueError("unsafe file")
-    print(json.dumps(dict(dev=s.st_dev,ino=s.st_ino,ctime=s.st_ctime_ns,size=s.st_size)))"""
-    result = frame.evaluate(_EXECUTE_JS, dict(code=code))
+    item=dict(dev=s.st_dev,ino=s.st_ino,ctime=s.st_ctime_ns,size=s.st_size)
+    if {completed!r}:
+        item["digest"]=hashlib.sha256(f.read()).hexdigest()
+        if os.fstat(f.fileno()).st_ctime_ns != s.st_ctime_ns or not os.path.samestat(s,os.lstat(p)):
+            raise ValueError("log changed while reading")
+    print(json.dumps(item))"""
+    request = getattr(job,"research_request",None)
+    result = (dict(ok=True,stdout=request(code)) if request else
+              frame.evaluate(_EXECUTE_JS, dict(code=code)))
     if not result.get("ok"):
         raise ValueError("exclusive log operation failed")
     file = json.loads(result["stdout"])
+    digest = file.pop("digest", None)
     if (
         set(file) != {"dev", "ino", "ctime", "size"}
         or not file["ino"]
@@ -206,7 +214,9 @@ with open(p,{"'xb'" if create else "'rb'"}) as f:
     current = frame.evaluate(_FILE_JS, dict(path=path, remove=False))
     if completed:
         original = read(owner)
+        import hashlib
         if (not current.get("ok") or len(current["content"].encode()) != file["size"]
+                or hashlib.sha256(current["content"].encode()).hexdigest() != digest
                 or dict(doc, file=original["file"]) != original
                 or any(file[key] != original["file"][key] for key in ("dev", "ino"))):
             raise ValueError("log ownership changed")
@@ -498,6 +508,8 @@ def dispatch(job, args, plan, profile):
                 if scope or read(job.out / "execution.json").get("experiment"):
                     from .publication import seal_local
                     job.local_object = seal_local(job, plan, args.repository)
+                if getattr(job,"session",None):
+                    job.remaining()
                 checkpoint(job, state)
             job.log(archived=True)
             return

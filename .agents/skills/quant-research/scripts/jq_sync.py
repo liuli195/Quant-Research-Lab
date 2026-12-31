@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import time
+COMMAND_START = time.time()
+
 import argparse
 import hashlib
 import json
 import os
-import time
 import sys
 
 from pathlib import Path
@@ -161,6 +163,7 @@ def _run_auth(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    started = COMMAND_START if __name__ == "__main__" else time.time()
     parser = build_parser()
     try:
         args = parser.parse_args(argv)
@@ -174,6 +177,7 @@ def main(argv: list[str] | None = None) -> int:
         return backup.run(args)
     if args.command == "backtest":
         from joinquant_sync.trial import run
+        args.started = started
         return run(args, lambda: _profile_path(None))
     if args.command == "offline":
         from joinquant_sync.rehearsal import execute

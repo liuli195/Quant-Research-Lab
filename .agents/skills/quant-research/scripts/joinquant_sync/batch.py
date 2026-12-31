@@ -3,62 +3,10 @@ from contextlib import ExitStack, contextmanager
 import gzip
 import json
 from pathlib import Path
-import re
 import tempfile
 import time
-from urllib.parse import parse_qs, urlsplit
 
 from . import archive, backup, cleanup, fixed, research_cloud
-
-
-class Sources:
-    def __init__(self, stats):
-        self.stats = stats
-        self.cache = {}
-
-    def read(self, page, slot, row):
-        from . import trial
-
-        key = slot,row["created_at"]
-        prior = self.cache.get(key)
-        code = None
-        if prior:
-            old, detail, url, tag = prior
-            if url and row["detail_url"]==detail and self.valid(url,row):
-                headers = {"Cache-Control":"no-cache"}
-                if tag:
-                    headers["If-None-Match"] = tag
-                response = page.request.get(url,headers=headers,max_redirects=0)
-                try:
-                    if response.url!=url:
-                        raise ValueError("source redirect")
-                    if response.status==304 and tag and response.headers.get("etag")==tag:
-                        self.stats["source_reused"] = self.stats.get("source_reused",0)+1
-                        return old
-                    if response.status!=200:
-                        raise ValueError("source revision unconfirmed")
-                    code = response.json()["data"]["source"]
-                    if not isinstance(code,str):
-                        raise ValueError("invalid history code")
-                finally:
-                    response.dispose()
-        if code is None:
-            code, response = trial.read_backtest_source(page,row["detail_url"])
-            url = response.url if (response and response.request.method=="GET"
-                                   and self.valid(response.url,row)) else None
-        self.stats["source_reads"] = self.stats.get("source_reads",0)+1
-        if prior and code!=prior[0]:
-            raise ValueError("history source changed")
-        tag = response.headers.get("etag","") if url else ""
-        self.cache[key] = (code,row["detail_url"],url,tag if re.fullmatch(r'"[^"\r\n]+"',tag) else None)
-        return code
-
-    @staticmethod
-    def valid(url,row):
-        parts = urlsplit(url)
-        ids = parse_qs(parts.query).get("backtestId",[])
-        return (parts.scheme=="https" and parts.netloc=="www.joinquant.com"
-                and parts.path=="/algorithm/backtest/source" and len(ids)==1 and ids[0] in row["aliases"])
 
 
 def sealed(folder, value):
@@ -94,11 +42,42 @@ class Window(ExitStack):
         self.previous = previous
         self.purged = {}
         self.stats["runs"]={}
-        self.sources = Sources(self.stats)
+        self.slot = None
+        self.deadline = None
+        self.scanned = False
+        self.identities = set()
+        self.stats.update(history_checks=0, slots=0)
         self.names = [name for value in self.selected.values()
                       for name in [value["execution"]["token"]+".jsonl",*value["exports"]]]
         if len(set(self.names))!=len(self.names):
             raise ValueError("shared cleanup source")
+
+    def check(self):
+        if self.deadline is not None and time.monotonic() > self.deadline:
+            raise TimeoutError("cleanup time limit exceeded")
+        if self.slot:
+            lock = self.slot/".sync.lock"
+            if lock.is_symlink() or not lock.is_file() or not lock.stat().st_ino == self.lock_id:
+                raise ValueError("lost cleanup lock")
+
+    def groups(self, remaining):
+        groups = {}
+        for rel, token, value in remaining:
+            proof = value["execution"]
+            slot = fixed.slot_path(self.profile, proof["history"]["account"], proof["baseline"]["project_id"])
+            groups.setdefault(slot, []).append((rel, token, value))
+        for slot, rows in groups.items():
+            if not slot.is_dir() or (slot/".sync.lock").is_symlink():
+                raise ValueError("missing fixed slot")
+            self.enter_context(archive.object_lock(slot))
+            self.slot, self.group = slot, [value for _,_,value in rows]
+            self.lock_id = (slot/".sync.lock").stat().st_ino
+            self.scanned = False
+            self.location = {}
+            self.owners = fixed.LinkOwners(slot)
+            self.stats["slots"] += 1
+            self.check()
+            yield rows
 
     @contextmanager
     def timer(self,key):
@@ -120,7 +99,10 @@ class Window(ExitStack):
             raise
         finally:
             counts={k:v-before.get(k,0) for k,v in self.stats.items() if isinstance(v,(int,float))}
-            self.stats["runs"][rel]=dict(counts,seconds=time.monotonic()-started)
+            counts["seconds"] = time.monotonic()-started
+            run = self.stats["runs"].setdefault(rel,{})
+            for key, value in counts.items():
+                run[key] = run.get(key,0) + value
 
     def verify(self,folder,value):
         if self.root is None:

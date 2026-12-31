@@ -313,10 +313,13 @@ def compile_run(job, page):
         )
         if job.compile_intent.exists():
             raise ValueError("already_requested_use_status")
+        if getattr(job,"session",None):
+            job.remaining()
         fixed.evidence(job.compile_intent, intent)
         fixed.evidence(job.out / "compile-intent.json", intent)
 
-    result = editor.compile_once(page, reserve)
+    options = dict(remaining=job.remaining) if getattr(job,"session",None) else {}
+    result = editor.compile_once(page, reserve, **options)
     fixed.evidence(job.slot / (job.token + ".result.json"), result)
     fixed.evidence(job.out / "compile-result.json", result)
     if result["errors"] is None or result["log"] is None:
@@ -625,7 +628,7 @@ def status(job, page, rows, doc):
         raise ValueError(failure)
 
 
-def require_review(job, page):
+def review_evidence(job):
     path = job.slot / (job.token + ".checked.json")
     if not job.compile_intent.exists() or not path.exists():
         raise ValueError("compile required")
@@ -637,6 +640,14 @@ def require_review(job, page):
     diagnosis = (job.args.diagnosis or "").strip()
     if saved["decision"] == "investigate" and not diagnosis:
         raise ValueError("performance diagnosis required before submission")
+    if saved != read(job.out / "compile-checked.json") or saved["decision"] not in ("review","investigate"):
+        raise ValueError("compile evidence changed")
+    return dict(check=job.args.review, assessment=job.args.assessment, diagnosis=diagnosis)
+
+
+def require_review(job, page):
+    review = review_evidence(job)
+    saved = read(job.out / "compile-checked.json")
     receipt, raw = compile_receipt(job, page, job.snapshot)
     if (
         saved != dict(receipt, history=fingerprint(fixed.index(job.snapshot)))
@@ -644,9 +655,7 @@ def require_review(job, page):
         or raw != (job.out / "compile-audit.jsonl").read_bytes()
     ):
         raise ValueError("compile evidence changed")
-    return dict(
-        check=job.args.review, assessment=job.args.assessment, diagnosis=diagnosis
-    )
+    return review
 
 
 def validate_submission(job, intent):
