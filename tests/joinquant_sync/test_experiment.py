@@ -24,8 +24,12 @@ def test_prepare_existing(tmp_path):
     home = setup_project(tmp_path)
     result = experiment(home, "parameters.FacilityLimit=[700000]")
     assert result["offline"] and result["prepared"] == "exercise"
+    assert result["delivery"] == "local"
     assert not result["new_position"]
     folder = tmp_path / ".local/backtest-exercise"
+    scope = json.loads((folder / "plan.json").read_bytes())["experiment"]
+    assert scope["local_archive"] == str(tmp_path.resolve())
+    assert not scope["publish"] and not scope["clean"]
     assert not (folder / "upload.json").exists()
     assert json.loads((folder / "plan.json").read_bytes())["scenario"]["parameters"]["Own"] == 500000
 
@@ -136,6 +140,8 @@ def test_saved_experiment_rejects_scope_drift(tmp_path):
             tmp_path/"selection.json", "--target", "【测试】sample")
     again = cli(tmp_path,*base,"--new-position")
     assert again["prepared"] == "exercise" and again["new_position"]
+    assert again["delivery"] == "local"
+    assert cli(tmp_path,*base,"--new-position","--repository",tmp_path/"another",status=2)["reason"] == "experiment scope changed"
     assert cli(tmp_path,*base,status=2)["reason"] == "experiment scope changed"
     assert not (tmp_path/".local/backtest-exercise/before.json").exists()
 
@@ -195,6 +201,137 @@ def test_first_position_preview_then_create_once(tmp_path, monkeypatch, capsys):
     rc,events = run("--approve",quote["approval"])
     assert rc == 2 and "creation" in events[-1]["reason"]
     assert choice.click.call_count == 1
+
+
+def test_experiment_reuses_connection_but_rechecks_account(tmp_path, monkeypatch):
+    import jq_sync
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from joinquant_sync import trial, experiment as flow, fixed
+
+    monkeypatch.setenv("QUANT_PROJECT_ROOT", str(tmp_path))
+    home = cash_project(tmp_path)
+    experiment(home, "parameters.fast=[5]", new=True)
+    monkeypatch.setattr(trial.rehearsal, "LOCAL", tmp_path/".local")
+    monkeypatch.setattr(jq_sync, "_profile_path", lambda *_: tmp_path/"browser")
+    events = []
+
+    @contextmanager
+    def offline(*args, **kwargs):
+        events.append("open")
+        try:
+            yield SimpleNamespace(pages=[Mock()])
+        finally:
+            events.append("close")
+
+    def bind(job, page, rows):
+        fixed.checkpoint(job, dict(pending=job.token, name=job.name))
+        fixed.evidence(job.out/"binding.json", dict(name=job.name, fixed=True,
+                       identity=fixed.fingerprint([job.token,job.name])))
+
+    monkeypatch.setattr(trial, "open_authenticated_context", offline)
+    monkeypatch.setattr(trial.Trial, "account", lambda self, page, name: events.append(name) or 0)
+    monkeypatch.setattr(trial.Trial, "listing", lambda self, page: [])
+    monkeypatch.setattr(trial, "discover_active_simulations", lambda page: [])
+    monkeypatch.setattr(flow, "bootstrap", bind)
+    monkeypatch.setattr(trial.Trial, "fixed_editor", lambda *args: events.append("preview"))
+    args = ["backtest","experiment","--run","exercise","--account","offline",
+            "--study","compare","--project",str(home/"deployment.json"),"--scenario",
+            str(tmp_path/"selection.json"),"--target","【测试】sample","--new-position","--live"]
+    assert jq_sync.main(args) == 0
+    assert events == ["open","offline","offline","preview","close"]
+    events.clear()
+    assert jq_sync.main(args) == 0
+    assert events == ["open","offline","preview","close"]
+
+
+def test_local_receipt_before_release(tmp_path, monkeypatch, capsys):
+    """Offline stage boundary: a sealed execution resumes without opening any browser."""
+    import jq_sync
+    from joinquant_sync import trial, fixed, space, backup, publication
+    from joinquant_sync.sync_pipeline import _research_remote_fingerprint
+    from scripts.research import deployment
+
+    home = cash_project(tmp_path)
+    experiment(home, "parameters.fast=[5]", new=True)
+    monkeypatch.setenv("QUANT_PROJECT_ROOT", str(tmp_path))
+    monkeypatch.setattr(trial.rehearsal, "LOCAL", tmp_path/".local")
+    profile = tmp_path/"isolated"/"browser"
+    monkeypatch.setattr(jq_sync, "_profile_path", lambda *_: profile)
+    monkeypatch.setattr(trial, "open_authenticated_context", lambda *a, **k: pytest.fail("network"))
+    monkeypatch.setattr(publication, "publish", lambda *a: pytest.fail("publish"))
+    monkeypatch.setattr(space, "clean_run", lambda *a, **k: pytest.fail("clean"))
+    out = tmp_path/".local/backtest-exercise"
+    plan = fixed.read(out/"plan.json")
+    scope, token = plan["experiment"], plan["token"]
+    name = scope["name"]
+    account = fixed.fingerprint(plan["account"])
+    project = plan["baseline"]["project_id"]
+    folder = tmp_path/"joinquant"/"strategies"/project/"backtests"/deployment.folder_id(token)
+    folder.mkdir(parents=True)
+    slot = fixed.slot_path(profile, account, project)
+    slot.mkdir(parents=True)
+    audit, data = b"test-log", b'{"metadata":{}}'
+    history = dict(account=account, facts=_research_remote_fingerprint(
+        dict(bundle=json.loads(data), attribution=audit)))
+    proof = dict(token=token, history=history, baseline=plan["baseline"], offline=False,
+                 history_binding="binding", target=name, experiment=fixed.fingerprint(scope), run=plan["run"])
+    permit = dict(report=dict(binding=fixed.fingerprint([name, token, plan["account"], scope])))
+    intent = dict(approval=fixed.fingerprint(permit), report={}, builds=[])
+    for suffix, value in [("experiment",permit),("preview",permit),("submit",intent),
+                          ("compile",intent),("collected",fixed.fingerprint(proof))]:
+        fixed.evidence(slot/(token+"."+suffix+".json"),value)
+    fixed.evidence(out/"compile-intent.json",intent)
+    fixed.evidence(out/"submit-intent.json",intent)
+    fixed.evidence(out/"binding.json",dict(identity=fixed.fingerprint([token,name]),name=name,fixed=True))
+    fixed.evidence(out/"execution.json",proof)
+    (out/"audit.jsonl").write_bytes(audit)
+    fixed.evidence(slot/"state.json",dict(name=name,pending=token))
+    exports = ["jq_auto_exports/archive_sync_"+c*32+".json" for c in "ab"]
+    for index, path in enumerate(exports):
+        owner = dict(ino=index+1,path=path,space="test",size=len(data),sha256=backup.digest(data))
+        space.keep_export(slot,folder,proof,owner,data,audit)
+        if not index:
+            fixed.evidence(out/"research.json",dict(export=path,export_owner=owner))
+    fixed.evidence(slot/(token+".sync.json"),dict(proof=fixed.fingerprint(proof),folder=str(folder),
+                                                 owned_exports=exports[1:]))
+    fixed.evidence(out/"sync.json",dict(token=token,folder=str(folder),exports=exports))
+    (folder/"manifest.json").write_bytes(b"{}")
+    info = dict(object=backup.relative(folder),source=token+".jsonl",manifest=backup.digest(b"{}"))
+    monkeypatch.setattr(backup, "inspect", lambda _: (info,audit,["manifest.json"]))
+
+    def finished(job, repository):
+        record = dict(archive=info,history="binding",finished=True,ownership=dict(space="test"),
+                      account=account,strategy=name)
+        fixed.evidence(out/"archived.json",record)
+        fixed.evidence(slot/(token+".json"),record)
+        return dict(name=name,pending=None)
+
+    monkeypatch.setattr(fixed, "finish", finished)
+    args = ["backtest","experiment","--run","exercise","--account","offline","--study","compare",
+            "--project",str(home/"deployment.json"),"--scenario",str(tmp_path/"selection.json"),
+            "--target",name,"--new-position","--live"]
+    receipt = slot/(token+".local.json")
+    receipt.mkdir()
+    assert jq_sync.main(args) == 2
+    assert fixed.read(slot/"state.json")["pending"] == token
+    receipt.rmdir()
+    original = folder/space.export_copy(exports[1])
+    saved = original.read_bytes()
+    original.write_bytes(b"damaged")
+    assert jq_sync.main(args) == 2 and not receipt.exists()
+    assert fixed.read(slot/"state.json")["pending"] == token
+    original.write_bytes(saved)
+    assert jq_sync.main(args) == 0
+    assert fixed.read(slot/"state.json")["pending"] is None
+    retained = fixed.read(receipt)
+    assert retained["execution"] == proof and retained["approval"] == permit
+    assert retained["exports"] == exports and retained["files"]["manifest.json"] == info["manifest"]
+    assert jq_sync.main(args) == 0 and fixed.read(receipt) == retained
+    assert '"delivery": "local_complete"' in capsys.readouterr().out
+    receipt.write_text("{}")
+    assert jq_sync.main(args) == 2
 
 
 def test_resume_experiment_preserves_stage_identity(tmp_path, monkeypatch):

@@ -7,6 +7,7 @@ import os
 import re
 import time
 import uuid
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -122,6 +123,7 @@ def run(args, profile):
 class Trial:
     def __init__(self, out):
         self.out = out
+        self.session = None
         self.shared = False
         self.slot = None
 
@@ -181,7 +183,8 @@ class Trial:
             )
             self.log(
                 prepared=args.run, checks=checks,
-                **(dict(offline=True, new_position=args.new_position)
+                    **(dict(offline=True, new_position=args.new_position,
+                            delivery="immediate" if args.experiment["publish"] else "local")
                    if hasattr(args, "new_position") else {}),
                 condition=condition,
                 settings=form["settings"],
@@ -251,9 +254,20 @@ class Trial:
             raise ValueError("fixed binding required")
         return self.remote(args,profile())
 
+    def connection(self, profile):
+        if self.session is None:
+            return open_authenticated_context(profile, headless=True)
+        if self.session.context is None:
+            self.session.profile = profile
+            self.session.context = self.session.stack.enter_context(
+                open_authenticated_context(profile, headless=True))
+        if profile != self.session.profile:
+            raise ValueError("experiment profile changed")
+        return nullcontext(self.session.context)
+
     def remote(self,args,profile):
         op=args.operation
-        with open_authenticated_context(profile, headless=True) as context:
+        with self.connection(profile) as context:
             page = context.pages[0]
             page.set_default_timeout(12000)
             credits=self.account(page,args.account)

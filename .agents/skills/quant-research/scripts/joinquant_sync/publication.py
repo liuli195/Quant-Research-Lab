@@ -112,7 +112,6 @@ def recover_merge(job, repo, folder, branch):
 
 
 def sync(job, profile, proof, repo, folder, slot):
-    from .trial import open_authenticated_context
     from .sync_pipeline import sync_selected_backtest
     path = job.out/"sync.json"
     if not path.exists():
@@ -122,7 +121,8 @@ def sync(job, profile, proof, repo, folder, slot):
             if read(marker) != dict(token=proof["token"]) or not receipt.is_file():
                 raise ValueError("unresolved sync exports; inspect original request")
         else:
-            with open_authenticated_context(profile, headless=True) as context:
+            with job.connection(profile) as context:
+                job.account(context.pages[0], proof["history"]["account"], hashed=True)
                 fixed.evidence(marker, dict(token=proof["token"]))
                 result = sync_selected_backtest(context.pages[0], repo, proof["target"],
                     proof["receipt"], execution=job.out/"execution.json", slot_profile=profile, initial_experiment=True)
@@ -143,27 +143,96 @@ def sync(job, profile, proof, repo, folder, slot):
     return saved["exports"]
 
 
-def archive_run(job, args, profile, proof):
-    from scripts.research import deployment
-    from .experiment import stage
+def authority_for(job, slot, proof, scope, account):
     from .run_stage import validate_submission
     from types import SimpleNamespace
 
-    started = time.monotonic()
-    repo = (args.repository or Path.cwd()).resolve()
-    token, project = proof["token"], proof["baseline"]["project_id"]
-    if not re.fullmatch("strategy-[0-9]{3,}", project):
-        raise ValueError("wrong project directory")
-    slot = fixed.slot_path(profile(), proof["history"]["account"], project)
+    token = proof["token"]
     submission = read(job.out/"submit-intent.json")
     permit = read(slot/(token+".experiment.json"))
-    scope = read(job.out/"plan.json")["experiment"]
     if (proof["experiment"] != fingerprint(scope) or permit["report"]["binding"] !=
-            fingerprint([args.target, token, args.account, scope])
+            fingerprint([proof["target"], token, account, scope])
             or read(slot/(token+".submit.json")) != submission):
         raise ValueError("experiment authority changed")
     validate_submission(SimpleNamespace(slot=slot, token=token, out=job.out,
                         compile_intent=slot/(token+".compile.json")), submission)
+    return permit, submission
+
+
+def seal_local(job, plan, repository, *, resume=False):
+    """Freeze local evidence before releasing the slot. This grants no publication or deletion rights."""
+    from scripts.research import deployment
+
+    scope = plan.get("experiment")
+    proof = read(job.out/"execution.json")
+    if not scope or proof.get("experiment") != fingerprint(scope):
+        raise ValueError("experiment scope changed")
+    if "local_archive" not in scope:
+        return
+    slot, token = job.slot, plan["token"]
+    repo = repository.resolve()
+    if (str(repo) != scope["local_archive"] or scope["publish"] or scope["clean"]
+            or proof["token"] != token or proof["offline"] is not False
+            or proof["target"] != scope["name"] or proof["run"] != plan["run"]
+            or proof["history"]["account"] != fingerprint(plan["account"])):
+        raise ValueError("local archive scope changed")
+    folder = repo/"joinquant"/"strategies"/plan["baseline"]["project_id"]/"backtests"/deployment.folder_id(token)
+    permit, submission = authority_for(job, slot, proof, scope, plan["account"])
+    synced = read(slot/(token+".sync.json"))
+    capture = read(job.out/"research.json")
+    exports = [capture["export"], *synced["owned_exports"]]
+    record = read(slot/(token+".json"))
+    if (folder.resolve() != folder or synced["folder"] != str(folder)
+            or not synced["owned_exports"] or synced["proof"] != fingerprint(proof)
+            or read(slot/(token+".collected.json")) != synced["proof"]
+            or permit != read(slot/(token+".preview.json"))
+            or fingerprint(permit) != submission["approval"]
+            or read(job.out/"sync.json") != dict(token=token, folder=str(folder), exports=exports)
+            or sorted(exports) != space.owned_exports(slot, folder, proof)):
+        raise ValueError("local sync evidence changed")
+    info, raw, paths = getattr(job, "inspected", None) or backup.inspect(folder)
+    if (record != read(job.out/"archived.json") or record["archive"] != info
+            or record["history"] != proof["history_binding"] or not record["finished"]
+            or raw != (job.out/"audit.jsonl").read_bytes()):
+        raise ValueError("archive incomplete")
+    owners = [space.verified_export(slot, proof, folder, name, record["ownership"]["space"], raw)[1]
+              for name in exports]
+    if owners[0] != capture["export_owner"]:
+        raise ValueError("collection owner changed")
+    files = {}
+    for name in paths + [space.export_copy(item) for item in exports]:
+        path = folder/name
+        if path.resolve() != path or not path.is_relative_to(folder):
+            raise ValueError("redirected archive file")
+        files[name] = backup.digest(path.read_bytes())
+    value = dict(execution=proof, approval=permit, scope=scope, archive=record,
+                 submission=submission, exports=exports, owners=owners, files=files)
+    receipt = slot/(token+".local.json")
+    if receipt.resolve() != receipt or receipt.is_symlink():
+        raise ValueError("redirected local receipt")
+    if not resume and not receipt.exists():
+        fixed.atomic_save(receipt, value)
+    if read(receipt) != value:
+        raise ValueError("local receipt changed")
+    return info["object"]
+
+
+def archive_run(job, args, profile, proof):
+    from scripts.research import deployment
+    from .experiment import stage
+    from . import rehearsal
+    from .run_stage import validate_submission
+    from types import SimpleNamespace
+
+    started = time.monotonic()
+    plan = read(job.out/"plan.json")
+    scope = plan["experiment"]
+    repo = (args.repository or (rehearsal.LOCAL.parent if "local_archive" in scope else Path.cwd())).resolve()
+    token, project = proof["token"], proof["baseline"]["project_id"]
+    if not re.fullmatch("strategy-[0-9]{3,}", project):
+        raise ValueError("wrong project directory")
+    slot = fixed.slot_path(profile(), proof["history"]["account"], project)
+    permit, submission = authority_for(job, slot, proof, scope, args.account)
     args.repository = repo
     folder = repo/"joinquant"/"strategies"/project/"backtests"/deployment.folder_id(token)
     if folder.resolve() != folder:
@@ -177,9 +246,20 @@ def archive_run(job, args, profile, proof):
         if args.public_backup and not merged.exists():
             base = start_branch(job, repo, branch, folder)
         exports = sync(job, profile(), proof, repo, folder, slot)
+        # Publication and space management must never compete for the browser profile.
+        if job.session:
+            job.session.stack.close()
         state = read(slot/"state.json")
         if state["pending"] == token:
-            stage(job, args, profile, "finish")
+            step = stage(job, args, profile, "finish")
+        if "local_archive" in scope:
+            if state["pending"] == token:
+                result = step.local_object
+            else:
+                job.slot = slot
+                result = seal_local(job, plan, repo, resume=True)
+            job.log(archive=result, delivery="local_complete", seconds=time.monotonic()-started)
+            return
         info, raw, paths = backup.inspect(folder)
         record = read(slot/(token+".json"))
         if (record != read(job.out/"archived.json") or record["archive"] != info

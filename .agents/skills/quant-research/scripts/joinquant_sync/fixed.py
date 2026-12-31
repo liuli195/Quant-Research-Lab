@@ -318,7 +318,8 @@ def finish(job, repository):
         or project != read(job.out / "plan.json")["baseline"]["project_id"]
     ):
         raise ValueError("wrong project")
-    info, raw, _ = inspect(folder)
+    job.inspected = inspect(folder)
+    info, raw, _ = job.inspected
     manifest = read(folder / "manifest.json")
     deployment.verify_archived(proof, proof["scenario"], manifest, folder)
     if raw != (job.out / "audit.jsonl").read_bytes():
@@ -485,7 +486,12 @@ def dispatch(job, args, plan, profile):
             raise ValueError("no matching reservation")
         if args.operation == "finish":
             with object_lock(observations_root(args.repository)):
-                checkpoint(job, finish(job, args.repository))
+                state = finish(job, args.repository)
+                scope = plan.get("experiment")
+                if scope or read(job.out / "execution.json").get("experiment"):
+                    from .publication import seal_local
+                    job.local_object = seal_local(job, plan, args.repository)
+                checkpoint(job, state)
             job.log(archived=True)
             return
         job.remote(args, profile)

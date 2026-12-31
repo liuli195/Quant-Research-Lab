@@ -161,6 +161,21 @@ print(json.dumps(dict(item=_item, before=_before, after=usage({source!r}) if {ch
         return reply["item"]
 
 
+def verified_export(slot, proof, folder, export, workspace, audit):
+    copy = folder / export_copy(export)
+    journal = root(slot, proof["token"]) / Path(export).name
+    path = journal / "owner.json"
+    if path.resolve() != path or copy.resolve() != copy:
+        raise ValueError("redirected export")
+    saved = fixed.read(path)
+    extra = saved["owner"]
+    if (saved["history"] != proof["history_binding"] or extra["path"] != export
+            or extra["space"] != workspace):
+        raise ValueError("unowned export")
+    check_export(proof, extra, gzip.decompress(copy.read_bytes()), audit)
+    return journal, extra
+
+
 def eligible(slot, proof, folder, export, *, inspected=None):
     token = proof["token"]
     directory = root(slot, token)
@@ -205,18 +220,7 @@ def eligible(slot, proof, folder, export, *, inspected=None):
     journal = directory / "log"
     extra = None
     if export is not None:
-        copy = folder / export_copy(export)
-        journal = directory / Path(export).name
-        saved = fixed.read(journal / "owner.json")
-        extra = saved["owner"]
-        if (
-            saved["history"] != run["history"]
-            or extra["path"] != export
-            or extra["space"] != owner["space"]
-            or copy.resolve() != copy
-        ):
-            raise ValueError("unowned export")
-        check_export(proof, extra, gzip.decompress(copy.read_bytes()), audit)
+        journal, extra = verified_export(slot, proof, folder, export, owner["space"], audit)
         source, version = export, extra
     if journal.resolve() != journal or journal.is_symlink():
         raise ValueError("unsafe journal")

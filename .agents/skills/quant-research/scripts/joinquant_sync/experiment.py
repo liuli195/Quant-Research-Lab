@@ -1,6 +1,7 @@
 """Orchestrate one run using the same stage handlers as the individual commands."""
 import time
 from argparse import Namespace
+from contextlib import ExitStack
 from pathlib import Path
 
 from . import fixed, backtest_editor as editor
@@ -38,20 +39,23 @@ def prepare(job, args, profile):
     if args.public_backup and not (args.repository and args.pr_flow and args.pr_flow.is_file()):
         raise ValueError("dedicated repository and PR Flow required")
     path = job.out / "plan.json"
+    plan = read(path) if path.exists() else None
     scope = dict(name=args.target, new_position=args.new_position,
                  repository=str(args.repository.resolve()) if args.repository else None,
                  publish=args.public_backup, clean=args.exclusive_clean,
                  flow=str(args.pr_flow.resolve()) if args.pr_flow else None,
                  flow_sha=fingerprint(args.pr_flow.read_text("utf8")) if args.public_backup else None,
                  anchor=fingerprint(read(args.anchor)) if args.anchor else None)
-    if not path.exists():
+    if not args.public_backup and (plan is None or "local_archive" in plan.get("experiment", {})):
+        from . import rehearsal
+        scope["local_archive"] = str((args.repository or rehearsal.LOCAL.parent).resolve())
+    if plan is None:
         request = Namespace(**vars(args))
         request.operation = "prepare"
         request.experiment = scope
         if job.execute(request, profile):
             return False
     else:
-        plan = read(path)
         source, base, case = deployment.prepare(args.project, args.scenario)
         base["nonce"] = plan["baseline"]["nonce"]
         if (plan.get("experiment") != scope or plan["run"] != args.run
@@ -60,6 +64,7 @@ def prepare(job, args, profile):
                 or plan["scenario"] != case):
             raise ValueError("experiment scope changed")
         job.log(prepared=args.run, offline=True, new_position=args.new_position,
+                delivery="immediate" if args.public_backup else "local",
                 settings=plan["form"]["settings"], checks=plan["checks"])
     return True
 
@@ -76,19 +81,21 @@ def execute(job, args, profile):
         if not (job.out/"archive-base.json").exists() and (
                 git(repo, "branch", "--show-current") or git(repo, "status", "--porcelain")):
             raise ValueError("dedicated clean detached archive worktree required")
-    if not (job.out / "binding.json").exists():
-        stage(job, args, profile, "bootstrap" if args.new_position else "bind")
-        if not (job.out / "binding.json").exists():
-            return
     from scripts.joinquant_sync.run_cache import one_run
     from . import publication
     plan = read(job.out/"plan.json")
-    with one_run(plan["token"]) as stats:
+    with one_run(plan["token"]) as stats, ExitStack() as stack:
+        job.session = Namespace(stack=stack, context=None)
         try:
+            if not (job.out / "binding.json").exists():
+                stage(job, args, profile, "bootstrap" if args.new_position else "bind")
+                if not (job.out / "binding.json").exists():
+                    return
             proof = advance(job, args, profile)
             if proof:
                 publication.archive_run(job, args, profile, proof)
         finally:
+            job.session = None
             job.log(replays=stats["count"], reused=stats["hits"], digest=stats.get("digest"))
 
 
@@ -98,6 +105,7 @@ def stage(job, args, profile, op):
     if op == "compile":
         request.estimate_minutes = args.compile_minutes
     step = type(job)(job.out)
+    step.session = job.session
     started = time.monotonic()
     if step.execute(request, profile):
         raise ValueError("stage stopped: " + op)
