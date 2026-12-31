@@ -118,11 +118,17 @@ def authorize_upload(job, page):
 
 
 def verify_supplement(job, report, approval):
-    path = job.slot / (job.token + ".remaining-preview.json")
+    if report.get("expired"):
+        key = report.get("additional_approval", "")
+        if not re.fullmatch("[a-f0-9]{64}", key):
+            raise ValueError("missing renewed approval")
+        path = job.slot / (job.token + "." + key + ".renewed.json")
+    else:
+        path = job.slot / (job.token + ".remaining-preview.json")
     saved = read(path) if path.is_file() else None
     if (not saved or fingerprint(saved) != report.get("additional_approval")
             or saved["report"].get("experiment") != approval
-            or not saved["report"].get("allow_paid")
+            or saved["report"].get("allow_paid") != report["allow_paid"]
             or saved["report"]["rate"] != report["rate"]
             or scope(saved["report"]) != {k: v for k, v in scope(report).items()
                                           if k != "additional_approval"}):
@@ -139,9 +145,8 @@ def stage_budget(job, page, settings, review=None):
             return estimate(job, page, settings, review)
         raise ValueError("experiment approval required")
     grant = read(path)
-    if not 0 <= time.time() - grant["issued"] <= 600:
-        raise ValueError("experiment approval expired")
     original = grant["report"]
+    expired = not 0 <= time.time() - grant["issued"] <= 600 or original["date"] != today().isoformat()
     approval = fingerprint(grant)
     if grant != read(job.slot / (job.token + ".preview.json")):
         raise ValueError("experiment approval evidence changed")
@@ -151,7 +156,7 @@ def stage_budget(job, page, settings, review=None):
     expected = original["short"] if stage == "compile" else original["settings"]
     minutes = original["formal_minutes"] if stage == "submit" else (
         original["compile_minutes"] if stage == "compile" else original["estimate"])
-    if (original["stage"] != "upload" or original["date"] != today().isoformat()
+    if (original["stage"] != "upload"
             or original["binding"] != job.submission_binding()
             or original["target"] != job.name or original["run"] != args.run
             or original["form"] != fingerprint(job.form) or expected != settings
@@ -170,6 +175,9 @@ def stage_budget(job, page, settings, review=None):
     args.max_seconds = original["max_seconds"]
     report = estimate(job, page, settings, review)
     report["experiment"] = approval
+    if expired:
+        report["expired"] = True
+        return report
     # A supplemental approval is only for the unstarted part of this same run.
     permission = original
     if stage == "submit":
@@ -192,7 +200,9 @@ def approved(job, report):
     args = job.args
     experiment = report.get("experiment")
     key = getattr(job, "quote_key", args.approve)
-    if experiment:
+    if report.get("expired"):
+        path = job.slot / (job.token + "." + report["stage"] + ".renewal.json")
+    elif experiment:
         if report["allow_paid"] or (report["enough"] and not args.allow_paid):
             if key not in (None, experiment) or (args.allow_paid and not report["allow_paid"]):
                 raise ValueError("experiment approval changed")
@@ -210,7 +220,9 @@ def approved(job, report):
     if not key or (experiment and key == experiment):
         quote(job, report, path)
         return False
-    check_quote(path, key, report)
+    snapshot = check_quote(path, key, report)
+    if report.get("expired"):
+        fixed.evidence(job.slot / (job.token + "." + key + ".renewed.json"), snapshot)
     if not report["enough"] and not report["allow_paid"]:
         raise ValueError("free_time_insufficient")
     if experiment:
@@ -595,11 +607,13 @@ def validate_submission(job, intent):
         if (not permit.is_file() or fingerprint(read(permit)) != intent["approval"]
                 or compile_intent["approval"] != intent["approval"]):
             raise ValueError("experiment approval missing or changed")
-        if not read(permit)["report"].get("allow_paid"):
-            for record in (compile_intent, intent):
-                if record["report"].get("allow_paid"):
-                    verify_supplement(job, record["report"], intent["approval"])
-                    break
+        for record in (compile_intent, intent):
+            if record["report"].get("expired") or (
+                    record["report"].get("allow_paid") and not read(permit)["report"].get("allow_paid")):
+                if (record is intent and not record["report"].get("expired")
+                        and compile_intent["report"].get("allow_paid")):
+                    continue
+                verify_supplement(job, record["report"], intent["approval"])
 
 
 def check_pair(job, intent, short):

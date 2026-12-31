@@ -263,6 +263,21 @@ def test_first_editor_binding_checks_original_and_new_name(tmp_path, monkeypatch
     flow.recover_creation(job, page, job.listing(page))
     assert read(tmp_path/"binding.json")["name"] == job.requested
     assert page.locator.return_value.press.call_count == 1
+    from joinquant_sync import run_stage
+    from types import SimpleNamespace
+    job.state = None
+    job.reservation.unlink()
+    (tmp_path/"binding.json").unlink()
+    job.args, job.form = SimpleNamespace(), template
+    monkeypatch.setattr(run_stage, "estimate", lambda *a, **kw:{})
+    monkeypatch.setattr(run_stage, "approved", lambda *a:False)
+    assert flow.recover_creation(job, page, [prior, added]) is None
+    assert page.locator.return_value.press.call_count == 1
+    monkeypatch.setattr(run_stage, "approved", lambda *a:True)
+    page.locator.return_value.input_value.return_value = "template"
+    flow.recover_creation(job, page, [prior, added])
+    assert page.locator.return_value.press.call_count == 2
+    assert read(tmp_path/"binding.json")["name"] == job.requested
 
 
 def test_original_slot_after_confirmed_first_failure(tmp_path, monkeypatch):

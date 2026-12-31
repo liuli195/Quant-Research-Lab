@@ -354,7 +354,7 @@ def test_existing_strategy_new_run_and_disconnect(
         from joinquant_sync import run_stage
         later = run_stage.time.time() + 601
         patch.setattr(run_stage.time, "time", lambda: later)
-        call("upload", reason="expired")
+        assert any(e.get("expired") and "approval" in e for e in call("upload"))
     row.update(detail_url=receipt[:-32] + "6" * 32, aliases=["6" * 32])
     with monkeypatch.context() as patch:
         patch.setattr(
@@ -587,7 +587,15 @@ def test_existing_strategy_new_run_and_disconnect(
         call("submit",reason="supplement",extra=proceed)
         supplement.write_bytes(proof)
         assert not clicks
-    call("submit", reason="disconnect",extra=proceed)
+    if cross_run is False:
+        with monkeypatch.context() as patch:
+            later = run_stage.time.time() + 601
+            patch.setattr(run_stage.time, "time", lambda: later)
+            renewed = next(e for e in call("submit", extra=proceed) if "approval" in e)
+            assert renewed["expired"] and not clicks
+            call("submit", reason="disconnect",extra=[*proceed, "--approve", renewed["approval"]])
+    else:
+        call("submit", reason="disconnect",extra=proceed)
     row.update(detail_url=receipt[:-32] + "7" * 32, aliases=["7" * 32])
     call("submit", reason="already_requested")
     # A copied, pre-click workspace has no local submission file.

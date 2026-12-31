@@ -103,6 +103,10 @@ def bind_created(job, page, rows):
     fixed.evidence(job.out / "template.json", original)
     fixed.evidence(job.slot / "created.json", dict(token=job.token, row=row,
                    template=fingerprint(original), target=job.requested))
+    rename_created(job, page, before, original)
+
+
+def rename_created(job, page, before, original):
     title = page.get_by_text(job.name, exact=True).filter(visible=True)
     if title.count() != 1:
         raise ValueError("ambiguous strategy title")
@@ -130,10 +134,27 @@ def recover_creation(job, page, rows):
                       target=job.name, before=fingerprint(before))
             or proof["token"] != job.token or proof["target"] != job.name
             or proof["template"] != fingerprint(original)
-            or inventory(rows, job.name) != inventory(before)
             or proof["row"]["counts"] != ["0","0"]):
         raise ValueError("creation identity unconfirmed")
-    confirm_created(job, page, before, original)
+    if inventory(rows, job.name) == inventory(before):
+        return confirm_created(job, page, before, original)
+    old = proof["row"]["name"]
+    row = fixed.editor_row(rows, old, [])
+    if (inventory(rows, old) != inventory(before) or row["counts"] != ["0", "0"]
+            or job.state or job.reservation.exists()):
+        raise ValueError("creation list changed")
+    from . import run_stage
+    job.args.operation = "upload"
+    job.build_count = 0
+    report = run_stage.estimate(job, page, job.form["settings"], creating=True)
+    if not run_stage.approved(job, report):
+        return
+    job.name = old
+    job.open_editor(page, row)
+    editor.stable_editor(page)
+    if editor.read_form(page) != original:
+        raise ValueError("creation template changed")
+    rename_created(job, page, before, original)
 
 
 def confirm_created(job, page, before, original):
