@@ -587,7 +587,7 @@ def test_one_restore_for_entire_experiment(completed, monkeypatch):
     monkeypatch.setattr(backup, "main_commit", lambda:"1"*40)
     monkeypatch.setattr(backup, "verify", lambda f, **kw:dict(c.verify(f, **kw), files={}))
     def execute():
-        return space.clean_run(c.profile, c.folder, fixed.read(c.proof), [], "1"*40)
+        return space.clean_run(c.profile, c.folder, fixed.read(c.proof), [], "1"*40, authority=lambda:None)
     result = execute()
     assert c.calls == ["trash", "purge"] and len(c.checks) == 1
     assert result["files"][0]["status"] == "purged"
@@ -607,7 +607,7 @@ def test_frozen_cleanup_honors_inventory_and_recovery(completed, monkeypatch, fa
     monkeypatch.setattr(backup, "verify", lambda f, **kw:dict(c.verify(f, **kw), files={}))
     monkeypatch.setattr(backup, "main_commit", lambda:commit)
     def run():
-        return space.clean_run(c.profile, c.folder, fixed.read(c.proof), [], commit)
+        return space.clean_run(c.profile, c.folder, fixed.read(c.proof), [], commit, authority=lambda:None)
     if failure == "changed":
         monkeypatch.setattr(backup, "main_commit", lambda:"2"*40)
     elif failure == "unlisted":
@@ -643,3 +643,85 @@ def test_reuse_across_imports_and_reject_changed_log(monkeypatch):
         with pytest.raises(ValueError, match="changed"):
             other.restore_daily(payload+b" ")
         assert stats["count"] == stats["hits"] == 1
+
+
+@pytest.mark.parametrize("stage", ["trash","purge"])
+def test_before_action_disconnect_and_new_commit(completed, monkeypatch, stage):
+    from joinquant_sync import space
+    c = completed
+    head = "1"*40
+    monkeypatch.setattr(backup, "main_commit", lambda:head)
+    monkeypatch.setattr(backup, "verify", lambda f, **kw:dict(c.verify(f, **kw), files={},commit=head))
+    original = c.store.request
+    def request(source, action, expected=None):
+        if action == stage:
+            raise TimeoutError()
+        return original(source, action, expected)
+    c.store.request = request
+    def run():
+        return space.clean_run(c.profile,c.folder,fixed.read(c.proof),[],head,authority=lambda:None)
+    with pytest.raises(TimeoutError):
+        run()
+    head = "2"*40
+    c.store.request = original
+    assert run()["files"][0]["status"] == "purged"
+    assert c.calls == ["trash","purge"]
+    assert len(c.checks)==2
+
+
+def test_whole_set_and_authority_loss(completed, monkeypatch):
+    from joinquant_sync import space, publication
+    from joinquant_sync.sync_pipeline import _research_remote_fingerprint
+    c = completed
+    proof = fixed.read(c.proof)
+    bundle = dict(status="done", metadata=dict(backtest_id="opaque"))
+    proof["history"]["facts"] = _research_remote_fingerprint(dict(bundle=bundle, attribution=c.content))
+    raw = json.dumps(bundle).encode()
+    sources = [c.name]
+    states = {c.name:c.store.result}
+    for n in range(2):
+        name = "jq_auto_exports/archive_sync_"+str(n)*32+".json"
+        owner = dict(path=name,size=len(raw),sha256=backup.digest(raw),ino=25+n,
+                     dev=1,space=c.owner["space"],ctime=4,mtime=2,allocated=4096)
+        space.keep_export(c.slot,c.folder,proof,owner,raw,c.content)
+        states[name] = dict(location="source",file=owner)
+        sources.append(name)
+    job = SimpleNamespace(out=c.tmp_path)
+    fixed.evidence(job.out/"sync-start.json",dict(token=c.token))
+    fixed.evidence(job.out/"research.json",dict(export=sources[1],export_owner=dict(path=sources[1])))
+    fixed.evidence(c.slot/(c.token+".sync.json"),dict(folder=str(c.folder),
+                   owned_exports=sources[2:],proof=fixed.fingerprint(proof)))
+    exports = publication.sync(job,c.profile,proof,c.tmp_path,c.folder,c.slot)
+    assert exports == sources[1:]
+    current = "1"*40
+    granted = True
+    monkeypatch.setattr(backup,"main_commit",lambda:current)
+    def verify(folder, exports):
+        assert [x["path"] for x in exports] == sources[1:]
+        return dict(c.verify(folder), files={space.export_copy(k):dict(
+                    sha256=backup.digest((folder/space.export_copy(k)).read_bytes()),size=1)
+                    for k in sources[1:]})
+    monkeypatch.setattr(backup,"verify",verify)
+    def request(source, op, expected=None):
+        nonlocal granted
+        if op != "inspect":
+            assert states[source] == expected
+            c.calls.append((source,op))
+            states[source] = dict(location="missing") if op=="purge" else dict(
+                location="trash",file=expected["file"],name=Path(source).name,info=dict(ino=4))
+            if len(c.calls)==2:
+                granted = False
+        return states[source]
+    c.store.request = request
+    def authority():
+        if not granted:
+            raise ValueError("revoked")
+    def clean():
+        return space.clean_run(c.profile,c.folder,proof,exports,current,authority=authority)
+    with pytest.raises(ValueError, match="revoked"):
+        clean()
+    assert len(c.calls)==2
+    granted = True
+    assert not clean()["confirmed"]
+    assert c.calls == [(source,op) for source in sources for op in ("trash","purge")]
+    assert len(c.checks)==2

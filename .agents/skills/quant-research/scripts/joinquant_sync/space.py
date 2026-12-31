@@ -143,9 +143,9 @@ class ExclusiveFiles:
         changing = action != "inspect"
         display = self.quota_display() if changing else None
         program += f"""
-_before = usage() if {changing!r} else None
+_before = usage({source!r}) if {changing!r} else None
 _item = operate({source!r}, {action!r}, {expected!r})
-print(json.dumps(dict(item=_item, before=_before, after=usage() if {changing!r} else None)))
+print(json.dumps(dict(item=_item, before=_before, after=usage({source!r}) if {changing!r} else None)))
 """
         result = self.frame.evaluate(_EXECUTE_JS, dict(code=program))
         if not result.get("ok"):
@@ -310,7 +310,7 @@ def transition(
         return dict(completed, measurement=saved(journal / (stage + "-usage.json")))
 
     window = getattr(store, "window", None)
-    proof = window(item) if window else backup.verify(folder, export=extra)
+    proof = window(item, check_head=not confirm) if window else backup.verify(folder, export=extra)
     cleanup.require_backup(proof)
     store.recheck()
     current = store.request(item["source"], "inspect")
@@ -339,13 +339,23 @@ def transition(
                 cleanup._record(evidence, proof)
         after = saved(ack)
         if after is None:
-            if stage != "trash" or current["location"] != "trash":
+            if window and current == pending["before"]:
+                check_item(item, current, "source" if stage == "trash" else "trash")
+                if window(item) != proof:
+                    raise ValueError("changed recovery approval")
+                after = store.request(item["source"], stage, current)
+                check_item(item, after, destination)
+                cleanup._record(ack, after)
+                if getattr(store, "measurement", None):
+                    cleanup._record(journal/(stage+"-usage.json"), store.measurement)
+            elif stage != "trash" or current["location"] != "trash":
                 raise ValueError("no acknowledgement; preserve and investigate")
-            check_item(item, current, "trash")
-            if current["file"]["mtime"] != pending["before"]["file"]["mtime"]:
-                raise ValueError("isolated content changed")
-            after = current
-            cleanup._record(ack, after)
+            else:
+                check_item(item, current, "trash")
+                if current["file"]["mtime"] != pending["before"]["file"]["mtime"]:
+                    raise ValueError("isolated content changed")
+                after = current
+                cleanup._record(ack, after)
         plan = pending
     else:
         check_item(item, current, "source" if stage == "trash" else "trash")
@@ -372,7 +382,7 @@ def transition(
             stage == "purge" and action == "clean" and confirm == parent
         ):
             raise ValueError("preview changed")
-        if not eligible_from_disk(folder, item, extra):
+        if not window and not eligible_from_disk(folder, item, extra):
             raise ValueError("local backup changed")
         if window and window(item) != proof:
             raise ValueError("backup changed before operation")
@@ -541,7 +551,7 @@ def owned_exports(slot, folder, proof):
     return sorted(names)
 
 
-def clean_run(profile, folder, proof, exports, commit):
+def clean_run(profile, folder, proof, exports, commit, *, authority):
     """Caller supplies the frozen sync+collection list and the approved merge commit."""
     account = proof["history"]["account"]
     slot = fixed.slot_path(profile, account, proof["baseline"]["project_id"])
@@ -550,12 +560,19 @@ def clean_run(profile, folder, proof, exports, commit):
         raise ValueError("exclusive completed run required")
     with archive.object_lock(slot), cleanup.connect(profile, account) as store:
         def inventory():
-            if sorted(exports) != owned_exports(slot, folder, proof):
+            authority()
+            if sorted(exports) != owned_exports(slot, folder, proof) or any(p.exists() for p in cleanup.paths(folder)):
                 raise ValueError("unconfirmed export set")
-            inspected = backup.inspect(folder)
-            return [eligible(slot, proof, folder, source, inspected=inspected) for source in [None, *exports]]
+            token = proof["token"]
+            paths = [slot/name for name in ("state.json", token+".json", token+".submit.json")]
+            paths.extend(root(slot,token)/Path(name).name/"owner.json" for name in exports)
+            if any(p.resolve() != p for p in paths):
+                raise ValueError("redirected evidence")
+            return [backup.digest(path.read_bytes()) for path in paths]
 
-        items = inventory()
+        frozen = inventory()
+        inspected = backup.inspect(folder)
+        items = [eligible(slot, proof, folder, source, inspected=inspected) for source in [None, *exports]]
         if len({(item["version"]["dev"], item["version"]["ino"]) for _, item, _ in items}) != len(items):
             raise ValueError("duplicate physical object")
         store.slot, store.proof = slot, proof
@@ -592,8 +609,17 @@ def clean_run(profile, folder, proof, exports, commit):
                 if (journal/"purge-intent.json").exists():
                     verified_stage(journal, item, "trash")
                     ack = saved(journal/"purge-ack.json")
-                    if not ack or current != ack or current["location"] != "missing":
+                    purge = saved(journal/"purge-intent.json")
+                    validate(purge, item)
+                    if (purge["parent"] != intent["confirm"] or purge["action"] != "clean"
+                            or purge["before"] != saved(journal/"trash-ack.json")
+                            or (current != purge["before"] if ack is None else
+                                current != ack or current["location"] != "missing")):
                         raise ValueError("unconfirmed purge")
+                elif current == intent["before"] and not saved(journal/"trash-ack.json"):
+                    check_item(item, current, "source")
+                    if current["file"]["ctime"] != item["version"]["ctime"]:
+                        raise ValueError("original changed after intent")
                 else:
                     check_item(item, current, "trash")
                     if current["file"]["mtime"] != intent["before"]["file"]["mtime"]:
@@ -607,8 +633,8 @@ def clean_run(profile, folder, proof, exports, commit):
             cleanup.require_backup(verified)
             if verified["commit"] != commit:
                 raise ValueError("merge revision changed")
-            def window(item):
-                if (inventory() != items or backup.main_commit() != commit
+            def window(item, *, check_head=True):
+                if (inventory() != frozen or (check_head and backup.main_commit() != commit)
                         or not any(approved == item for _, approved, _ in items)
                         or any((folder/name).resolve() != folder/name
                                or backup.digest((folder/name).read_bytes()) != meta["sha256"]
@@ -633,6 +659,8 @@ def clean_run(profile, folder, proof, exports, commit):
                     raise ValueError("unconfirmed move")
                 transition(*args, "purge", confirm, confirm)
 
+        if inventory() != frozen:
+            raise ValueError("cleanup records changed")
         results = []
         for journal, item, _ in items:
             verified_stage(journal, item, "trash")
@@ -643,10 +671,18 @@ def clean_run(profile, folder, proof, exports, commit):
             before, after = usage.get("before") or {}, usage.get("after") or {}
             delta = (before["allocated"] - after["allocated"] if before.get("allocated") is not None
                      and after.get("allocated") is not None else None)
+            move = saved(journal/"trash-usage.json") or {}
+            hashes = [(m.get(side) or {}).get("neighbors") for m in (move, usage) for side in ("before","after")]
+            size = receipt["allocated_before"]
             results.append(dict(source=item["source"], status=receipt["status"],
+                                neighbors=bool(all(hashes) and len(set(hashes))==1),
+                                released=bool(size and delta is not None and delta >= size),
+                                display_changed=(usage["display_before"] != usage["display_after"]
+                                    if usage.get("display_before") and usage.get("display_after") else None),
                                 observed_delta=delta,
                                 allocated=receipt["allocated_before"],
                                 trash=saved(journal/"trash-usage.json"),
                                 purge=saved(journal/"purge-usage.json")))
         return dict(files=results, downloads=int(verified is not None), commit=commit,
+                    confirmed=all(r["neighbors"] and r["released"] for r in results),
                     bytes=sum(x["size"] for x in verified["files"].values()) if verified else 0)

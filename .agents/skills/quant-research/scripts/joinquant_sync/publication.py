@@ -81,7 +81,9 @@ def publish(job, repo, args, folder, paths, branch, base):
     if tool.name != "pr_flow.py" or fingerprint(tool.read_text("utf8")) != scope["flow_sha"]:
         raise ValueError("PR tool changed")
     fixed.evidence(job.out/"publication.json", dict(branch=branch, head=head))
-    git(repo, "push", "--set-upstream", "origin", head+":refs/heads/"+branch)
+    git(repo, "push", "--set-upstream", "origin", "refs/heads/"+branch+":refs/heads/"+branch)
+    if git(repo, "rev-parse", "@{upstream}") != head:
+        raise ValueError("publication tracking changed")
     guard()
     result = subprocess.run([sys.executable, str(tool), "complete", "--project", str(repo),
         "--summary", "归档独立回测 " + folder.name, "--scope", "仅本场归档和临时导出原件 "+rel],
@@ -95,21 +97,40 @@ def publish(job, repo, args, folder, paths, branch, base):
     fixed.evidence(job.out/"merged.json", dict(commit=matches[0], branch=branch, head=head))
 
 
-def sync(job, profile, proof, repo, folder):
+def recover_merge(job, repo, folder, branch):
+    # The PR tool leaves this dedicated worktree detached on the merged tree.
+    publication = read(job.out/"publication.json")
+    head = publication["head"]
+    rel = backup.relative(folder)
+    if (publication["branch"] != branch or not re.fullmatch("[a-f0-9]{40}", head)
+            or git(repo, "status", "--porcelain") or git(repo, "branch", "--show-current")
+            or git(repo, "rev-parse", head+":"+rel) != git(repo,"rev-parse","HEAD:"+rel)):
+        raise ValueError("unconfirmed detached merge")
+    git(repo, "fetch", "origin", "main")
+    git(repo, "merge-base", "--is-ancestor", "HEAD", "FETCH_HEAD")
+    fixed.evidence(job.out/"merged.json", dict(publication, commit=git(repo,"rev-parse","HEAD")))
+
+
+def sync(job, profile, proof, repo, folder, slot):
     from .trial import open_authenticated_context
     from .sync_pipeline import sync_selected_backtest
     path = job.out/"sync.json"
     if not path.exists():
         marker = job.out/"sync-start.json"
+        receipt = slot/(proof["token"]+".sync.json")
         if marker.exists():
-            raise ValueError("unresolved sync exports; inspect original request")
-        with open_authenticated_context(profile, headless=True) as context:
-            fixed.evidence(marker, dict(token=proof["token"]))
-            result = sync_selected_backtest(context.pages[0], repo, proof["target"],
-                proof["receipt"], execution=job.out/"execution.json", slot_profile=profile)
-        if (result["status"] not in ("committed","unchanged")
-                or result["strategy_id"] != proof["baseline"]["project_id"]
-                or str(result["backtest_id"]) != folder.name or not result.get("owned_exports")):
+            if read(marker) != dict(token=proof["token"]) or not receipt.is_file():
+                raise ValueError("unresolved sync exports; inspect original request")
+        else:
+            with open_authenticated_context(profile, headless=True) as context:
+                fixed.evidence(marker, dict(token=proof["token"]))
+                result = sync_selected_backtest(context.pages[0], repo, proof["target"],
+                    proof["receipt"], execution=job.out/"execution.json", slot_profile=profile)
+            if result["status"] not in ("committed","unchanged"):
+                raise ValueError("sync incomplete")
+        result = read(receipt)
+        if (result["proof"] != fingerprint(proof) or result["folder"] != str(folder)
+                or not result["owned_exports"]):
             raise ValueError("sync or export ownership incomplete")
         captured = read(job.out/"research.json")
         if captured["export_owner"]["path"] != captured["export"]:
@@ -150,9 +171,12 @@ def archive_run(job, args, profile, proof):
     branch = "archive/"+token
     merged = job.out/"merged.json"
     with object_lock(repo/".local"/"joinquant-sync"/"publication"):
+        if (args.public_backup and not merged.exists() and (job.out/"publication.json").exists()
+                and not git(repo,"branch","--show-current")):
+            recover_merge(job, repo, folder, branch)
         if args.public_backup and not merged.exists():
             base = start_branch(job, repo, branch, folder)
-        exports = sync(job, profile(), proof, repo, folder)
+        exports = sync(job, profile(), proof, repo, folder, slot)
         state = read(slot/"state.json")
         if state["pending"] == token:
             stage(job, args, profile, "finish")
@@ -174,9 +198,37 @@ def archive_run(job, args, profile, proof):
         if published != dict(read(job.out/"publication.json"), commit=published["commit"]):
             raise ValueError("publication record changed")
         job.log(merged=published["commit"], seconds=time.monotonic()-started)
+        inputs = [job.out/name for name in ("plan.json", "public-files.json", "merged.json",
+                  "publication.json", "archived.json", "execution.json", "sync.json", "research.json",
+                  "submit-intent.json", "compile-intent.json")]
+        inputs.extend(slot/(token+"."+name+".json") for name in (
+            "submit", "compile", "preview", "experiment", "sync", "collected"))
+        def stamps():
+            return [backup.digest(file.read_bytes()) for file in inputs]
+        frozen = stamps()
+        def authority():
+            if (stamps() != frozen or read(slot/(token+".preview.json")) != permit
+                    or read(slot/(token+".experiment.json")) != permit
+                    or read(slot/(token+".sync.json"))["proof"] != fingerprint(proof)
+                    or read(slot/(token+".collected.json")) != fingerprint(proof)
+                    or sorted(exports) != sorted([read(job.out/"research.json")["export"],
+                       *read(slot/(token+".sync.json"))["owned_exports"]])):
+                raise ValueError("authorization or records changed")
+            validate_submission(SimpleNamespace(slot=slot, token=token, out=job.out,
+                                compile_intent=slot/(token+".compile.json")), submission)
+        authority()
+        current = backup.main_commit()
+        if current != published["commit"]:
+            job.log(rechecking=current, reason="main advanced since publication")
         if not args.exclusive_clean:
-            job.log(paused="exclusive cleanup not authorized")
+            owners = [space.eligible(slot, proof, folder, name)[2] for name in exports]
+            verified = backup.verify(folder, exports=owners)
+            if verified["commit"] != current:
+                raise ValueError("main changed during restore")
+            job.log(verified=current, downloads=1, paused="exclusive cleanup not authorized")
             return
         started = time.monotonic()
-        summary = space.clean_run(profile(), folder, proof, exports, published["commit"])
-        job.log(cleaned=summary, seconds=time.monotonic()-started)
+        summary = space.clean_run(profile(), folder, proof, exports, current, authority=authority)
+        job.log(cleanup=summary, seconds=time.monotonic()-started)
+        if not summary["confirmed"]:
+            raise ValueError("file receipts complete, capacity or neighbor evidence incomplete")

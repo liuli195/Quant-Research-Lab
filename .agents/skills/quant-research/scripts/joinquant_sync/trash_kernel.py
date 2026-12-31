@@ -107,13 +107,19 @@ def operate(source, action, expected):
     return inspect()
 
 
-def usage():
+def usage(source=None):
     """Observe allocation independently of path disappearance. Never return user names."""
 
     def fail(error):
         raise error
 
     count = size = blocks = 0
+    home = os.path.expanduser("~")
+    trash = os.path.join(home, ".local", "share", "Trash")
+    watched = {home, os.path.join(home, "jq_auto_exports"),
+               os.path.join(trash, "files"), os.path.join(trash, "info")}
+    skip = os.path.basename(source or "")
+    neighbors = []
     try:
         for root, _, names in os.walk(
             os.path.expanduser("~"), onerror=fail, followlinks=False
@@ -121,6 +127,8 @@ def usage():
             for name in names:
                 entry = os.lstat(os.path.join(root, name))
                 if stat.S_ISREG(entry.st_mode):
+                    if root in watched and name not in (skip, skip+".trashinfo"):
+                        neighbors.append((root,name,entry.st_ino,entry.st_size,entry.st_ctime_ns))
                     count += 1
                     size += entry.st_size
                     if blocks is not None and hasattr(entry, "st_blocks"):
@@ -129,4 +137,5 @@ def usage():
                         blocks = None
     except OSError:
         return None
-    return dict(count=count, bytes=size, allocated=blocks)
+    return dict(count=count, bytes=size, allocated=blocks,
+                neighbors=hashlib.sha256(repr(sorted(neighbors)).encode()).hexdigest())

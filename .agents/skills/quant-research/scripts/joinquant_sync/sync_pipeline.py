@@ -1821,7 +1821,10 @@ def sync_selected_backtest(
                 for sample in retained:
                     keep_export(slot, folder, proof, sample["export_owner"],
                                 sample["raw"], sample["attribution"])
-                result["owned_exports"] = [sample["export_owner"]["path"] for sample in retained]
+                if proof.get("experiment"):
+                    fixed.evidence(slot/(proof["token"]+".sync.json"), dict(
+                        proof=fixed.fingerprint(proof), folder=str(folder),
+                        owned_exports=[sample["export_owner"]["path"] for sample in retained]))
         return result
 
 
