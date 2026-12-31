@@ -12,6 +12,8 @@ from types import SimpleNamespace as NS
 import pandas as pd
 from pytest import MonkeyPatch
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / ".agents/skills/quant-research"))
+from scripts.joinquant_sync.shared_log import restore_daily
 from test_deploy import Platform
 
 root = Path(os.environ.get("EQUITY_EVIDENCE", ".local/eq05v2"))
@@ -225,7 +227,6 @@ def verify_evidence(directory, label, sim):
     """Existing reader, independent clock and independent original audit stream."""
     import hashlib
     import json
-    from scripts.joinquant_sync.shared_log import restore_daily
 
     name = "-sim" if sim else "-full"
 
@@ -262,6 +263,7 @@ def verify_evidence(directory, label, sim):
             assert trace["version"] == expected
             checks.append(trace)
     assert len(checks) == 1443 and old == current
+    decisions = len(checks)
     if not sim:
         checks.append(end["equity_check"])
     assert sum(v["reads"] for v in checks) == int(not sim)
@@ -278,7 +280,8 @@ def verify_evidence(directory, label, sim):
     assert count == old_count
     assert len([v for v in timeline if v[1] == "order"]) == 294
     return dict(
-        decisions=len(checks),
+        decisions=decisions,
+        terminal_checks=len(checks)-decisions,
         events=len(current),
         requests=len(actual),
         empty=sum(v[5] == 0 for v in actual),
@@ -406,6 +409,7 @@ def run(source, sim, label):
             singles[int(label.split("x")[-1])] if label.startswith("omit") else None
         )
         sent = []
+        delivered_cases = []
         deliveries = delivery_cases() if label.startswith("hints") else {}
         if deliveries:
             baseline = json.loads(baseline_file(sim).read_bytes())
@@ -426,6 +430,7 @@ def run(source, sim, label):
             for mode, e in deliveries.get(day, []):
                 mark = len(seen)
                 notice_branch(h, day, e, baseline[len(results)])
+                delivered_cases.append((singles.index(e), mode))
                 del seen[mark:]
             if skipped:
                 for e in singles:
@@ -495,9 +500,13 @@ def run(source, sim, label):
                     assert_cycle(calls_on(h, day, phase), facts["pool"], day)
         assert len(h.orders) == 294
         elapsed = time.perf_counter() - started
+        if deliveries:
+            required = {(i, k) for i in range(10) for k in ("on_time","late1","late3","late5","after_pay")}
+            assert len(delivered_cases) == len(required) and set(delivered_cases) == required
         check_reference(results, sim, label)
         if label != "old":
             proof = verify_evidence(root, label, sim)
+            proof["notice_cases"] = delivered_cases
             proof.update(seconds=elapsed, measured=h.g.timings, writes=len(h.writes))
             with target.with_suffix(".proof").open("x", encoding="utf8") as out:
                 json.dump(proof, out)
