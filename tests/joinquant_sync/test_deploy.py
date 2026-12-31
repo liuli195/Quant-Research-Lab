@@ -168,7 +168,7 @@ def test_missing_rules_and_mixed_plan(tmp_path):
 
 
 class Platform:
-    def __init__(self, home, file, monkeypatch, end="2023-12-29", next_day="2024-01-02",days=None):
+    def __init__(self, home, file, monkeypatch, end="2023-12-29", next_day="2024-01-02",days=None, *, simulation=False, files=None):
         import runpy
         import pandas as pd
         from types import SimpleNamespace as NS
@@ -176,7 +176,9 @@ class Platform:
         self.days = days or list(pd.bdate_range(end=end,periods=136).date)
         self.future = [pd.Timestamp(next_day).date()]
         self.g, self.callbacks, self.orders, self.messages = NS(), {}, {}, []
-        self.context = NS(run_params=NS(type="full_backtest"),
+        self.reads, self.writes = [], []
+        self.files = files
+        self.context = NS(run_params=NS(type="sim_trade" if simulation else "full_backtest"),
                           portfolio=NS(cash=2150000.,available_cash=2150000.,total_value=2150000.,positions={}))
         self.log = ""
         self.trades = {}
@@ -197,13 +199,14 @@ class Platform:
         class Query:
             def __init__(self,table,*args): self.table,self.args=table,args
             def filter(self,*criteria): self.criteria=criteria;return self
-            def limit(self,n): return self
+            def limit(self,n): self.maximum=n;return self
         def read(q):
             codes,cutoff,start=q.criteria
             assert cutoff<=str(self.context.current_dt.date()) and codes and start
             kind=q.table.kind
             pub="pub_date" if kind=="fund" else "implementation_pub_date"
             rows=[row for row in self.events[kind] if row["code"] in codes and start<=row[pub]<cutoff]
+            rows=rows[:q.maximum]
             self.queries.append((kind,bool(q.args),start,cutoff,len(rows)))
             if q.args:
                 rows=[dict(id=r["id"],unchanged=int(q.args[-1].fn(r)),**{pub:r[pub]}) for r in rows]
@@ -222,13 +225,27 @@ class Platform:
                                                             for s in self.g.cfg.codes},
             order=self.order,get_trades=lambda:self.trades,get_orders=lambda:{o.order_id:o for o in self.orders.values() if o.add_time.date()==self.context.current_dt.date()},log=NS(info=self.messages.append,warning=self.messages.append),
             set_order_cost=lambda *a,**k:None, OrderCost=dict,set_slippage=lambda *a,**k:None,PriceRelatedSlippage=float,
-            read_file=lambda path:self.log,write_file=self.write)
+            read_file=self.read,write_file=self.write)
         self.app = runpy.run_path(str(file),init_globals=self.api)
+        self.log_path = self.app["JQ_AUTO_AUDIT_PATH"]
+        if simulation:
+            self.log_path = "jq93simoffline.jsonl"
+            init = self.app["initialize"].__globals__
+            assert init["NOTIFY"] is False
+            init.update(JQ_LIVE_LOG=self.log_path, JQ_LIVE_OWNER="offline",
+                        JQ_ORIGINAL_START=end)
         self.app["initialize"](self.context)
+
+    def read(self, path):
+        self.reads.append(path)
+        if path == self.log_path or self.files is None:
+            return self.log
+        return self.files[path]
 
 
     def write(self,path,line,append):
-        assert append and path==self.app["JQ_AUTO_AUDIT_PATH"]
+        assert append and path==self.log_path
+        self.writes.append((path,len(line.encode("utf8"))))
         self.log += line
 
     def order(self,symbol,qty):
