@@ -160,7 +160,7 @@ def bind_created(job, page, rows):
     rename_created(job, page, before, original)
 
 
-def rename_created(job, page, before, original):
+def rename_created(job, page, before, original, reopened=None):
     title = page.get_by_text(job.name, exact=True).filter(visible=True)
     if title.count() != 1:
         raise ValueError("ambiguous strategy title")
@@ -173,7 +173,7 @@ def rename_created(job, page, before, original):
     page.get_by_text(job.requested, exact=True).filter(visible=True).wait_for()
     job.name = job.requested
     job.guard(page)
-    confirm_created(job, page, before, original)
+    confirm_created(job, page, before, original, reopened)
 
 
 def recover_creation(job, page, rows):
@@ -206,14 +206,40 @@ def recover_creation(job, page, rows):
     if not run_stage.approved(job, report):
         return
     job.name = old
+    current = reopen_created(job, page, row, original)
+    rename_created(job, page, before, original, current)
+
+
+def created_form(original, fresh, day):
+    if fresh == original:
+        return original
+    # New-editor placeholder versus the rolling six months on independent open.
+    settings = original["settings"]
+    def first(months):
+        year, month = divmod(day.month - 1 - months, 12)
+        return day.replace(year=day.year + year, month=month + 1, day=1).isoformat()
+
+    if (settings.get("start_date") != "2019-01-01" or settings.get("end_date") != "2019-06-30"
+            or fresh != dict(original, settings=dict(settings, start_date=first(7), end_date=first(1)))):
+        raise ValueError("new editor content changed")
+    return fresh
+
+
+def reopen_created(job, page, row, original):
+    from .run_stage import today
     job.open_editor(page, row)
     editor.stable_editor(page)
-    if editor.read_form(page) != original:
-        raise ValueError("creation template changed")
-    rename_created(job, page, before, original)
+    current = created_form(original, editor.read_form(page), today())
+    if current != original:
+        job.open_editor(page, row)
+        editor.stable_editor(page)
+        if editor.read_form(page) != current:
+            raise ValueError("unstable new editor content")
+        job.log(initial_dates=original["settings"], reopened_dates=current["settings"])
+    return current
 
 
-def confirm_created(job, page, before, original):
+def confirm_created(job, page, before, original, reopened=None):
     probe = page.context.new_page()
     try:
         current = job.listing(probe)
@@ -221,22 +247,21 @@ def confirm_created(job, page, before, original):
         if (renamed["counts"] != ["0", "0"]
                 or inventory(current, job.name) != inventory(before)):
             raise ValueError("rename changed inventory")
-        job.open_editor(probe, renamed)
-        job.guard(probe)
-        editor.stable_editor(probe)
-        if editor.read_form(probe) != original:
-            raise ValueError("new editor content changed")
+        current_form = reopen_created(job, probe, renamed, original)
+        if reopened is not None and current_form != reopened:
+            raise ValueError("new editor content changed across rename")
     finally:
         probe.close()
     job.reservation.parent.mkdir(exist_ok=True)
     fixed.evidence(job.reservation, dict(token=job.token))
     state = dict(name=job.name, pending=job.token, anchor=None, previous=None,
-                 known_ids=[], history=[], defaults=original["settings"])
+                 known_ids=[], history=[], defaults=current_form["settings"])
     if getattr(job, "state", None) and job.state != state:
         raise ValueError("creation state changed")
     fixed.checkpoint(job, state)
     fixed.evidence(job.out / "binding.json", dict(name=job.name, fixed=job.slot.name,
-                   identity=fingerprint([job.token, job.name]), template=fingerprint(original)))
+                   identity=fingerprint([job.token, job.name]), template=fingerprint(original),
+                   **({"reopened": fingerprint(current_form)} if current_form != original else {})))
     job.log(bound=job.name, history_count=0)
 
 

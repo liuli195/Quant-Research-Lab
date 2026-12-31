@@ -2,6 +2,8 @@
 import json
 import shutil
 
+import pytest
+
 from test_deploy import ROOT, LOCAL, cli, setup_project
 
 
@@ -235,7 +237,8 @@ def test_resume_experiment_preserves_stage_identity(tmp_path, monkeypatch):
         flow.advance(job, args, profile)
 
 
-def test_first_editor_binding_checks_original_and_new_name(tmp_path, monkeypatch):
+@pytest.mark.parametrize("rolling", [True, False])
+def test_first_editor_binding_checks_original_and_new_name(tmp_path, monkeypatch, rolling):
     from unittest.mock import Mock
     from joinquant_sync import experiment as flow, fixed, trial
     from joinquant_sync.rehearsal import read
@@ -259,7 +262,15 @@ def test_first_editor_binding_checks_original_and_new_name(tmp_path, monkeypatch
     monkeypatch.setattr(job, "guard", lambda p:None)
     monkeypatch.setattr(job, "open_editor", lambda *a:None)
     monkeypatch.setattr(flow.editor, "stable_editor", lambda p:None)
-    monkeypatch.setattr(flow.editor, "read_form", lambda p:template)
+    from datetime import date
+    from joinquant_sync import run_stage
+    monkeypatch.setattr(run_stage, "today", lambda: date(2027,1,1))
+    fresh = template
+    if rolling:
+        template["settings"].update(start_date="2019-01-01", end_date="2019-06-30")
+        fresh = dict(template, settings=dict(template["settings"], start_date="2026-06-01", end_date="2026-12-01"))
+    forms = iter([template])
+    monkeypatch.setattr(flow.editor, "read_form", lambda p:next(forms, fresh))
     dismiss = Mock()
     monkeypatch.setattr(flow.editor, "dismiss_quota_notice", dismiss)
     flow.bind_created(job, page, [prior, added])
@@ -268,6 +279,7 @@ def test_first_editor_binding_checks_original_and_new_name(tmp_path, monkeypatch
     assert read(job.slot/"created.json")["row"] == added
     assert read(tmp_path/"binding.json")["name"] == job.requested
     assert read(tmp_path/"template.json") == template
+    assert job.editor_template() == fresh
     assert job.state["history"] == [] and job.state["anchor"] is None
     fixed.evidence(job.slot/"creation.json", dict(token="token", target=job.name,
                    before=fixed.fingerprint([prior]), time=1))
@@ -297,6 +309,17 @@ def test_first_editor_binding_checks_original_and_new_name(tmp_path, monkeypatch
     flow.recover_creation(job, page, [prior, added])
     assert page.locator.return_value.press.call_count == 2
     assert read(tmp_path/"binding.json")["name"] == job.requested
+    assert job.editor_template() == fresh
+    if rolling:
+        forms = iter([template])
+        with pytest.raises(ValueError, match="across rename"):
+            flow.confirm_created(job, page, [prior], template, fresh)
+        job.state["defaults"] = {}
+        with pytest.raises(ValueError, match="wrong reopened"):
+            job.editor_template()
+        forms = iter([fresh, template])
+        with pytest.raises(ValueError, match="unstable"):
+            flow.reopen_created(job, page, added, template)
     for path in [job.slot/"created.json", tmp_path/"template.json",tmp_path/"binding.json",job.reservation]:
         path.unlink()
     job.state = None
@@ -434,3 +457,24 @@ def test_experiment_backup_authority_is_explicit(tmp_path):
             tmp_path/"selection.json", "--target", "【测试】sample", "--new-position",
             "--exclusive-clean", status=2)
     assert "public backup" in result["reason"]
+
+
+def test_initial_dates_only_on_new_template():
+    import pytest
+    from datetime import date
+    from joinquant_sync.experiment import created_form
+    old = dict(code="original", settings=dict(start_date="2019-01-01", end_date="2019-06-30",
+               capital="100000", frequency="day", py_version="3"))
+    for day, start, end in [(date(2027,1,1),"2026-06-01","2026-12-01"),
+                            (date(2026,12,31),"2026-05-01","2026-11-01")]:
+        fresh = dict(old, settings=dict(old["settings"], start_date=start, end_date=end))
+        assert created_form(old, fresh, day) == fresh
+        assert created_form(old, old, day) == old
+        for change in [dict(start_date="2026-04-01"),dict(end_date="2026-12-02"),
+                       dict(capital="50000"),dict(frequency="minute"),dict(py_version="2")]:
+            with pytest.raises(ValueError, match="content changed"):
+                created_form(old, dict(fresh, settings=dict(fresh["settings"], **change)), day)
+        with pytest.raises(ValueError, match="content changed"):
+            created_form(old, dict(fresh, code="different"), day)
+        with pytest.raises(ValueError, match="content changed"):
+            created_form(fresh, old, day)

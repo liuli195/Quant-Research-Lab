@@ -589,7 +589,7 @@ class Trial:
         if (
             op == "upload"
             and not (self.out / "upload.json").exists()
-            and doc != read(self.out / "template.json")
+            and doc != self.editor_template()
         ):
             raise ValueError("editor changed")
         if op == "upload" and not run_stage.authorize_upload(self, page):
@@ -597,7 +597,7 @@ class Trial:
         self.snapshot = history
         self.saved_settings = doc["settings"]
         if op in ("compile","compile-status","compile-close","submit"):
-            allowed = [self.form["settings"], read(self.out/"template.json")["settings"]]
+            allowed = [self.form["settings"], self.editor_template()["settings"]]
             if self.compile_intent.exists():
                 allowed.append(read(self.compile_intent)["report"]["settings"])
             if (doc["code"] != self.form["code"] or doc["settings"] not in allowed
@@ -631,7 +631,7 @@ class Trial:
                 editor.stable_editor(probe)
                 if verify_upload and fresh["code"] == self.form["code"] and fresh != self.form:
                     # Only a known default may be restored on the independent page.
-                    if fresh["settings"] != read(self.out/"template.json")["settings"]:
+                    if fresh["settings"] != self.editor_template()["settings"]:
                         raise ValueError("independent settings changed")
                     fresh = editor.restore_settings(probe, None, self.guard, self.form)
             finally:
@@ -650,7 +650,7 @@ class Trial:
         if hasattr(self,"saved_settings"):
             settings.append(self.saved_settings)
         if expected is None:
-            settings.append(read(self.out / "template.json")["settings"])
+            settings.append(self.editor_template()["settings"])
         editor.stable_editor(page)
         if (
             fresh["code"] != expected_form["code"]
@@ -693,13 +693,26 @@ class Trial:
         if op == "inspect":
             self.log(
                 template_matches=doc["code"]
-                == read(self.out / "template.json")["code"],
+                == self.editor_template()["code"],
                 source_matches=doc["code"] == self.form["code"],
             )
             return
         if op != "upload":
             return self.write_trial(page, op, doc)
         self.upload_and_verify(page, doc)
+
+    def editor_template(self):
+        original = read(self.out / "template.json")
+        binding = self.out / "binding.json"
+        proof = read(binding) if binding.exists() else {}
+        if "reopened" not in proof:
+            return original
+        current = dict(original, settings=self.state["defaults"])
+        created = read(self.slot / "created.json")
+        if (created["token"] != self.token or created["template"] != fingerprint(original)
+                or fingerprint(current) != proof["reopened"]):
+            raise ValueError("wrong reopened template")
+        return current
 
     def upload_and_verify(self, page, doc):
         recovering = (self.out / "upload.json").exists()
@@ -716,12 +729,12 @@ class Trial:
                 if requests:
                     raise ValueError("unexpected_save_request")
                 if doc != expected:
-                    if doc["settings"] != read(self.out/"template.json")["settings"]:
+                    if doc["settings"] != self.editor_template()["settings"]:
                         raise ValueError("saved settings changed")
                     editor.restore_settings(page, None, self.guard, expected)
                 saved = None
             else:
-                if doc["settings"] != read(self.out/"template.json")["settings"]:
+                if doc["settings"] != self.editor_template()["settings"]:
                     raise ValueError("saved settings changed")
                 saved = self.write_trial(page, "upload", doc, requests)
             actual = editor.inspect(page, None, self.guard)
@@ -792,7 +805,7 @@ class Trial:
         if op=="upload":
             self.check_upload_logs(page, doc, create=True)
         if op == "upload":
-            if doc["code"] != read(self.out / "template.json")["code"]:
+            if doc["code"] != self.editor_template()["code"]:
                 raise ValueError("unexpected_template")
             if self.slot:
                 self.recheck_slot(page,doc)
