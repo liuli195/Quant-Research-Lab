@@ -147,10 +147,16 @@ def renewal(job, key, approval, stage):
     return saved
 
 
+def remaining_permission(stage, previous, renewed):
+    if stage == "submit" and previous.get("allow_paid"):
+        return previous
+    return renewed
+
+
 def verify_stage(job, record, approval, original):
     if record.get("renewed_from"):
         source = renewal(job, record["renewed_from"], approval, record["stage"])
-        original = source["report"]
+        original = remaining_permission(record["stage"], original, source["report"])
     if record.get("expired") or (record.get("allow_paid") and not original.get("allow_paid")):
         verify_supplement(job, record, approval)
 
@@ -211,8 +217,7 @@ def stage_budget(job, page, settings, review=None):
                 report["renewed_from"] = key
                 if args.approve == key:
                     args.approve = approval
-                if stage != "submit" or not compiled.get("allow_paid"):
-                    permission = saved["report"]
+                permission = remaining_permission(stage, permission, saved["report"])
         if "renewed_from" not in report:
             report.update(expired=True, remaining_stages=stages[stages.index(stage):])
             return report

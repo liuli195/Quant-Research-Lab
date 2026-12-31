@@ -333,7 +333,11 @@ def test_expired_approval_covers_remaining_operations(tmp_path, monkeypatch):
     usage = dict(remaining=30, used=30, limit=60)
     monkeypatch.setattr(stage.editor, "quota", lambda p:usage)
     monkeypatch.setattr(stage.editor, "confirm_free", lambda p:dict(quota=usage))
-    for start in ("upload","compile"):
+    monkeypatch.setattr(stage.editor, "overrun_rate", lambda p:[1,2])
+    for start, supplement in (("upload",False),("compile",False),("upload",True)):
+        usage.update(remaining=30, used=30)
+        tmp_path = tmp_path/"next"
+        tmp_path.mkdir()
         logs = []
         args = SimpleNamespace(operation="upload", run=start, allow_paid=False,
             estimate_minutes=1, compile_minutes=.1, basis="real", max_seconds=5, approve=None)
@@ -362,11 +366,24 @@ def test_expired_approval_covers_remaining_operations(tmp_path, monkeypatch):
         assert approved["additional_approval"] == key
         del job.quote_key
         args.approve = key
+        if supplement:
+            usage.update(remaining=0, used=60)
+            args.allow_paid = True
+            args.approve = None
+            assert perform("compile") is None
+            args.approve = logs[-1]["approval"]
         compiled = perform("compile") if start == "upload" else approved
-        fixed.evidence(job.compile_intent, dict(report=compiled, approval=original))
+        if supplement:
+            del job.quote_key
+            args.allow_paid = False
+        job.out = tmp_path
+        for file in (job.compile_intent, tmp_path/"compile-intent.json"):
+            fixed.evidence(file, dict(report=compiled, approval=original, builds=0))
         job.build_count = 1
         args.approve = None
-        assert perform("submit")["renewed_from"] == key
+        formal = perform("submit")
+        assert formal["renewed_from"] == key
+        stage.validate_submission(job, dict(report=formal, approval=original))
         (tmp_path/(start+"."+key+".renewed.json")).unlink()
         now[0] += 620
         with pytest.raises(ValueError, match="renewal|supplement"):
