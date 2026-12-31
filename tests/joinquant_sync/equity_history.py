@@ -94,8 +94,17 @@ def check_reference(results, sim, label):
             )
 
 
-class RestrictedArchive(list):
+class RestrictedArchive:
     """Shield rows beyond the external announcement cut, including discarded reads."""
+
+    def __init__(self, rows):
+        self.__rows = rows
+
+    def __copy__(self):
+        raise AssertionError("archive copy forbidden")
+
+    def __deepcopy__(self, memo):
+        raise AssertionError("archive copy forbidden")
 
     def __len__(self):
         raise AssertionError("archive size forbidden")
@@ -115,7 +124,7 @@ class RestrictedArchive(list):
             and index.stop is not None
             and 0 <= index.stop <= ceiling
         )
-        return super().__getitem__(index)
+        return self.__rows[index]
 
 
 def run(source, sim, label):
@@ -174,7 +183,10 @@ def run(source, sim, label):
                         archive.host = h
                         h.g.equity_archive = archive
                         day = dates[start - 1]
-                        for probe in (len, iter):
+                        import copy
+
+                        assert not hasattr(archive, "copy")
+                        for probe in (len, iter, copy.copy, copy.deepcopy):
                             try:
                                 probe(archive)
                             except AssertionError:
