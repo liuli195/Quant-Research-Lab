@@ -101,18 +101,19 @@ def test_old_query_evidence(product004, monkeypatch):
 def noon_versions(change):
     # 昨日公告今天午间补录，登记在今天收盘；明日才可用的更正不倒填。
     early = None if change == "add" else 8
-    close = dict(add=8, correct=4, cancel=None, overnight=8)[change]
-    return early, close, 4 if change == "overnight" else close
+    close = dict(add=8, correct=4, cancel=None, overnight=8, revoke=8)[change]
+    return early, close, {"overnight": 4, "revoke": None}.get(change, close)
 
 
 def test_noon_oracle():
     for change, claim in zip(
-        ("add", "correct", "cancel", "overnight"), (199.2, 99.6, 0, 199.2)
+        ("add", "correct", "cancel", "overnight", "revoke"),
+        (199.2, 99.6, 0, 199.2, 199.2),
     ):
         early, close, next_open = noon_versions(change)
         assert early == (None if change == "add" else 8)
         assert 24900 * (close or 0) / 1000 == claim
-        assert (close != next_open) == (change == "overnight")
+        assert (close != next_open) == (change in ("overnight", "revoke"))
     # 峰值100万，除息后未加应收时919900，8%临界在920000。
     assert 919900 + 99.6 < 920000 < 919900 + 199.2
 
@@ -132,7 +133,8 @@ def scenario(kind, owner, notice, phase):
         duplicate=(0, 0),
         reversed=(1, 0),
     )[notice]
-    return qty, tuple(v * unit for v in qty), deliveries, phase
+    check = dict(daily=4, preview=5, weekly=8, maturity=4, exit=4, recovery=10)[phase]
+    return qty, tuple(v * unit for v in qty), deliveries, check
 
 
 def cases():
@@ -160,7 +162,29 @@ def verify_trace(expected, observed):
 def test_oracle_rejects_mutations():
     assert len(set(cases())) == 672
     for case in cases():
-        scenario(*case)
+        qty, amount, sent, check = scenario(*case)
+        kind, owner, notice, phase = case
+        assert (
+            sum(qty) == {"empty": 0, "ordinary": 200, "credit": 400, "both": 600}[owner]
+        )
+        assert sum(amount) == pytest.approx(
+            sum(qty)
+            / 200
+            * {"stock": 0.8, "fund": 0.08, "split": 400, "merge": 100}[kind]
+        )
+        assert (
+            sent
+            == {
+                "on_time": (0,),
+                "missing": (),
+                "late1": (1,),
+                "late3": (3,),
+                "late5": (5,),
+                "duplicate": (0, 0),
+                "reversed": (1, 0),
+            }[notice]
+        )
+        assert check in (4, 5, 8, 10)
     expected = [
         dict(
             day="2024-10-25",
