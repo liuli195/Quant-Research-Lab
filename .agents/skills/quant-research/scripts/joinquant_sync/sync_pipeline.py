@@ -1794,6 +1794,7 @@ def sync_selected_backtest(
     attribution_path: str = "",
     execution: Path | None = None,
     slot_profile: Path | None = None,
+    initial_experiment: bool = False,
 ) -> dict[str, object]:
     from contextlib import ExitStack
 
@@ -1810,6 +1811,9 @@ def sync_selected_backtest(
                 locks.enter_context(object_lock(slot))
                 owners = fixed.LinkOwners(slot)
             locks.enter_context(object_lock(fixed.observations_root(repository)))
+        if initial_experiment and (not owners or not proof.get("experiment")
+                or (slot/(proof["token"]+".sync.json")).exists()):
+            raise IntegrityError("initial synchronization already recorded or unauthorized")
         retained = []
         result = _sync_backtest(page,repository,strategy_name,target_selector,attribution_path,
                                 proof,owners,retained)
@@ -1818,10 +1822,15 @@ def sync_selected_backtest(
             if retained and result["status"] in ("committed", "unchanged"):
                 from .space import keep_export
                 folder = repository / "joinquant/strategies" / result["strategy_id"] / "backtests" / str(result["backtest_id"])
+                destination = slot
+                if proof.get("experiment") and not initial_experiment:
+                    # A later read has its own original exports, never extend a sealed cleanup set.
+                    destination = slot/"resync"/proof["token"]
+                    folder = destination
                 for sample in retained:
-                    keep_export(slot, folder, proof, sample["export_owner"],
+                    keep_export(destination, folder, proof, sample["export_owner"],
                                 sample["raw"], sample["attribution"])
-                if proof.get("experiment"):
+                if initial_experiment:
                     fixed.evidence(slot/(proof["token"]+".sync.json"), dict(
                         proof=fixed.fingerprint(proof), folder=str(folder),
                         owned_exports=[sample["export_owner"]["path"] for sample in retained]))

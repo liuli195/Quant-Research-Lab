@@ -725,3 +725,29 @@ def test_whole_set_and_authority_loss(completed, monkeypatch):
     assert not clean()["confirmed"]
     assert c.calls == [(source,op) for source in sources for op in ("trash","purge")]
     assert len(c.checks)==2
+
+
+def test_resync_preserves_first_export_set(completed, monkeypatch):
+    from joinquant_sync import space, sync_pipeline as pipeline
+    c = completed
+    proof = fixed.read(c.proof)
+    bundle = dict(status="done", metadata=dict(backtest_id="opaque"))
+    proof["history"]["facts"] = pipeline._research_remote_fingerprint(dict(bundle=bundle, attribution=c.content))
+    proof["experiment"] = "bound"
+    fixed.atomic_save(c.proof,proof)
+    names = []
+    def fetch(*args):
+        raw = json.dumps(bundle).encode()
+        name = "jq_auto_exports/archive_sync_"+str(len(names))*32+".json"
+        names.append(name)
+        owner = dict(path=name,size=len(raw),sha256=backup.digest(raw),ino=25+len(names),
+                     dev=1,space=c.owner["space"],ctime=4,mtime=2,allocated=4096)
+        args[-1].append(dict(export_owner=owner,raw=raw,attribution=c.content))
+        return dict(status="unchanged",strategy_id="strategy-009",backtest_id=c.folder.name)
+    monkeypatch.setattr(pipeline,"_sync_backtest",fetch)
+    for first in (True,False,False):
+        pipeline.sync_selected_backtest(None,c.tmp_path,c.target,"1",execution=c.proof,
+                    slot_profile=c.profile,initial_experiment=first)
+        assert space.owned_exports(c.slot,c.folder,proof)==names[:1]
+        assert fixed.read(c.slot/(c.token+".sync.json"))["owned_exports"]==names[:1]
+    assert len(list((c.slot/"resync"/c.token).rglob("owner.json")))==2

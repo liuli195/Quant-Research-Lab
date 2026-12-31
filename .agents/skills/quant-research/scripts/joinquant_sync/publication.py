@@ -125,7 +125,7 @@ def sync(job, profile, proof, repo, folder, slot):
             with open_authenticated_context(profile, headless=True) as context:
                 fixed.evidence(marker, dict(token=proof["token"]))
                 result = sync_selected_backtest(context.pages[0], repo, proof["target"],
-                    proof["receipt"], execution=job.out/"execution.json", slot_profile=profile)
+                    proof["receipt"], execution=job.out/"execution.json", slot_profile=profile, initial_experiment=True)
             if result["status"] not in ("committed","unchanged"):
                 raise ValueError("sync incomplete")
         result = read(receipt)
