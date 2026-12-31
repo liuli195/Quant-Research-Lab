@@ -185,6 +185,34 @@ def restore_settings(page, account, target, expected):
         return actual
 
 
+@contextmanager
+def watch_save_dialog(page):
+    # A transient dialog can open and close between two browser reads.
+    watcher = page.evaluate_handle("""() => {
+        const state = {seen: false};
+        const modal = node => node.nodeType === 1 && node.matches(".modal");
+        state.observer = new MutationObserver(records => {
+            for (const r of records) {
+                if (modal(r.target) || [...r.addedNodes].some(
+                    node => modal(node) || node.querySelector?.(".modal")
+                )) state.seen = true;
+            }
+        });
+        state.observer.observe(document.body, {subtree:true, childList:true,
+            attributes:true, attributeFilter:["class","style","hidden","aria-hidden"]});
+        return state;
+    }""")
+    try:
+        yield
+    finally:
+        try:
+            seen = watcher.evaluate("s => {s.observer.disconnect(); return s.seen;}")
+        finally:
+            watcher.dispose()
+    if seen:
+        raise ValueError("unexpected_save_dialog")
+
+
 def save_editor(page, account, target, expected, events):
     from playwright.sync_api import TimeoutError as PageTimeout
 
@@ -241,7 +269,8 @@ def upload(page, account, target, before, expected):
             raise ValueError("editor_changed")
         saved = None
         if before != expected:
-            saved = save_editor(page, account, target, expected, events)
+            with watch_save_dialog(page):
+                saved = save_editor(page, account, target, expected, events)
         page.reload(wait_until="networkidle")
         stable_editor(page)
         actual = inspect(page, account, target)

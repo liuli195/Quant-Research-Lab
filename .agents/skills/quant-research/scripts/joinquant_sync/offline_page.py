@@ -56,11 +56,11 @@ el("algo-save-button").onclick=async()=>{
   if(result.dialog) {
     const popup=document.createElement("div");
     popup.className="modal";popup.textContent="保存异常";document.body.append(popup);
-    await new Promise(resolve=>setTimeout(resolve,450));
+    if(!result.flash) await new Promise(resolve=>setTimeout(resolve,450));
     popup.remove();
   }
   if(result.delay) await new Promise(resolve=>setTimeout(resolve,result.delay));
-  if(!result.stuck) button.textContent="已保存";
+  if(!result.stuck) button.textContent=result.badLabel?"失败，之前已保存":"已保存";
 };
 el("compile-button").onclick=()=>{
   el("cancel-daily-backtest-button").hidden=false;
@@ -124,7 +124,8 @@ def fixture(state, fault, log, stats):
                 route.abort()
                 return
             route.fulfill(json=dict(code="00000",status="0",delay=750 if fault=="save-lag" else 0,
-                                    stuck=fault=="save-stuck",dialog=fault=="save-dialog"))
+                                    stuck=fault=="save-stuck",dialog=fault in ("save-dialog","save-flash"),
+                                    flash=fault=="save-flash",badLabel=fault=="save-label"))
             return
         if not (
             url == ORIGIN + EDITOR

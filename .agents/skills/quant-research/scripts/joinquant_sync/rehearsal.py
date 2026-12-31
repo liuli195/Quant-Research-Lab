@@ -60,7 +60,7 @@ FAULTS = (
     "fee",
     "layout",
     "editor-drift",
-    "save-drift", "save-reject", "save-lag", "save-lost", "save-stuck", "save-auto", "save-dialog",
+    "save-drift", "save-reject", "save-lag", "save-lost", "save-stuck", "save-auto", "save-dialog", "save-flash", "save-label",
     "timeout",
     "unknown",
     "ambiguous",

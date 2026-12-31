@@ -231,7 +231,9 @@ def test_recover_receipt_after_timeout(tmp_path, monkeypatch):
 
 @pytest.mark.real
 @pytest.mark.parametrize("fault,reason", [
+    ("save-flash", "unexpected_save_dialog"),
     ("save-dialog", "unexpected_save_dialog"),
+    ("save-label", "save_timeout"),
     ("save-auto", "automatic_save_detected"),
     ("save-lag", None),
     ("save-reject", "save_rejected"),
@@ -240,7 +242,7 @@ def test_recover_receipt_after_timeout(tmp_path, monkeypatch):
     ("save-drift", "saved_content_mismatch"),
 ])
 def test_save_response(run, fault, reason, monkeypatch):
-    if fault == "save-stuck":
+    if fault in ("save-stuck","save-label"):
         from joinquant_sync import backtest_editor
         monkeypatch.setattr(backtest_editor, "SAVE_TIMEOUT_SECONDS", 1)
     expected = run("prepare")
@@ -314,6 +316,7 @@ def test_delayed_extra_save_no_receipt(tmp_path, recover, early):
     assert not (tmp_path/"readback.json").exists()
 
 
+@pytest.mark.real
 @pytest.mark.parametrize("recover", [True,False])
 def test_old_upload_rejects_unrecorded_settings(tmp_path, recover):
     from unittest.mock import Mock
