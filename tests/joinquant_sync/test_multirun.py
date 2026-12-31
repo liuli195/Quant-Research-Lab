@@ -151,7 +151,7 @@ def test_fixed_target_requires_project_and_anchor(tmp_path, monkeypatch, capsys)
     assert json.loads(capsys.readouterr().out)["reason"] == "prepare_required"
 
 
-@pytest.mark.parametrize("replace_log, cross_run", [(True, False), (False, True), (False, False), ("error", False), ("error", True), ("error", None)])
+@pytest.mark.parametrize("replace_log, cross_run", [(True, False), (False, True), (False, False), (False, None), ("error", False), ("error", True), ("error", None)])
 def test_existing_strategy_new_run_and_disconnect(
     tmp_path, monkeypatch, capsys, replace_log, cross_run
 ):
@@ -422,6 +422,12 @@ def test_existing_strategy_new_run_and_disconnect(
         call("compile",reason="compile history changed",extra=approved)
         assert not clicks
     doc.update(settings=defaults)
+    if cross_run is None:
+        usage.update(used=60.,remaining=0.)
+        offer=next(r for r in call("compile",extra=["--allow-paid"]) if "approval" in r)
+        approved=["--allow-paid","--approve",offer["approval"]]
+        supplement=reservation.parents[1] / (plan["token"] + ".remaining-preview.json")
+        proof=supplement.read_bytes()
     if replace_log=="error":
         call("compile",reason="compile error",extra=approved)
         previous_digest="wrong"
@@ -438,6 +444,12 @@ def test_existing_strategy_new_run_and_disconnect(
             monkeypatch.setattr(trial.run_stage,"build_record",lambda *a: dict(seconds=1,status="失败"))
             failed = call("compile-status",reason="compile error")
             key = next(item["review"] for item in failed if "review" in item)
+            monkeypatch.setattr(trial.editor,"quota",lambda *a: pytest.fail("unexpected meter"))
+            supplement.unlink()
+            call("compile-close",reason="supplement",extra=["--confirm-failure",key])
+            supplement.write_bytes(b"{}")
+            call("compile-close",reason="supplement",extra=["--confirm-failure",key])
+            supplement.write_bytes(proof)
             call("compile-close",extra=["--confirm-failure",key])
             assert clicks == ["compile"] and len(history)==1
             return
@@ -565,6 +577,11 @@ def test_existing_strategy_new_run_and_disconnect(
         assert paid["allow_paid"] and not clicks
         proceed=[*pay,"--approve",paid["approval"]]
         usage.update(used=1.,remaining=59.)
+    if cross_run is None:
+        supplement.unlink()
+        call("submit",reason="supplement",extra=proceed)
+        supplement.write_bytes(proof)
+        assert not clicks
     call("submit", reason="disconnect",extra=proceed)
     row.update(detail_url=receipt[:-32] + "7" * 32, aliases=["7" * 32])
     call("submit", reason="already_requested")

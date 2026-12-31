@@ -534,6 +534,7 @@ def status(job, page, rows, doc):
             or job.shared_intent.exists()
         ):
             raise ValueError("confirmed failed compile only")
+        validate_submission(job, intent)
         job.snapshot = rows
         job.recheck_slot(page, doc)
         if (
