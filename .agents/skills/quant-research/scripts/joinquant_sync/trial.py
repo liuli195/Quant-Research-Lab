@@ -261,7 +261,7 @@ class Trial:
             self.credits = credits
             if self.slot:
                 names = {self.name}
-                if op == "bind":
+                if op == "bind" and self.anchor:
                     names.add(self.anchor["target"])
                 if any(row["name"] in names for row in discover_active_simulations(page)):
                     raise ValueError("active simulation present")
@@ -449,8 +449,18 @@ class Trial:
         anchor = self.anchor if self.state is None else self.state["anchor"]
         if anchor is None:
             created = read(self.slot / "creation.json")
-            if (created["target"] != name or created["token"] != self.token
-                    or self.state["pending"] != self.token):
+            original = read(self.slot / "created.json")
+            if (created["target"] != name or original["target"] != name
+                    or created["token"] != original["token"]
+                    or self.state["pending"] not in (None, self.token)):
+                raise ValueError("missing first-run proof")
+            if self.state.get("failed_token"):
+                key = self.state["failed_token"]
+                closed = read(self.slot / (key + ".closed.json"))
+                if (not closed.get("failure") or key == self.token
+                        or fingerprint([closed, self.state["failed_form"]]) != self.state["failure_digest"]):
+                    raise ValueError("invalid failed compile proof")
+            elif created["token"] != self.token or self.state["pending"] != self.token:
                 raise ValueError("missing first-run proof")
             rows = self.listing(page)
             matches = [r for r in rows if r["name"] == name]
@@ -520,24 +530,31 @@ class Trial:
         editor.stable_editor(page)
         doc = editor.read_form(page)
         if op == "bind":
-            expected = deployment.archived_form(
+            expected = (self.state or {}).get("failed_form") or deployment.archived_form(
                 previous["source"], previous["scenario"], previous["token"]
             )
-            if self.state and self.state.get("failed_form"):
-                expected = self.state["failed_form"]
             if doc["code"] != expected["code"]:
                 raise ValueError("previous editor changed")
             if self.state and doc["settings"] not in (expected["settings"],self.state.get("defaults")):
                 raise ValueError("previous settings changed")
             self.snapshot = history
             self.recheck_slot(page, doc)
+            if hasattr(self.args, "new_position"):
+                if self.requested != self.name:
+                    raise ValueError("fixed name changed")
+                self.args.operation = "upload"
+                report = run_stage.estimate(self, page, self.form["settings"])
+                if not run_stage.approved(self, report):
+                    return
             fixed.evidence(self.out / "template.json", doc)
             self.reservation.parent.mkdir(exist_ok=True)
             fixed.evidence(self.reservation, dict(token=self.token))
             if not self.state or not self.state["pending"]:
+                receipts = [x["receipt"] for x in (self.anchor, previous) if x]
                 state = dict(
+                    self.state if not self.anchor else {},
                     anchor=self.anchor,
-                    known_ids=sorted(set(fixed.remember(self,history,self.anchor["receipt"],previous["receipt"])) | set(getattr(self,"initial_ids",[]))),
+                    known_ids=sorted(set(fixed.remember(self,history,*receipts)) | set(getattr(self,"initial_ids",[]))),
                     previous=previous,
                     history=history,
                     name=self.requested,
@@ -988,6 +1005,8 @@ class Trial:
             raise ValueError("execution_conflict")
         if self.slot:
             fixed.confirm(self,final,checked)
+            if "experiment" in plan:
+                fixed.evidence(self.slot / (self.token + ".collected.json"), fingerprint(proof))
 
     def collect(self, page, identity, origin=None):
         from .research_cloud import fetch_research_backtest

@@ -350,6 +350,11 @@ def test_existing_strategy_new_run_and_disconnect(
     call("upload", reason="exists",extra=approve)
     assert log.read_bytes() == b"" and not first.with_name("ownership.json").exists()
     log.unlink()
+    with monkeypatch.context() as patch:
+        from joinquant_sync import run_stage
+        later = run_stage.time.time() + 601
+        patch.setattr(run_stage.time, "time", lambda: later)
+        call("upload", reason="expired")
     row.update(detail_url=receipt[:-32] + "6" * 32, aliases=["6" * 32])
     with monkeypatch.context() as patch:
         patch.setattr(

@@ -43,6 +43,13 @@ def restore(rows, active):
         days.append(day)
         events.append(dict(event="decision", simulated=row["current_dt"], payload=decision))
         submitted = decision.get("submitted")
+        if (type(decision.get("signal")) is not int or type(decision.get("requested")) is not int
+                or not isinstance(decision.get("closes"), list)
+                or any(type(x) is not int or x <= 0 for x in decision["closes"])
+                or decision["outcome"] not in ({"submitted"} if submitted else
+                    {"paused", "rejected_unknown"} if decision["requested"] else {"no_order"})
+                or any(not x["status"] or not x["reason"] for x in row["orders"])):
+            raise ValueError("missing decision or order evidence")
         if [x["order_id"] for x in row["orders"]] != ([submitted] if submitted else []):
             raise ValueError("order identity mismatch")
         trades = {x["trade_id"]: x for x in row["trades"]}

@@ -449,13 +449,19 @@ def dispatch(job, args, plan, profile):
             raise ValueError("run already registered; check original status")
         if args.operation == "bootstrap":
             scope = plan.get("experiment", {})
-            if (not scope.get("new_position") or scope["name"] != job.name or job.state
-                    or job.reservation.exists() or (job.out / "binding.json").exists()):
+            if (not scope.get("new_position") or scope["name"] != job.name
+                    or (job.state and job.state["pending"] != job.token)
+                    or ((job.state or job.reservation.exists()) and not (job.slot/"created.json").exists())
+                    or (job.out / "binding.json").exists()):
                 raise ValueError("new project required")
         elif args.operation == "bind":
             anchor = read(args.anchor) if args.anchor else (job.state or {}).get("anchor")
             if not anchor:
-                raise ValueError("fixed anchor required")
+                if (not job.state or args.anchor or not job.state.get("failed_form")
+                        or job.state["previous"] or (job.out / "upload.json").exists()):
+                    raise ValueError("fixed anchor required")
+                job.anchor = None
+                return job.remote(args, profile)
             if anchor["run"] == args.run or (
                 job.state
                 and not job.state["pending"]

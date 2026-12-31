@@ -75,7 +75,7 @@ def test_executable_cash_round_trip(tmp_path, monkeypatch):
 
     def place(symbol, qty):
         assert (symbol, qty) == (code, 100)
-        orders[7] = Obj(order_id=7, security=code, amount=qty, filled=qty, commission=5, is_buy=True)
+        orders[7] = Obj(order_id=7, security=code, status="filled", amount=qty, filled=qty, commission=5, is_buy=True)
         trades[9] = Obj(order_id=7, security=code, trade_id=9, price=4, amount=qty)
         cash.cash -= 405
         cash.total_value -= 5
@@ -195,7 +195,7 @@ def test_resume_experiment_preserves_stage_identity(tmp_path, monkeypatch):
 
     plan = dict(account="owner", token="once", baseline=dict(project_id="example"))
     fixed.evidence(tmp_path/"plan.json", plan)
-    args = Namespace(review=None, run="example")
+    args = Namespace(review=None, run="example", target="sample")
     profile = lambda: tmp_path/"browser"
     slot = fixed.slot_path(profile(), fingerprint("owner"), "example")
     slot.mkdir(parents=True)
@@ -209,7 +209,9 @@ def test_resume_experiment_preserves_stage_identity(tmp_path, monkeypatch):
         elif op == "compile-status":
             fixed.evidence(tmp_path/"compile-checked.json", dict(decision="review",performance={}))
         elif op == "collect":
-            (tmp_path/"execution.json").touch(exist_ok=False)
+            proof = dict(token="once", run="example", target="sample", offline=False)
+            fixed.evidence(tmp_path/"execution.json", proof)
+            fixed.evidence(slot/"once.collected.json", fingerprint(proof))
         return SimpleNamespace(completed=True)
     monkeypatch.setattr(flow, "stage", stage)
     job = SimpleNamespace(out=tmp_path, log=lambda **kwargs: None)
@@ -219,6 +221,10 @@ def test_resume_experiment_preserves_stage_identity(tmp_path, monkeypatch):
     flow.advance(job, args, profile)
     flow.advance(job, args, profile)
     assert seen == ["upload", "compile", "compile-status", "submit", "status", "collect"]
+    import pytest
+    (tmp_path/"execution.json").write_bytes(b"")
+    with pytest.raises(ValueError):
+        flow.advance(job, args, profile)
 
 
 def test_first_editor_binding_checks_original_and_new_name(tmp_path, monkeypatch):
@@ -250,3 +256,51 @@ def test_first_editor_binding_checks_original_and_new_name(tmp_path, monkeypatch
     assert read(tmp_path/"binding.json")["name"] == job.requested
     assert read(tmp_path/"template.json") == template
     assert job.state["history"] == [] and job.state["anchor"] is None
+    fixed.evidence(job.slot/"creation.json", dict(token="token", target=job.name,
+                   before=fixed.fingerprint([prior]), time=1))
+    fixed.evidence(job.out/"create-intent.json", dict(time=1))
+    (tmp_path/"binding.json").unlink()
+    flow.recover_creation(job, page, job.listing(page))
+    assert read(tmp_path/"binding.json")["name"] == job.requested
+    assert page.locator.return_value.press.call_count == 1
+
+
+def test_original_slot_after_confirmed_first_failure(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from joinquant_sync import fixed, trial
+    import pytest
+
+    name = "【测试】new"
+    job = trial.Trial(tmp_path)
+    job.token, job.shared, job.requested = "second", True, name
+    profile = tmp_path/"profile"
+    slot = fixed.slot_path(profile, fixed.fingerprint("user"), "strategy-999")
+    slot.mkdir(parents=True)
+    form = dict(code="old", settings={})
+    closed = dict(failure="compile error")
+    creation = dict(target=name, token="first")
+    for file in ("creation", "created"):
+        fixed.evidence(slot/(file+".json"), creation)
+    fixed.evidence(slot/"first.closed.json", closed)
+    fixed.evidence(slot/"state.json", dict(name=name, history=[], pending=None, anchor=None,
+        previous=None, failed_token="first", failed_form=form, known_ids=[], defaults={},
+        failure_digest=fixed.fingerprint([closed, form])))
+    args = SimpleNamespace(target=name, run="retry", operation="bind", anchor=None)
+    job.args = args
+    plan = dict(account="user", baseline=dict(project_id="strategy-999"))
+    row = dict(name=name, counts=["0","0"],
+               url=trial.BASE+"/algorithm/index/edit?algorithmId="+"b"*32+"&backtest=0")
+    monkeypatch.setattr(job, "listing", lambda p:[row])
+    monkeypatch.setattr(job, "open_editor", lambda *a:None)
+    monkeypatch.setattr(job, "guard", lambda p:None)
+    monkeypatch.setattr(job, "recheck_slot", lambda *a:None)
+    monkeypatch.setattr(trial.editor, "stable_editor", lambda p:None)
+    monkeypatch.setattr(trial.editor, "read_form", lambda p:form)
+    monkeypatch.setattr(job, "remote", lambda *a:job.fixed_editor(Mock(), [row], "bind"))
+    fixed.dispatch(job, args, plan, profile)
+    assert fixed.read(slot/"state.json")["pending"] == "second"
+    assert fixed.read(tmp_path/"binding.json")["name"] == name
+    fixed.atomic_save(slot/"first.closed.json", dict(failure="changed"))
+    with pytest.raises(ValueError, match="failed compile proof"):
+        job.fixed_history(Mock(), name)

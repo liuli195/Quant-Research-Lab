@@ -139,6 +139,8 @@ def stage_budget(job, page, settings, review=None):
             return estimate(job, page, settings, review)
         raise ValueError("experiment approval required")
     grant = read(path)
+    if not 0 <= time.time() - grant["issued"] <= 600:
+        raise ValueError("experiment approval expired")
     original = grant["report"]
     approval = fingerprint(grant)
     if grant != read(job.slot / (job.token + ".preview.json")):
@@ -550,7 +552,8 @@ def status(job, page, rows, doc):
                 receipt["failed_row"],
             ]
         fixed.evidence(job.slot / (job.token + ".closed.json"), receipt)
-        current.update(pending=None, failed_form=doc)
+        current.update(pending=None, failed_form=doc, failed_token=job.token,
+                       failure_digest=fingerprint([receipt, doc]))
     fixed.checkpoint(job, current)
     if failure and job.args.operation != "compile-close":
         raise ValueError(failure)

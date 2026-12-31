@@ -79,7 +79,7 @@ def bootstrap(job, page, rows):
     from . import run_stage
 
     if (job.slot / "creation.json").exists() or (job.out / "create-intent.json").exists():
-        raise ValueError("creation pending, inspect original request")
+        return recover_creation(job, page, rows)
     if any(r["name"] == job.name for r in rows):
         raise ValueError("target already exists")
     job.args.operation = "upload"
@@ -115,6 +115,28 @@ def bind_created(job, page, rows):
     page.get_by_text(job.requested, exact=True).filter(visible=True).wait_for()
     job.name = job.requested
     job.guard(page)
+    confirm_created(job, page, before, original)
+
+
+def recover_creation(job, page, rows):
+    intent = job.slot / "creation.json"
+    if not intent.exists() or not (job.slot/"created.json").exists():
+        raise ValueError("creation pending, cannot prove original template")
+    saved = read(intent)
+    proof = read(job.slot/"created.json")
+    before = read(job.out/"before.json")
+    original = read(job.out/"template.json")
+    if (saved != dict(read(job.out/"create-intent.json"), token=job.token,
+                      target=job.name, before=fingerprint(before))
+            or proof["token"] != job.token or proof["target"] != job.name
+            or proof["template"] != fingerprint(original)
+            or inventory(rows, job.name) != inventory(before)
+            or proof["row"]["counts"] != ["0","0"]):
+        raise ValueError("creation identity unconfirmed")
+    confirm_created(job, page, before, original)
+
+
+def confirm_created(job, page, before, original):
     probe = page.context.new_page()
     try:
         current = job.listing(probe)
@@ -131,8 +153,11 @@ def bind_created(job, page, rows):
         probe.close()
     job.reservation.parent.mkdir(exist_ok=True)
     fixed.evidence(job.reservation, dict(token=job.token))
-    fixed.checkpoint(job, dict(name=job.name, pending=job.token, anchor=None, previous=None,
-                              known_ids=[], history=[], defaults=original["settings"]))
+    state = dict(name=job.name, pending=job.token, anchor=None, previous=None,
+                 known_ids=[], history=[], defaults=original["settings"])
+    if getattr(job, "state", None) and job.state != state:
+        raise ValueError("creation state changed")
+    fixed.checkpoint(job, state)
     fixed.evidence(job.out / "binding.json", dict(name=job.name, fixed=job.slot.name,
                    identity=fingerprint([job.token, job.name]), template=fingerprint(original)))
     job.log(bound=job.name, history_count=0)
@@ -149,7 +174,8 @@ def advance(job, args, profile):
         return (job.out / (name + ".json")).is_file()
     def requested(name):
         return (slot / (plan["token"] + "." + name + ".json")).is_file()
-    if not exists("execution"):
+    seal = slot / (plan["token"] + ".collected.json")
+    if not seal.exists():
         if not requested("submit"):
             if not requested("compile"):
                 if not exists("readback"):
@@ -175,4 +201,8 @@ def advance(job, args, profile):
                 raise TimeoutError("resume pending run by original identifier")
             time.sleep(3)
         stage(job, args, profile, "collect")
+    proof = read(job.out / "execution.json")
+    if (not seal.is_file() or read(seal) != fingerprint(proof) or proof["token"] != plan["token"]
+            or proof["run"] != args.run or proof["target"] != args.target or proof["offline"] is not False):
+        raise ValueError("unconfirmed execution")
     job.log(collected=args.run)

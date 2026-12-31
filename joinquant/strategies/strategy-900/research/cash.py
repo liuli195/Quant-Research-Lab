@@ -55,9 +55,13 @@ def on_open(context):
     g.decision = dict(decision, day=day)
     security = decision["security"]
     qty = decision["requested"]
-    if qty and not get_current_data()[security].paused:
+    g.decision["outcome"] = "no_order"
+    if qty and get_current_data()[security].paused:
+        g.decision["outcome"] = "paused"
+    elif qty:
         result = order(security, qty)
         g.decision["submitted"] = str(result.order_id) if result is not None else None
+        g.decision["outcome"] = "submitted" if result is not None else "rejected_unknown"
     g.open_time += (clock() - started).total_seconds()
 
 
@@ -69,6 +73,7 @@ def on_close(context):
     positions = [dict(security=k, quantity=int(v.total_amount), price=float(v.price))
                  for k, v in account.positions.items() if v.total_amount]
     orders = [dict(order_id=str(v.order_id), security=v.security, is_buy=bool(v.is_buy),
+                   status=str(v.status), reason=str(getattr(v, "message", "") or "unknown"),
                    requested=int(v.amount), filled=int(v.filled), fee=float(v.commission or 0))
               for v in get_orders().values()]
     trades = [dict(order_id=str(v.order_id), security=v.security, trade_id=str(v.trade_id),
