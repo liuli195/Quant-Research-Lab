@@ -59,6 +59,7 @@ class ExclusiveFiles:
 
     def recheck(self):
         if hasattr(self,"batch"):
+            self.batch.stats.update(stage="history",file=self.source)
             with self.batch.timer("history_seconds"):
                 return self.check_history()
         return self.check_history()
@@ -155,6 +156,7 @@ class ExclusiveFiles:
         program = Path(__file__).with_name("trash_kernel.py").read_text("utf8")
         changing = action != "inspect"
         if hasattr(self,"batch"):
+            self.batch.stats.update(stage=action,file=source)
             if changing:
                 self.authority()
             program += f"\nprint(json.dumps(operate({source!r},{action!r},{expected!r},until={self.until!r})))"
@@ -304,6 +306,14 @@ def validate(plan, item):
         raise ValueError("changed cleanup plan")
 
 
+def change(store,item,stage,current,destination):
+    after = store.request(item["source"], stage, current)
+    check_item(item, after, destination)
+    if stage=="purge" and hasattr(store,"batch"):
+        store.batch.purged[item["source"]]=current["file"]["allocated"]
+    return after
+
+
 def transition(
     store, folder, journal, item, extra, action, stage, confirm, parent=None
 ):
@@ -370,8 +380,7 @@ def transition(
                 check_item(item, current, "source" if stage == "trash" else "trash")
                 if window(item) != proof:
                     raise ValueError("changed recovery approval")
-                after = store.request(item["source"], stage, current)
-                check_item(item, after, destination)
+                after = change(store,item,stage,current,destination)
                 cleanup._record(ack, after)
                 if getattr(store, "measurement", None):
                     cleanup._record(journal/(stage+"-usage.json"), store.measurement)
@@ -414,8 +423,7 @@ def transition(
         if window and window(item) != proof:
             raise ValueError("backup changed before operation")
         cleanup._record(intent, plan)
-        after = store.request(item["source"], stage, current)
-        check_item(item, after, destination)
+        after = change(store,item,stage,current,destination)
         if (
             destination != "missing"
             and after["file"]["mtime"] != current["file"]["mtime"]
@@ -593,6 +601,9 @@ def completed_summary(profile, folder, value, prior):
             raise ValueError("restore requested")
         current = summary(items,None,prior["commit"],batched="capacity" in prior)
         confirmed = capacity_ok(prior["capacity"]) if "capacity" in prior else current["confirmed"]
+        if "capacity" in prior and any(prior["capacity"]["expected"].get(f["source"])!=f["allocated"]
+                                       for f in current["files"]):
+            raise ValueError("changed capacity evidence")
         if not confirmed or current["files"]!=prior["files"]:
             raise ValueError("completed report changed")
     return prior

@@ -46,11 +46,11 @@ class Sources:
             code, response = trial.read_backtest_source(page,row["detail_url"])
             url = response.url if (response and response.request.method=="GET"
                                    and self.valid(response.url,row)) else None
+        self.stats["source_reads"] = self.stats.get("source_reads",0)+1
         if prior and code!=prior[0]:
             raise ValueError("history source changed")
         tag = response.headers.get("etag","") if url else ""
         self.cache[key] = (code,row["detail_url"],url,tag if re.fullmatch(r'"[^"\r\n]+"',tag) else None)
-        self.stats["source_reads"] = self.stats.get("source_reads",0)+1
         return code
 
     @staticmethod
@@ -84,13 +84,16 @@ def sealed(folder, value):
 
 
 class Window(ExitStack):
-    def __init__(self,profile,commit,record,selected):
+    def __init__(self,profile,commit,record,selected,previous=()):
         super().__init__()
         self.profile,self.commit,self.record = profile,commit,record
         self.selected = {rel:value for rel,_,value in selected}
         self.stats = dict(checkouts=0,restores=0,replays=0,connections=0,starts=0,stops=0,
                           disk_walks=0,requests=0,histories=0,rows=0,source_reads=0,source_reused=0)
         self.store = self.root = None
+        self.previous = previous
+        self.purged = {}
+        self.stats["runs"]={}
         self.sources = Sources(self.stats)
         self.names = [name for value in self.selected.values()
                       for name in [value["execution"]["token"]+".jsonl",*value["exports"]]]
@@ -105,11 +108,26 @@ class Window(ExitStack):
         finally:
             self.stats[key] = self.stats.get(key,0)+time.monotonic()-start
 
+    @contextmanager
+    def run(self,rel):
+        started = time.monotonic()
+        before = {k:v for k,v in self.stats.items() if isinstance(v,(int,float))}
+        self.stats["stage"]="checking run"
+        try:
+            yield
+        except Exception:
+            self.stats["failed_run"]=rel
+            raise
+        finally:
+            counts={k:v-before.get(k,0) for k,v in self.stats.items() if isinstance(v,(int,float))}
+            self.stats["runs"][rel]=dict(counts,seconds=time.monotonic()-started)
+
     def verify(self,folder,value):
         if self.root is None:
             self.root = Path(self.enter_context(tempfile.TemporaryDirectory(prefix="jq-verified-"))).resolve()
             self.stats["checkouts"]+=1
         info = value["archive"]["archive"]
+        self.stats["stage"]="restore"
         with self.timer("restore_seconds"):
             commit, copy = backup._restore(self.root, info["object"], value["files"])
             if commit!=self.commit or backup.relative(folder)!=info["object"]:
@@ -138,13 +156,7 @@ class Window(ExitStack):
                 self.execute = self.enter_context(self.kernel())
                 self.store.batch = self
             self.binding = fixed.fingerprint([account,self.store.account,sorted(self.names)])
-            path = self.record.with_suffix(".before")
-            if not path.exists():
-                cleanup._record(path,dict(binding=self.binding,reading=self.measure()))
-            saved = cleanup._read(path)
-            if saved["binding"]!=self.binding:
-                raise ValueError("capacity scope changed")
-            self.before = saved["reading"]
+            self.before = self.measure()
         if cleanup.workspace(self.store.frame)!=self.store.account:
             raise ValueError("workspace changed")
         yield self.store
@@ -176,25 +188,48 @@ class Window(ExitStack):
             raise ValueError("disk usage unavailable")
         return dict(reading,display=self.store.quota_display())
 
+    def segment(self):
+        measured = dict(before=self.before,after=self.measure(),binding=self.binding,
+                        purged=dict(self.purged))
+        self.stats["capacity"]=measured
+        return measured
+
+    def __exit__(self,kind,error,tb):
+        if kind and self.purged and "capacity" not in self.stats:
+            try:
+                self.segment()
+            except Exception:
+                self.stats["measurement_failed"]=True
+        return super().__exit__(kind,error,tb)
+
     def finish(self,results):
         if self.store is None:
             return
         files = [item for rel in self.selected for item in results[rel]["files"]]
         if sorted(item["source"] for item in files)!=sorted(self.names):
             raise ValueError("unexpected batch receipts")
-        after = self.measure()
-        evidence = dict(before=self.before,after=after,binding=self.binding,
-                        expected=sum(item["allocated"] or 0 for item in files))
-        if any(not item["allocated"] for item in files):
-            evidence["expected"]=None
-        evidence["display_changed"]=(after["display"]!=self.before["display"]
-                                     if after["display"] and self.before["display"] else None)
+        self.stats["stage"]="final capacity"
+        last = self.segment()
+        segments = [p["capacity"] for p in self.previous if p.get("capacity",{}).get("purged")
+                    and p["capacity"]["binding"]==self.binding]
+        evidence = dict(segments=segments+[last],expected={f["source"]:f["allocated"] for f in files})
         for rel in self.selected:
             results[rel].update(capacity=evidence,confirmed=capacity_ok(evidence))
 
 
-def capacity_ok(evidence):
+def segment_ok(evidence):
     before,after = evidence["before"],evidence["after"]
-    return bool(evidence["expected"] and after.get("remaining")==0 and before.get("neighbors")
-                and before["neighbors"]==after["neighbors"]
-                and before["allocated"]-after["allocated"]>=evidence["expected"])
+    sizes = evidence["purged"].values()
+    return bool(all(sizes) and before.get("neighbors") and before["neighbors"]==after["neighbors"]
+                and before["allocated"]-after["allocated"]>=sum(sizes))
+
+
+def capacity_ok(evidence):
+    segments = evidence["segments"]
+    observed = {}
+    for part in segments:
+        if (not segment_ok(part) or part["binding"]!=segments[-1]["binding"]
+                or observed.keys() & part["purged"].keys()):
+            return False
+        observed.update(part["purged"])
+    return bool(observed and observed==evidence["expected"] and segments[-1]["after"].get("remaining")==0)

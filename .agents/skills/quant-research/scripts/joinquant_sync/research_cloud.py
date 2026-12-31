@@ -186,8 +186,8 @@ async ({ code, lifecycle, owned }) => {
   let kernel;
   try {
     if (lifecycle === "stop") {
-      await api("kernels/"+encodeURIComponent(owned), {method:"DELETE"});
-      return {ok:true};
+      const closed = await ajax(base+"api/kernels/"+encodeURIComponent(owned), {type:"DELETE"});
+      return {ok:closed.status===204, status:closed.status};
     }
     kernel = lifecycle === "use" ? {id:owned} :
       await api("kernels", {method: "POST", body: JSON.stringify({name: "python3"})});
@@ -304,7 +304,9 @@ def research_session(frame):
         if frame.url != origin:
             raise ResearchCloudError("workspace changed, check owned kernel")
         result = frame.evaluate(_EXECUTE_JS, dict(lifecycle=action,owned=owned,code=code))
-        if not result.get("ok"):
+        if result.get("error")=="research execution timeout":
+            raise ResearchCloudError("research execution timeout")
+        if not result.get("ok") or (action=="stop" and result.get("status")!=204):
             raise ResearchCloudError("research "+action+" unconfirmed")
         return result.get("stdout")
 

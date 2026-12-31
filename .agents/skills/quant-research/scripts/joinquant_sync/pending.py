@@ -308,6 +308,8 @@ def cleanup(repo, profile, number, event, resume, renew, confirm):
                 raise ValueError("different merged run")
             if "metrics" in prior:
                 result["metrics"]=prior["metrics"]
+            if "attempts" in prior:
+                result["attempts"]=prior["attempts"]
             for rel, _, value in selected:
                 saved = prior["runs"].get(rel)
                 if isinstance(saved,dict) and saved.get("confirmed"):
@@ -320,17 +322,25 @@ def cleanup(repo, profile, number, event, resume, renew, confirm):
         result["status"]="pending"
         fixed.atomic_save(report,result)
         remaining = [row for row in selected if result["runs"][row[0]]=="pending"]
-        window = Window(profile,current,report,remaining)
+        attempts = result.setdefault("attempts",[])
+        window = Window(profile,current,report,remaining,list(attempts))
+        attempts.append(window.stats)
         window.stats["preflight_seconds"]=time.monotonic()-started
         finished = False
         try:
             with window.timer("window_seconds"),window:
                 for rel, token, value in remaining:
-                    with window.timer("run_seconds"):
+                    with window.run(rel):
                         result["runs"][rel]=clean_one(repo/rel,window,head,plan,token,value)
                     fixed.atomic_save(report,result)
                 window.finish(result["runs"])
+                window.stats["stage"]="shutdown"
             finished = True
+            window.stats["stage"]="closed"
+        except Exception as exc:
+            window.stats["error"]=type(exc).__name__
+            window.stats["timeout"]="timeout" in (type(exc).__name__+str(exc)).lower()
+            raise
         finally:
             window.stats["elapsed_seconds"]=time.monotonic()-started
             if not finished:
