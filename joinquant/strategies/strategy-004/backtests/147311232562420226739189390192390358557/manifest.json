@@ -1,0 +1,697 @@
+{
+  "schema_version": 1,
+  "object": {
+    "kind": "backtest",
+    "local_id": "147311232562420226739189390192390358557",
+    "status": "done"
+  },
+  "source": {
+    "url": "https://www.joinquant.com/algorithm/backtest/detail?backtestId=aa2b5abc7de308207a669d9cf9d8796d",
+    "aliases": [
+      {
+        "remote_id": "aa2b5abc7de308207a669d9cf9d8796d"
+      },
+      {
+        "remote_id": "f75cd85e932519fe0009f3175e1d372b"
+      },
+      {
+        "remote_id": "d2fc1b3a85ef23d5a723737eb92cffcd"
+      },
+      {
+        "remote_id": "6f3122a5dd69718ece0186bf1db22b1d"
+      },
+      {
+        "remote_id": "684d954c2d1ba4fb8545c672971202a9"
+      },
+      {
+        "remote_id": "f33507d800b0cbe2cc1f4a45655c1619"
+      },
+      {
+        "remote_id": "82a2451037c76a0caa736f1169187e82"
+      },
+      {
+        "remote_id": "71cde5b29b00a746dcdb21e5c706ca4e"
+      },
+      {
+        "remote_id": "98bb9985eff78f3a26e16af5ebf363da"
+      },
+      {
+        "remote_id": "ded109520d9e84908b9f78da05c85e2c"
+      },
+      {
+        "remote_id": "14c0234071601d2b9c14dc168e319d10"
+      },
+      {
+        "remote_id": "397376d9345cf2089a12bb4a03619caa"
+      },
+      {
+        "remote_id": "3ebfd892b65c655595dbfd7cc5799692"
+      },
+      {
+        "remote_id": "71b01d6994b3fed935e64d842eff310b"
+      },
+      {
+        "remote_id": "7c40f5b764aa38a6f3e42c95d86fbc40"
+      },
+      {
+        "remote_id": "7f243b2924867045dbdbce91d6259f77"
+      },
+      {
+        "remote_id": "a7d88b342b3bce0f076ffa328047bfda"
+      },
+      {
+        "remote_id": "b1c40bdb4a054070d0458eaed0f7662c"
+      },
+      {
+        "remote_id": "c98b74d2635c14280ae83b4dc8d766c2"
+      }
+    ],
+    "observed_at": "2026-12-31T21:03:41+08:00",
+    "created_at": "2026-12-31 20:14:06",
+    "date_range": "2023-12-29 - 2026-12-23",
+    "history_binding": "25c0033841d8eaac7cee8a6b9db7bdbfc6e93c5070b97b4f7b6a4b27153e47bc",
+    "page_ordinal": "6"
+  },
+  "fence": {
+    "before_sha256": "f7cada6faaa49090d82a373c2a16090cc74a054037d74b8f7dfaa8d1a29fcc6d",
+    "after_sha256": "f7cada6faaa49090d82a373c2a16090cc74a054037d74b8f7dfaa8d1a29fcc6d"
+  },
+  "collection_fence": {
+    "collection_before_sha256": "55ed1b72b4289d4ad668c062cda4fee32240037b5f16a54f96c8285b30cee175",
+    "collection_after_sha256": "55ed1b72b4289d4ad668c062cda4fee32240037b5f16a54f96c8285b30cee175"
+  },
+  "research_response": {
+    "path": "raw/research-response-297ce6ca5f12688dee150c90.json.gz",
+    "sha256": "c0638138baa8ba97031b233b5c89dd8c332d4d778953dd1daa2f12b714a4a8c0",
+    "bytes": 140495,
+    "raw_sha256": "297ce6ca5f12688dee150c90a9a9f3603ae4d1810b99cc46257c83e82cde048b",
+    "raw_bytes": 1700442,
+    "format": "json.gz"
+  },
+  "research_lineage": [
+    {
+      "path": "raw/research-response-297ce6ca5f12688dee150c90.json.gz",
+      "sha256": "c0638138baa8ba97031b233b5c89dd8c332d4d778953dd1daa2f12b714a4a8c0",
+      "bytes": 140495,
+      "raw_sha256": "297ce6ca5f12688dee150c90a9a9f3603ae4d1810b99cc46257c83e82cde048b",
+      "raw_bytes": 1700442,
+      "format": "json.gz"
+    }
+  ],
+  "code": {
+    "path": "code.py",
+    "sha256": "a3f8a9818a92d685fc47014b7652a23bff0e5a992c2cabc02ec8c46620ace90d",
+    "bytes": 150895,
+    "params_path": "params_versions/ebadabf2f74ff9c15a1056ad7a12cff6868c872ab0f58022bb9480df987d158c.json",
+    "params": {
+      "path": "params_versions/ebadabf2f74ff9c15a1056ad7a12cff6868c872ab0f58022bb9480df987d158c.json",
+      "sha256": "ebadabf2f74ff9c15a1056ad7a12cff6868c872ab0f58022bb9480df987d158c",
+      "bytes": 942
+    },
+    "source": null,
+    "versions": [],
+    "audit_library": {
+      "path": "libraries/eab83c6e652ca5dc47a26afd91fdd4c64078d36663fa5b4ef1e89fbbebdf3dd2.py",
+      "sha256": "eab83c6e652ca5dc47a26afd91fdd4c64078d36663fa5b4ef1e89fbbebdf3dd2",
+      "version": "2.0.0",
+      "owner": ""
+    },
+    "source_response": {
+      "path": "raw/code-source-response.bin.gz",
+      "sha256": "6850c60db26be08ea6d783ad582b11305cf96f0f3016c31f1d36cf5100fb7d26",
+      "bytes": 42330,
+      "raw_sha256": "cd44d990bcad8de4f07a9b35cb2896e283865085f354c0901d1d954314e4eafe",
+      "raw_bytes": 153707,
+      "format": "binary.gz"
+    }
+  },
+  "datasets": {
+    "results": {
+      "required": true,
+      "status": "complete",
+      "rows": 722,
+      "files": [
+        {
+          "path": "raw/results.json.gz",
+          "sha256": "1c2d309e2200cef9f176840fee3186d93055a3db65a8a9ef8b6c1ac0ae23e6b2",
+          "bytes": 16215,
+          "raw_sha256": "6b8a22e5590fbc3993ae79d4cf4793d2ffe485dee8d058130225474b1eda7f3e",
+          "raw_bytes": 72639,
+          "format": "json.gz"
+        },
+        {
+          "path": "data/results.parquet",
+          "sha256": "c1589e595a25761b38189d2534c051cdd19e7707c001ba03ff03870db4bc00df",
+          "bytes": 15843,
+          "rows": 722,
+          "format": "parquet",
+          "compression": "zstd"
+        }
+      ],
+      "verified_empty": false,
+      "evidence": {
+        "source_contract": "JoinQuant get_backtest full object or cloud-filtered increment",
+        "source_key_present": true,
+        "row_shape": "objects",
+        "fields": [
+          "benchmark_returns",
+          "returns",
+          "time"
+        ],
+        "unique_key": [
+          "time"
+        ],
+        "unique": true,
+        "time_order": "nondecreasing",
+        "time_range": {
+          "start": "2023-12-29 16:00:00",
+          "end": "2026-12-23 16:00:00"
+        },
+        "configured_range": {
+          "start": "2023-12-29",
+          "end": "2026-12-23"
+        },
+        "trading_day_association": "results_dates"
+      },
+      "time_range": {
+        "start": "2023-12-29 16:00:00",
+        "end": "2026-12-23 16:00:00"
+      },
+      "pagination": {
+        "mode": "single_complete_method_return",
+        "source": "get_backtest.results",
+        "terminal": true,
+        "research_response_sha256": "c0638138baa8ba97031b233b5c89dd8c332d4d778953dd1daa2f12b714a4a8c0"
+      }
+    },
+    "balances": {
+      "required": true,
+      "status": "complete",
+      "rows": 722,
+      "files": [
+        {
+          "path": "raw/balances.json.gz",
+          "sha256": "0317830bf209079b5a8c3630b55416070a6c52cbf102c87a7f08dd49b79d9ee3",
+          "bytes": 9500,
+          "raw_sha256": "7ba9a3689c51877493e2e15c5255191d6a4a84c2c8f5dd9c0484a5d96b0b68c2",
+          "raw_bytes": 84909,
+          "format": "json.gz"
+        },
+        {
+          "path": "data/balances.parquet",
+          "sha256": "bb8e289ba44264b57f86ad85a62630ef5a48e99041bee84c53cae482690b5371",
+          "bytes": 13658,
+          "rows": 722,
+          "format": "parquet",
+          "compression": "zstd"
+        }
+      ],
+      "verified_empty": false,
+      "evidence": {
+        "source_contract": "JoinQuant get_backtest full object or cloud-filtered increment",
+        "source_key_present": true,
+        "row_shape": "objects",
+        "fields": [
+          "aval_cash",
+          "cash",
+          "net_value",
+          "time",
+          "total_value"
+        ],
+        "unique_key": [
+          "time"
+        ],
+        "unique": true,
+        "time_order": "nondecreasing",
+        "time_range": {
+          "start": "2023-12-29 16:00:00",
+          "end": "2026-12-23 16:00:00"
+        },
+        "configured_range": {
+          "start": "2023-12-29",
+          "end": "2026-12-23"
+        },
+        "trading_day_association": "results_dates"
+      },
+      "time_range": {
+        "start": "2023-12-29 16:00:00",
+        "end": "2026-12-23 16:00:00"
+      },
+      "pagination": {
+        "mode": "single_complete_method_return",
+        "source": "get_backtest.balances",
+        "terminal": true,
+        "research_response_sha256": "c0638138baa8ba97031b233b5c89dd8c332d4d778953dd1daa2f12b714a4a8c0"
+      }
+    },
+    "positions": {
+      "required": true,
+      "status": "complete",
+      "rows": 4322,
+      "files": [
+        {
+          "path": "raw/positions.json.gz",
+          "sha256": "5c60d19949db976f08ec146e860e4442bb9f8dc9b7229a82121505b845c3d776",
+          "bytes": 89717,
+          "raw_sha256": "ecc86f9cedf06b0b9459b61fb911c991b070a6792bb46386f2e4a675da34156d",
+          "raw_bytes": 1225136,
+          "format": "json.gz"
+        },
+        {
+          "path": "data/positions.parquet",
+          "sha256": "614fe51c210945106d95024e4ff9284750a39f2b7d76116b47d031934e490ca4",
+          "bytes": 90591,
+          "rows": 4322,
+          "format": "parquet",
+          "compression": "zstd"
+        }
+      ],
+      "verified_empty": false,
+      "evidence": {
+        "source_contract": "JoinQuant get_backtest full object or cloud-filtered increment",
+        "source_key_present": true,
+        "row_shape": "objects",
+        "fields": [
+          "amount",
+          "avg_cost",
+          "closeable_amount",
+          "daily_gains",
+          "gains",
+          "hold_cost",
+          "margin",
+          "pindex",
+          "price",
+          "security",
+          "security_name",
+          "side",
+          "time",
+          "today_amount"
+        ],
+        "unique_key": [
+          "time",
+          "pindex",
+          "security",
+          "side"
+        ],
+        "unique": true,
+        "time_order": "nondecreasing",
+        "time_range": {
+          "start": "2024-01-02 16:00:00",
+          "end": "2026-12-23 16:00:00"
+        },
+        "configured_range": {
+          "start": "2023-12-29",
+          "end": "2026-12-23"
+        },
+        "trading_day_association": "results_dates"
+      },
+      "time_range": {
+        "start": "2024-01-02 16:00:00",
+        "end": "2026-12-23 16:00:00"
+      },
+      "pagination": {
+        "mode": "single_complete_method_return",
+        "source": "get_backtest.positions",
+        "terminal": true,
+        "research_response_sha256": "c0638138baa8ba97031b233b5c89dd8c332d4d778953dd1daa2f12b714a4a8c0"
+      }
+    },
+    "orders": {
+      "required": true,
+      "status": "complete",
+      "rows": 294,
+      "files": [
+        {
+          "path": "raw/orders.json.gz",
+          "sha256": "d0acfd3e0cdf23ae4b01f010a23aadfce7e74d694ff737dd16d16be284283133",
+          "bytes": 6692,
+          "raw_sha256": "c6511a9df20e2cad904e4652f89f9203fb372e51472e7028f5744e196f20a512",
+          "raw_bytes": 114421,
+          "format": "json.gz"
+        },
+        {
+          "path": "data/orders.parquet",
+          "sha256": "329ab2b562896792ebf5b96fcc9a4d0d35a888a3e86f0558258df5ee18e8fc45",
+          "bytes": 12852,
+          "rows": 294,
+          "format": "parquet",
+          "compression": "zstd"
+        }
+      ],
+      "verified_empty": false,
+      "evidence": {
+        "source_contract": "JoinQuant get_backtest full object or cloud-filtered increment",
+        "source_key_present": true,
+        "row_shape": "objects",
+        "fields": [
+          "action",
+          "amount",
+          "cancel_time",
+          "comment",
+          "commission",
+          "entrust_time",
+          "filled",
+          "finish_time",
+          "gains",
+          "limit_price",
+          "match_time",
+          "pindex",
+          "price",
+          "security",
+          "security_name",
+          "side",
+          "status",
+          "time",
+          "type"
+        ],
+        "unique_key": [
+          "entrust_time",
+          "pindex",
+          "security",
+          "side",
+          "amount",
+          "price",
+          "source_occurrence"
+        ],
+        "unique": false,
+        "time_order": "nondecreasing",
+        "time_range": {
+          "start": "2024-01-02 09:30:00",
+          "end": "2026-12-21 09:30:00"
+        },
+        "configured_range": {
+          "start": "2023-12-29",
+          "end": "2026-12-23"
+        },
+        "trading_day_association": "results_dates"
+      },
+      "time_range": {
+        "start": "2024-01-02 09:30:00",
+        "end": "2026-12-21 09:30:00"
+      },
+      "pagination": {
+        "mode": "single_complete_method_return",
+        "source": "get_backtest.orders",
+        "terminal": true,
+        "research_response_sha256": "c0638138baa8ba97031b233b5c89dd8c332d4d778953dd1daa2f12b714a4a8c0"
+      }
+    },
+    "records": {
+      "required": true,
+      "status": "complete",
+      "rows": 0,
+      "files": [
+        {
+          "path": "raw/records.json.gz",
+          "sha256": "64406e753d82e11c6bd63d1d04bb6aa083eefa0a46949bbfce994d556b989f0f",
+          "bytes": 22,
+          "raw_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+          "raw_bytes": 2,
+          "format": "json.gz"
+        }
+      ],
+      "verified_empty": true,
+      "evidence": {
+        "source_contract": "JoinQuant get_backtest full object or cloud-filtered increment",
+        "source_key_present": true,
+        "row_shape": "objects",
+        "fields": [],
+        "unique_key": [
+          "time"
+        ],
+        "unique": true,
+        "time_order": "not_applicable",
+        "time_range": null,
+        "configured_range": {
+          "start": "2023-12-29",
+          "end": "2026-12-23"
+        },
+        "trading_day_association": "not_applicable"
+      },
+      "time_range": null,
+      "pagination": {
+        "mode": "single_complete_method_return",
+        "source": "get_backtest.records",
+        "terminal": true,
+        "research_response_sha256": "c0638138baa8ba97031b233b5c89dd8c332d4d778953dd1daa2f12b714a4a8c0"
+      }
+    },
+    "risk": {
+      "required": true,
+      "status": "complete",
+      "rows": 1,
+      "files": [
+        {
+          "path": "raw/risk.json.gz",
+          "sha256": "3a52ff5421aa04b1b7cb73c7c2bce0b8b10a835a95de4b92f587c35781356089",
+          "bytes": 560,
+          "raw_sha256": "12e307e930e7d4be9dea01bc153ccaa64556c305e6a6ad1b78cd159cce3dfa42",
+          "raw_bytes": 1077,
+          "format": "json.gz"
+        },
+        {
+          "path": "data/risk.parquet",
+          "sha256": "344b007e5f7bacaa2f251c6dff377ac28dbe90519d2e070e28148327aaa3d3a1",
+          "bytes": 10507,
+          "rows": 1,
+          "format": "parquet",
+          "compression": "zstd"
+        }
+      ],
+      "verified_empty": false,
+      "evidence": {
+        "source_contract": "JoinQuant get_backtest full object or cloud-filtered increment",
+        "source_key_present": true,
+        "row_shape": "objects",
+        "fields": [
+          "__version",
+          "algorithm_return",
+          "algorithm_volatility",
+          "alpha",
+          "annual_algo_return",
+          "annual_bm_return",
+          "avg_excess_return",
+          "avg_position_days",
+          "avg_trade_return",
+          "benchmark_return",
+          "benchmark_volatility",
+          "beta",
+          "day_win_ratio",
+          "excess_return",
+          "excess_return_max_drawdown",
+          "excess_return_max_drawdown_period",
+          "excess_return_sharpe",
+          "information",
+          "lose_count",
+          "max_drawdown",
+          "max_drawdown_period",
+          "max_leverage",
+          "period_label",
+          "profit_loss_ratio",
+          "sharpe",
+          "sortino",
+          "trading_days",
+          "treasury_return",
+          "turnover_rate",
+          "win_count",
+          "win_ratio"
+        ],
+        "unique_key": [
+          "single_summary_row"
+        ],
+        "unique": true,
+        "time_order": "not_applicable",
+        "time_range": null
+      },
+      "time_range": null,
+      "pagination": {
+        "mode": "single_complete_method_return",
+        "source": "get_backtest.risk",
+        "terminal": true,
+        "research_response_sha256": "c0638138baa8ba97031b233b5c89dd8c332d4d778953dd1daa2f12b714a4a8c0"
+      }
+    },
+    "period_risks": {
+      "required": true,
+      "status": "complete",
+      "rows": 10,
+      "files": [
+        {
+          "path": "raw/period_risks.json.gz",
+          "sha256": "3ede42dd7492cda7a233d9bfb4dd3e1765e5671413e984e2099ee3e8dbc370cb",
+          "bytes": 14226,
+          "raw_sha256": "e15c3d9198f6ddb062e58bb99956845d4c1f58a8a28b2a4cb5460f402a783f79",
+          "raw_bytes": 53870,
+          "format": "json.gz"
+        },
+        {
+          "path": "data/period_risks.parquet",
+          "sha256": "551a1aabf13293e5946903e4d97c75c06ba19fb98e2f3e8d7ede7fd5076bc58d",
+          "bytes": 14135,
+          "rows": 10,
+          "format": "parquet",
+          "compression": "zstd"
+        }
+      ],
+      "verified_empty": false,
+      "evidence": {
+        "source_contract": "JoinQuant get_backtest full object or cloud-filtered increment",
+        "source_key_present": true,
+        "row_shape": "objects",
+        "fields": [
+          "metric",
+          "payload_json"
+        ],
+        "unique_key": [
+          "metric"
+        ],
+        "unique": true,
+        "time_order": "not_applicable",
+        "time_range": null
+      },
+      "time_range": null,
+      "pagination": {
+        "mode": "single_complete_method_return",
+        "source": "get_backtest.period_risks",
+        "terminal": true,
+        "research_response_sha256": "c0638138baa8ba97031b233b5c89dd8c332d4d778953dd1daa2f12b714a4a8c0"
+      }
+    },
+    "official_summary": {
+      "required": true,
+      "status": "complete",
+      "rows": 722,
+      "files": [
+        {
+          "path": "data/official-summary.csv",
+          "sha256": "888d9d536f1f30008e5011944f72d7dccec3b9357301d2bde47ce29f00c5b7a8",
+          "bytes": 37138,
+          "format": "csv"
+        }
+      ],
+      "evidence": {
+        "evidence_version": 1,
+        "source": {
+          "kind": "joinquant_backtest_detail_export",
+          "url": "https://www.joinquant.com/algorithm/backtest/detail?backtestId=aa2b5abc7de308207a669d9cf9d8796d",
+          "action": "export_csv"
+        },
+        "encoding": "gb18030",
+        "header": [
+          "时间",
+          "基准收益",
+          "策略收益",
+          "当日盈利",
+          "当日亏损",
+          "当日买入",
+          "当日卖出",
+          "超额收益(%)"
+        ],
+        "rows": 722,
+        "related_datasets": [
+          "results",
+          "balances",
+          "orders"
+        ]
+      }
+    },
+    "normal_log": {
+      "required": false,
+      "status": "complete",
+      "rows": 634,
+      "files": [
+        {
+          "path": "raw/normal-log-e25eedc77fac8627a9d9bc07.jsonl.gz",
+          "sha256": "f84bb8159699999975dcd702a1e712e738b522bcc54be117562ad917d4d99333",
+          "bytes": 11507,
+          "raw_sha256": "e25eedc77fac8627a9d9bc0757f8bf5ac86bbd067500e7a2332b54ab1ae1ff25",
+          "raw_bytes": 211316,
+          "format": "jsonl.gz"
+        },
+        {
+          "path": "raw/normal-log-pages-57228bdeee0ae8444f5a6000.json.gz",
+          "sha256": "819174c85c259fab4cb24babc5a9d9df06eecf800c539a076a634cbc53456f4a",
+          "bytes": 9697,
+          "raw_sha256": "57228bdeee0ae8444f5a6000d4d6e6529577952e47d106012060889d8dade789",
+          "raw_bytes": 198564,
+          "format": "json.gz"
+        }
+      ],
+      "pagination": {
+        "pages": 8,
+        "cumulative_rows": 634,
+        "terminal": true,
+        "capped": false
+      }
+    },
+    "performance_profile": {
+      "required": false,
+      "status": "missing_at_source",
+      "evidence": {
+        "enable_profile_call": false,
+        "code_sha256": "a3f8a9818a92d685fc47014b7652a23bff0e5a992c2cabc02ec8c46620ace90d",
+        "official_reference": "JoinQuantAPI.pdf#enable_profile",
+        "profile_surface_supported": true,
+        "reason": "strategy code does not enable performance profiling"
+      }
+    },
+    "error_log": {
+      "required": false,
+      "status": "complete",
+      "rows": 0,
+      "verified_empty": true
+    },
+    "attribution_log": {
+      "required": true,
+      "status": "complete",
+      "rows": 724,
+      "files": [
+        {
+          "path": "raw/attribution-log-1f4c5383afd0351412fc64dc.jsonl.gz",
+          "sha256": "fcfd48af9426d0f5be295f861050d712de2c417a8cd81a00fac56f0ed24d150f",
+          "bytes": 786610,
+          "raw_sha256": "1f4c5383afd0351412fc64dcf0193eab418e6001f363c5d6dbeaa1169b2974aa",
+          "raw_bytes": 10523406,
+          "format": "jsonl.gz"
+        },
+        {
+          "path": "data/attribution_log-1f4c5383afd0351412fc64dc.parquet",
+          "sha256": "d4ddd83baaed504c7b82a22243c93d9a243b3029a2c6a5ceb80cf7c65cb3fb6e",
+          "bytes": 660143,
+          "rows": 724,
+          "format": "parquet",
+          "compression": "zstd"
+        }
+      ],
+      "evidence": {
+        "required": true,
+        "status": "complete",
+        "rows": 724,
+        "sha256": "1f4c5383afd0351412fc64dcf0193eab418e6001f363c5d6dbeaa1169b2974aa",
+        "token": "jq936ed31c844b6c479fc6a6f1dc984ac61d",
+        "first_seq": 1,
+        "last_seq": 724,
+        "run_start": true,
+        "run_end": true,
+        "evidence": {
+          "expected_token": "jq936ed31c844b6c479fc6a6f1dc984ac61d",
+          "source_path": "jq936ed31c844b6c479fc6a6f1dc984ac61d.jsonl",
+          "expected_start": "2023-12-29",
+          "expected_end": "2026-12-23",
+          "final_balance": {
+            "total_value": 2782201.21,
+            "cash": 837645.21
+          },
+          "final_balance_tolerance": 0.01
+        }
+      },
+      "verified_empty": false
+    }
+  },
+  "gate": {
+    "status": "pass",
+    "exceptions": [
+      "performance_profile:missing_at_source"
+    ]
+  }
+}
