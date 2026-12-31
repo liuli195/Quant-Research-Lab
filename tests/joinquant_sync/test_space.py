@@ -557,3 +557,25 @@ def test_ordinal_rotation(tmp_path):
     )
     assert actual["page_ordinal"] == "1" and actual["detail_url"] == "url=new"
     assert row["page_ordinal"] == "4"
+
+
+@pytest.mark.parametrize(
+    "values, expected",
+    [
+        ([" 281M/2.0G "], "281M/2.0G"),
+        (["12.5 MB / 2 GB"], "12.5 MB / 2 GB"),
+        ([], None),
+        (["1M/2G", "3M/2G"], None),
+        (["unknown 1M/2G"], None),
+    ],
+)
+def test_disk_usage_ignores_visible_memory(monkeypatch, values, expected):
+    from unittest.mock import Mock
+    from joinquant_sync import space
+
+    monkeypatch.setattr(cleanup, "workspace", lambda frame: "workspace")
+    frame = Mock()
+    frame.locator.return_value.inner_text.return_value = "419M/1.0G"
+    frame.locator.return_value.all_text_contents.return_value = values
+    assert space.ExclusiveFiles(frame).quota_display() == expected
+    frame.locator.assert_called_once_with("#show-disk-usage")

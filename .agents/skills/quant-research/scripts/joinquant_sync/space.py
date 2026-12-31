@@ -124,13 +124,15 @@ class ExclusiveFiles:
         from playwright.sync_api import Error
 
         try:
-            text = self.frame.locator("body").inner_text(timeout=3000)
+            values = self.frame.locator("#show-disk-usage").all_text_contents()
         except Error:
             return None
-        values = re.findall(
-            r"\d+(?:\.\d+)?\s*[KMG]B?\s*/\s*\d+(?:\.\d+)?\s*[KMG]B?", text
-        )
-        return values[0] if len(values) == 1 else None
+        if len(values) != 1:
+            return None
+        value = values[0].strip()
+        if re.fullmatch(r"\d+(?:\.\d+)?\s*[KMG]B?\s*/\s*\d+(?:\.\d+)?\s*[KMG]B?", value):
+            return value
+        return None
 
     def request(self, source, action, expected=None):
         from .research_cloud import _EXECUTE_JS
