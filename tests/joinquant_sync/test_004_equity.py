@@ -616,6 +616,16 @@ def test_early_late_and_cash(product004, monkeypatch):
     h.context.portfolio.cash -= 9.96
     h.call("2024-01-02", "open")
     assert not h.orders and "现金" in h.g.equity_block
+    api = h.callbacks["open"].__globals__
+    api["JQ_LIVE_LOG"] = "jq93other.jsonl"
+    with pytest.raises(ValueError, match="场次"):
+        h.call("2024-01-02", "open")
+    api["JQ_LIVE_LOG"] = h.log_path
+    saved = h.g.prepared
+    del h.g.prepared
+    with pytest.raises(ValueError, match="预备状态缺失"):
+        h.call("2024-01-02", "open")
+    h.g.prepared = saved
     h.g.equity_ready = None
     with pytest.raises(ValueError, match="不完整"):
         h.call("2024-01-02", "open")

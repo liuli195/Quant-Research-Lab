@@ -411,7 +411,11 @@ def save_decision():
 
 def verify_decision(context):
     if not getattr(g,"prepared",None):
+        if getattr(g,"completed_equity",None) or g.sessions or getattr(g,"event_inputs",None) and g.closed:
+            raise ValueError("权益预备状态缺失，请重放")
         return
+    if g.simulation and g.audit_path!=JQ_LIVE_LOG:
+        raise ValueError("模拟权益场次日志不符")
     if g.equity_owner!=(JQ_SOURCE_SHA,context.run_params.type,JQ_LIVE_OWNER,JQ_ORIGINAL_START):
         raise ValueError("重启权益来源不符")
     if g.simulation and (not getattr(g,"completed_equity",None)
@@ -613,6 +617,7 @@ def initialize(context):
     if getattr(g,"equity_owner",None):
         if g.equity_owner!=(JQ_SOURCE_SHA,context.run_params.type,JQ_LIVE_OWNER,JQ_ORIGINAL_START):
             raise ValueError("重启权益来源不符")
+        verify_decision(context)
         restore_events()
         register_sessions()
         return
