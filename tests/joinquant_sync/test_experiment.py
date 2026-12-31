@@ -319,3 +319,55 @@ def test_original_slot_after_confirmed_first_failure(tmp_path, monkeypatch):
     fixed.atomic_save(slot/"first.closed.json", dict(failure="changed"))
     with pytest.raises(ValueError, match="failed compile proof"):
         job.fixed_history(Mock(), name)
+
+
+def test_expired_approval_covers_remaining_operations(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from joinquant_sync import fixed, run_stage as stage
+    import pytest
+
+    now = [1000]
+    monkeypatch.setattr(stage.time, "time", lambda:now[0])
+    monkeypatch.setattr(stage.editor, "short_settings", lambda *a:{"mode":"short"})
+    monkeypatch.setattr(stage.editor, "compile_control", lambda p:None)
+    usage = dict(remaining=30, used=30, limit=60)
+    monkeypatch.setattr(stage.editor, "quota", lambda p:usage)
+    monkeypatch.setattr(stage.editor, "confirm_free", lambda p:dict(quota=usage))
+    for start in ("upload","compile"):
+        logs = []
+        args = SimpleNamespace(operation="upload", run=start, allow_paid=False,
+            estimate_minutes=1, compile_minutes=.1, basis="real", max_seconds=5, approve=None)
+        job = SimpleNamespace(slot=tmp_path, token=start, name="test", args=args,
+            credits=0, form=dict(settings={"mode":"full"}), build_count=0,
+            compile_intent=tmp_path/(start+".compile"), submission_binding=lambda:"bind",
+            log=lambda **kw:logs.append(kw))
+        assert not stage.authorize_upload(job, None)
+        args.approve = logs[-1]["approval"]
+        assert stage.authorize_upload(job, None)
+        original = args.approve
+        now[0] += 610
+        def perform(operation):
+            args.operation = operation
+            args.estimate_minutes = .1 if operation == "compile" else 1
+            cfg = {"mode":"short" if operation=="compile" else "full"}
+            report = stage.stage_budget(job, None, cfg)
+            if not stage.approved(job, report):
+                return None
+            stage.recheck_budget(job, None, report)
+            return report
+        assert perform(start) is None
+        key = args.approve = logs[-1]["approval"]
+        assert logs[-1]["remaining_stages"][-1] == "submit"
+        approved = perform(start)
+        assert approved["additional_approval"] == key
+        del job.quote_key
+        args.approve = key
+        compiled = perform("compile") if start == "upload" else approved
+        fixed.evidence(job.compile_intent, dict(report=compiled, approval=original))
+        job.build_count = 1
+        args.approve = None
+        assert perform("submit")["renewed_from"] == key
+        (tmp_path/(start+"."+key+".renewed.json")).unlink()
+        now[0] += 620
+        with pytest.raises(ValueError, match="renewal|supplement"):
+            perform("submit")
