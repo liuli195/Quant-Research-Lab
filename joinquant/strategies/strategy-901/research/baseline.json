@@ -1,0 +1,9 @@
+{
+  "project_id": "strategy-901",
+  "universe": ["510300.XSHG"],
+  "parameters": {"fast": 5, "slow": 20, "quantity": 100},
+  "expansion": {
+    "fields": {"parameters.fast": [2, 10], "parameters.slow": [10, 60], "parameters.quantity": [100, 100]},
+    "constraints": [["parameters.fast", "<", "parameters.slow"]]
+  }
+}
