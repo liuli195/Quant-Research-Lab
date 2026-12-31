@@ -396,3 +396,43 @@ def test_reload_notice(extra):
             assert editor.read_form(page) == expected
             assert not page.locator(".modal:visible").count()
         assert state["uploads"] == 1
+
+
+@pytest.mark.real
+@pytest.mark.parametrize("recover,changed", [(False, False), (True, False), (False, True)])
+def test_slow_log_check_does_not_leave_editor_autosaving(tmp_path, recover, changed):
+    from joinquant_sync import offline_page, trial
+    job = trial.Trial(tmp_path)
+    job.slot = tmp_path
+    job.guard = lambda page: None
+    job.recheck_slot = lambda *args: None
+    cfg = dict(start_date="2025-01-01", end_date="2025-02-01", capital="1000",
+               frequency="day", py_version="3")
+    initial = dict(code="# original", settings=cfg)
+    job.form = dict(initial, code="# candidate")
+    job.save("template.json", initial)
+    if recover:
+        job.save("upload.json", job.form)
+    state = dict(saved=job.form if recover else initial, uploads=0)
+    checks = []
+
+    def slow(page, create=False):
+        checks.append(create)
+        if changed:
+            state["saved"] = dict(initial, code="# concurrent")
+        page.wait_for_timeout(500)
+
+    job.check_logs = slow
+    with offline_page.fixture(state, None, lambda k,v: rehearsal.apply(state,k,v),
+                              dict(intercepted=0, blocked=0)) as page:
+        page.evaluate("""() => {setTimeout(()=>fetch("/algorithm/index/save",
+            {method:"POST",body:JSON.stringify(values())}),300)}""")
+        if changed:
+            with pytest.raises(ValueError, match="editor changed"):
+                job.apply_operation(page, "upload", state["saved"])
+            assert not (tmp_path/"upload.json").exists()
+        else:
+            job.apply_operation(page, "upload", state["saved"])
+            assert rehearsal.read(tmp_path/"readback.json") == job.form
+        assert checks == [not recover]
+        assert state["uploads"] == int(not recover and not changed)

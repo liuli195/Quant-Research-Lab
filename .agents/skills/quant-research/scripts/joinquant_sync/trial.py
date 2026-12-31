@@ -635,7 +635,7 @@ class Trial:
                 ):
                     raise ValueError("auto_save_mismatch")
                 if self.slot:
-                    self.check_logs(page)
+                    self.check_upload_logs(page, doc, create=False)
                 if requests:
                     raise ValueError("unexpected_save_request")
                 if doc != expected:
@@ -661,6 +661,18 @@ class Trial:
                 self.save("readback.json", actual)
             if recovering:
                 self.log(recovered=True, settings=actual["settings"])
+
+    def check_upload_logs(self, page, doc, *, create):
+        if not self.slot:
+            return self.check_logs(page, create=create)
+        # The idle editor auto-saves even untouched code during slow workspace checks.
+        url = page.url
+        page.goto("about:blank")
+        self.check_logs(page, create=create)
+        self.open_editor(page, {"url": url})
+        editor.stable_editor(page)
+        if editor.read_form(page) != doc:
+            raise ValueError("editor changed during log check")
 
     def check_logs(self, page,create=False, completed=False, formal=None):
         from .research_cloud import _research_frame, _FILE_JS
@@ -696,7 +708,7 @@ class Trial:
             raise ValueError("never_resubmit")
         self.log(quota=editor.quota(page))
         if op=="upload":
-            self.check_logs(page,create=True)
+            self.check_upload_logs(page, doc, create=True)
         if op == "upload":
             if doc["code"] != read(self.out / "template.json")["code"]:
                 raise ValueError("unexpected_template")
