@@ -264,15 +264,21 @@ def save_editor(page, account, target, expected, events, dialogs):
 
     # Keep the original editor confirmation. Network idle can precede the POST.
     try:
-        saved = button.filter(has_text=re.compile(r"^\s*已保存\s*$"))
-        saved.or_(modal).first.wait_for(
-            state="visible", timeout=max(1, (deadline - time.monotonic()) * 1000)
+        # The live button contains three labels at once. Only innerText excludes
+        # the two hidden states. Text selectors also match the hidden "已保存".
+        page.wait_for_function(
+            """dialogs => {
+                const button = document.getElementById("algo-save-button");
+                return dialogs.seen || (button?.getClientRects().length &&
+                    button.innerText.trim() === "已保存");
+            }""",
+            arg=dialogs, timeout=max(1, (deadline - time.monotonic()) * 1000),
         )
     except PageTimeout as exc:
         raise ValueError("save_timeout") from exc
-    if modal.count() or not saved.is_visible():
+    if modal.count() or dialogs.evaluate("s => s.seen"):
         raise ValueError("unexpected_save_dialog")
-    if len(requests) != 1:
+    if not button.is_visible() or button.inner_text().strip() != "已保存" or len(requests) != 1:
         raise ValueError("ambiguous_save")
     return requests[0]
 

@@ -19,7 +19,9 @@ HTML = """<!doctype html><meta charset="utf-8">
 <input id="startTime"><input id="endTime"><input id="daily_backtest_capital_base_box">
 <input type="hidden" id="frequency"><div id="edit-pyVersion"><select><option value="3">Python3</option></select></div>
 <div class="run-time-popover-html">今日已运行时长：0.25分钟 免费可用时长：60分钟</div>
-<button id="algo-save-button">保 存</button>
+<button id="algo-save-button"><span class="button-label">
+<span>保 存</span><span hidden>保存中</span><span hidden>已保存</span>
+</span></button>
 <button id="compile-button">编译运行</button><div id="daily-errors-tab"></div>
 <div id="daily-logs-tab"></div><button hidden id="cancel-daily-backtest-button">取消</button><a id="full-backtest-button"><div id="daily-new-backtest-button">运行回测</div></a>
 <div id="jobs"></div><a id="download" download="sample.zip">下载</a></main>
@@ -50,7 +52,9 @@ function values(){
 }
 el("algo-save-button").onclick=async()=>{
   const button=el("algo-save-button");
-  button.textContent="保存中";
+  const labels=button.querySelectorAll(".button-label > span");
+  labels[0].hidden=true;
+  labels[1].hidden=false;
   const r=await fetch("/algorithm/index/save",{method:"POST",body:JSON.stringify(values())});
   const result=await r.json();
   if(result.dialog) {
@@ -60,7 +64,11 @@ el("algo-save-button").onclick=async()=>{
     popup.remove();
   }
   if(result.delay) await new Promise(resolve=>setTimeout(resolve,result.delay));
-  if(!result.stuck) button.textContent=result.badLabel?"失败，之前已保存":"已保存";
+  if(!result.stuck){
+    labels[1].hidden=true;
+    if(result.badLabel) labels[2].textContent="失败，之前已保存";
+    labels[2].hidden=false;
+  }
 };
 el("compile-button").onclick=()=>{
   el("cancel-daily-backtest-button").hidden=false;
