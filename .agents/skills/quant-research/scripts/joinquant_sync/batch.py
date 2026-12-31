@@ -164,13 +164,22 @@ class Window(ExitStack):
     @contextmanager
     def kernel(self):
         with ExitStack() as engine:
-            execute = engine.enter_context(research_cloud.research_session(self.store.frame))
+            marker = self.record.with_suffix(".kernel")
+            execute = engine.enter_context(research_cloud.research_session(self.store.frame,marker))
             self.stats["starts"]+=1
             try:
                 yield execute
+            except Exception as exc:
+                self.stats["operation_error"]=type(exc).__name__
+                self.stats["timeout"]="timeout" in (type(exc).__name__+str(exc)).lower()
+                raise
             finally:
                 with self.timer("shutdown_seconds"):
-                    engine.close()
+                    try:
+                        engine.close()
+                    except Exception as exc:
+                        self.stats["shutdown_error"]=type(exc).__name__
+                        raise
                     self.stats["stops"]+=1
 
     def request(self,program):
@@ -195,6 +204,9 @@ class Window(ExitStack):
         return measured
 
     def __exit__(self,kind,error,tb):
+        if error is not None:
+            self.stats.setdefault("operation_error",type(error).__name__)
+            self.stats.setdefault("timeout","timeout" in (type(error).__name__+str(error)).lower())
         if kind and self.purged and "capacity" not in self.stats:
             try:
                 self.segment()

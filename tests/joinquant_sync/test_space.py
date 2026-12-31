@@ -602,7 +602,7 @@ def test_batch_receipts_do_not_repeat_actions(completed,monkeypatch):
     monkeypatch.setattr(cleanup,"workspace",lambda f:c.store.account)
     values=iter([8192,4096])
     monkeypatch.setattr(batch.research_cloud,"research_session",
-        lambda frame:nullcontext(lambda code:json.dumps(dict(allocated=next(values),neighbors="ok",remaining=0))))
+        lambda frame,marker:nullcontext(lambda code:json.dumps(dict(allocated=next(values),neighbors="ok",remaining=0))))
     with batch.Window(c.profile,version,c.tmp_path/"report.json",[(rel,c.token,value)]) as window:
         report=space.clean_run(c.profile,c.folder,proof,[],version,authority=lambda:None,batch=window)
         assert not report["confirmed"]

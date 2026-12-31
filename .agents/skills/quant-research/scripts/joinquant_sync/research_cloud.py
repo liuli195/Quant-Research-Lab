@@ -185,6 +185,11 @@ async ({ code, lifecycle, owned }) => {
   const session = (crypto.randomUUID && crypto.randomUUID()) || `archive-${Date.now()}`;
   let kernel;
   try {
+    if (lifecycle === "absent") {
+      const response = await ajax(base+"api/kernels", {type:"GET", cache:false});
+      return {ok:response.status===200 && Array.isArray(response.data) &&
+        response.data.every(k=>k && typeof k.id==="string" && k.id && k.id!==owned)};
+    }
     if (lifecycle === "stop") {
       const closed = await ajax(base+"api/kernels/"+encodeURIComponent(owned), {type:"DELETE"});
       return {ok:closed.status===204, status:closed.status};
@@ -292,9 +297,20 @@ def workspace(frame):
 
 
 @contextmanager
-def research_session(frame):
+def research_session(frame, marker=None):
     """Own only the new kernel returned by this frame. Never attach to a listed one."""
+    from . import fixed
     origin = frame.url
+    identity = fixed.fingerprint(origin)
+    if marker and marker.exists():
+        prior = fixed.read(marker)
+        if prior["owned"] is not None:
+            if (prior["workspace"]!=identity or not prior["owned"]
+                    or not frame.evaluate(_EXECUTE_JS,dict(lifecycle="absent",owned=prior["owned"])).get("ok")):
+                raise ResearchCloudError("previous private kernel shutdown unconfirmed")
+    if marker:
+        # No trustworthy identifier if the start response itself is lost.
+        fixed.atomic_save(marker,dict(workspace=identity,owned=""))
     started = frame.evaluate(_EXECUTE_JS, dict(lifecycle="start"))
     owned = started.get("kernel")
     if not started.get("ok") or not isinstance(owned,str) or not owned.replace("-","").isalnum():
@@ -311,9 +327,13 @@ def research_session(frame):
         return result.get("stdout")
 
     try:
+        if marker:
+            fixed.atomic_save(marker,dict(workspace=identity,owned=owned))
         yield lambda code: call("use",code)
     finally:
         call("stop")
+        if marker:
+            fixed.atomic_save(marker,dict(workspace=identity,owned=None))
 
 
 def fetch_research_backtest(

@@ -116,7 +116,7 @@ def test_window_reuses_private_session_and_measures_batch(monkeypatch,tmp_path):
         yield SimpleNamespace(account="workspace",frame=object(),quota_display=lambda:None)
         events.append("closed")
     @contextmanager
-    def kernel(frame):
+    def kernel(frame,marker):
         events.append("start")
         values=iter([100,60])
         def execute(code):
@@ -149,7 +149,7 @@ def test_shutdown_failure_is_not_success(tmp_path,monkeypatch):
     from joinquant_sync import batch
     store=SimpleNamespace(frame=object(),account="account",quota_display=lambda:None)
     @contextmanager
-    def kernel(frame):
+    def kernel(frame,marker):
         yield lambda program: json.dumps(dict(allocated=100,neighbors="same"))
         raise TimeoutError("not closed")
     from contextlib import nullcontext
@@ -242,3 +242,40 @@ def test_resumed_capacity_ignores_idle_interval():
     assert not capacity_ok(evidence)
     evidence["segments"]=[segment(200,180,"two")]
     assert not capacity_ok(evidence)
+
+
+def test_unresolved_kernel_blocks_next_window_and_preserves_timeout(tmp_path):
+    from joinquant_sync import batch,research_cloud
+    events=[]
+    class Frame:
+        url="https://www.joinquant.com/user/one/tree"
+        closed=False
+        def evaluate(self,script,args):
+            action=args["lifecycle"]
+            events.append(action)
+            if action=="absent":
+                assert args["owned"]=="original"
+                return dict(ok=self.closed)
+            if action=="start":
+                return dict(ok=True,kernel="new" if self.closed else "original")
+            if action=="use":
+                return dict(ok=False,error="research execution timeout")
+            return dict(ok=self.closed,status=204 if self.closed else 200)
+    frame=Frame()
+    def open_window():
+        window=batch.Window(tmp_path,"version",tmp_path/"report.json",[])
+        window.store=SimpleNamespace(frame=frame)
+        return window
+    first=open_window()
+    with pytest.raises(research_cloud.ResearchCloudError):
+        with first,first.kernel() as execute:
+            execute("check")
+    assert first.stats["timeout"] and first.stats["shutdown_error"]
+    with pytest.raises(research_cloud.ResearchCloudError):
+        with open_window().kernel():
+            pytest.fail("unverified old session")
+    assert events==["start","use","stop","absent"]
+    frame.closed=True
+    with open_window().kernel():
+        pass
+    assert events[-3:]==["absent","start","stop"]

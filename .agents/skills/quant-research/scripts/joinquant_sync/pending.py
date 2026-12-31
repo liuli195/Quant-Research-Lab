@@ -339,7 +339,7 @@ def cleanup(repo, profile, number, event, resume, renew, confirm):
             window.stats["stage"]="closed"
         except Exception as exc:
             window.stats["error"]=type(exc).__name__
-            window.stats["timeout"]="timeout" in (type(exc).__name__+str(exc)).lower()
+            window.stats["timeout"]=window.stats.get("timeout",False) or "timeout" in (type(exc).__name__+str(exc)).lower()
             raise
         finally:
             window.stats["elapsed_seconds"]=time.monotonic()-started
