@@ -39,7 +39,9 @@ def sample(kind):
         source="stock" if stock else "fund",
         record=DAYS[0],
         ex=DAYS[1],
-        pay=None if split else DAYS[2],
+        pay=DAYS[
+            2
+        ],  # synthetic confirmation date, never a cash payment for unit changes
         known="2024-01-02",
         unit="ratio" if split else ("ten" if stock else "one"),
         value=dict(split="2", merge=".5", stock=".04", fund=".0004")[kind],
@@ -188,8 +190,11 @@ def exercise(product, data, sim, case, mp):
             day=int(day[-2:]), hour=9, minute=29
         )
         h.callbacks["open"].__globals__["get_current_data"] = lambda: h.quotes
+        delivered = []
         for delay in delivery:
             if k == 1 + (1 if notice == "reversed" else delay):
+                stamp = DAYS[2] if notice == "reversed" and delay else DAYS[1]
+                delivered.append(stamp)
                 h.app["on_event"](
                     h.context,
                     NS(
@@ -197,9 +202,7 @@ def exercise(product, data, sim, case, mp):
                         security=code,
                         dividends=[
                             dict(
-                                date=DAYS[0]
-                                if notice == "reversed" and not delay
-                                else DAYS[1],
+                                date=stamp,
                                 bonus_pre_tax=cash,
                                 scale_factor=ratio,
                             )
@@ -207,7 +210,8 @@ def exercise(product, data, sim, case, mp):
                     ),
                 )
         if notice == "reversed" and k == 2:
-            assert [v[1] for v in sorted(g.equity_notices)] == DAYS[:2]
+            assert delivered == ["2024-01-05", "2024-01-04"]
+            assert {v[1] for v in g.equity_notices} == set(delivered)
         h.call(day, "open")
         assert not g.equity_block, (case, day, g.equity_block)
         if k == 1:
