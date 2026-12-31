@@ -4,6 +4,7 @@ import json
 import math
 import re
 import time
+from decimal import Decimal
 from datetime import datetime, timedelta, timezone
 
 from . import backtest_editor as editor, fixed, shared_log
@@ -30,7 +31,7 @@ def estimate(job, page, settings, review=None):
         limit = 5 if args.max_seconds is None else args.max_seconds
         if not positive(limit) or limit > 5:
             raise ValueError("compile performance limit required")
-        minutes = args.compile_minutes + args.estimate_minutes
+        minutes = float(Decimal(str(args.compile_minutes)) + Decimal(str(args.estimate_minutes)))
         extra = dict(compile_minutes=args.compile_minutes, formal_minutes=args.estimate_minutes,
                      short=editor.short_settings(settings, today()), builds=job.build_count)
     else:
@@ -43,10 +44,10 @@ def estimate(job, page, settings, review=None):
         usage = editor.quota(page)
     else:
         usage = editor.confirm_free(page)["quota"]
-    required = minutes
+    required = Decimal(str(minutes))
     if args.operation == "compile":
-        required += read(experiment_path(job))["report"]["formal_minutes"]
-    after = usage["remaining"] - required
+        required += Decimal(str(read(experiment_path(job))["report"]["formal_minutes"]))
+    after = float(Decimal(str(usage["remaining"])) - required)
     rate = editor.overrun_rate(page) if after < 0 else None
     points = 0 if after >= 0 else (math.ceil(-after / rate[0]) * rate[1] if rate else None)
     report = dict(
@@ -62,7 +63,7 @@ def estimate(job, page, settings, review=None):
         basis=args.basis.strip(),
         after=after,
         enough=after >= 0,
-        remaining_estimate=required,
+        remaining_estimate=float(required),
         estimated_points=points,
         rate=rate,
         allow_paid=False,
@@ -114,6 +115,18 @@ def authorize_upload(job, page):
     return True
 
 
+def verify_supplement(job, report, approval):
+    path = job.slot / (job.token + ".remaining-preview.json")
+    saved = read(path) if path.is_file() else None
+    if (not saved or fingerprint(saved) != report.get("additional_approval")
+            or saved["report"].get("experiment") != approval
+            or not saved["report"].get("allow_paid")
+            or saved["report"]["rate"] != report["rate"]
+            or scope(saved["report"]) != {k: v for k, v in scope(report).items()
+                                          if k != "additional_approval"}):
+        raise ValueError("supplement missing or changed")
+
+
 def stage_budget(job, page, settings, review=None):
     """Recheck the approved envelope without granting another run or changing inputs."""
     path = experiment_path(job)
@@ -158,6 +171,8 @@ def stage_budget(job, page, settings, review=None):
     if stage == "submit":
         compiled = read(job.compile_intent)["report"]
         if compiled.get("allow_paid"):
+            if not original.get("allow_paid"):
+                verify_supplement(job, compiled, approval)
             permission = compiled
     if permission.get("allow_paid"):
         if not report["enough"] and report["rate"] != permission["rate"]:
@@ -174,7 +189,7 @@ def approved(job, report):
     experiment = report.get("experiment")
     key = getattr(job, "quote_key", args.approve)
     if experiment:
-        if report["allow_paid"] or report["enough"]:
+        if report["allow_paid"] or (report["enough"] and not args.allow_paid):
             if key not in (None, experiment) or (args.allow_paid and not report["allow_paid"]):
                 raise ValueError("experiment approval changed")
             args.approve = experiment
@@ -183,7 +198,9 @@ def approved(job, report):
     else:
         path = job.slot / (job.token + ".preview.json")
     if args.allow_paid:
-        if report["enough"] or report["rate"] is None:
+        if report["enough"] and key and path.is_file():
+            report["rate"] = read(path)["report"]["rate"]
+        if not report["rate"]:
             raise ValueError("paid approval requires a current rate and shortfall")
         report["allow_paid"] = True
     if not key or (experiment and key == experiment):
@@ -471,6 +488,13 @@ def compile_receipt(job, page, rows):
         )
         if receipt["decision"] == "stop":
             receipt["failure"] = "compile performance exceeded"
+    # Preserve signed legacy observations on both status and review.
+    path = job.slot / (job.token + ".checked.json")
+    if path.exists():
+        saved = read(path)
+        for key in ("usage", "credits", "charged_seconds"):
+            if key in saved:
+                receipt[key] = saved[key]
     return receipt, raw
 
 
@@ -542,10 +566,6 @@ def require_review(job, page):
     if saved["decision"] == "investigate" and not diagnosis:
         raise ValueError("performance diagnosis required before submission")
     receipt, raw = compile_receipt(job, page, job.snapshot)
-    # Old receipts signed these observations. They carry no execution authority.
-    for key in ("usage", "credits", "charged_seconds"):
-        if key in saved:
-            receipt[key] = saved[key]
     if (
         saved != dict(receipt, history=fingerprint(fixed.index(job.snapshot)))
         or saved != read(job.out / "compile-checked.json")
@@ -569,6 +589,11 @@ def validate_submission(job, intent):
         if (not permit.is_file() or fingerprint(read(permit)) != intent["approval"]
                 or compile_intent["approval"] != intent["approval"]):
             raise ValueError("experiment approval missing or changed")
+        if not read(permit)["report"].get("allow_paid"):
+            for record in (compile_intent, intent):
+                if record["report"].get("allow_paid"):
+                    verify_supplement(job, record["report"], intent["approval"])
+                    break
 
 
 def check_pair(job, intent, short):

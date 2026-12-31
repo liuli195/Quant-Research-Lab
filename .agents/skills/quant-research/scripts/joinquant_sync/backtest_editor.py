@@ -3,6 +3,7 @@
 import re
 import math
 import time
+from decimal import Decimal
 from contextlib import contextmanager
 from datetime import date, timedelta
 from pathlib import Path
@@ -34,7 +35,7 @@ def quota(page):
     limit = minutes("免费可用时长")
     if not math.isfinite(limit) or not math.isfinite(used) or limit < 0 or used < 0:
         raise ValueError("quota_unconfirmed")
-    return dict(used=used, limit=limit, remaining=max(0., limit - used))
+    return dict(used=used, limit=limit, remaining=max(0., float(Decimal(str(limit)) - Decimal(str(used)))))
 
 
 # Match the entire informational notice. Never consent to billing or change preferences.
@@ -137,7 +138,7 @@ def check_target(page, account, target):
 
 def inspect(page, account, target):
     check_target(page, account, target)
-    if quota(page)["remaining"] <= 0 and not callable(target):
+    if not callable(target) and quota(page)["remaining"] <= 0:
         raise ValueError("free_time_insufficient")
     return read_form(page)
 

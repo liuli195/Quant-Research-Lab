@@ -509,6 +509,13 @@ def test_existing_strategy_new_run_and_disconnect(
     short.write_bytes(original_log)
     checked = next(r for r in call("compile-status") if "review" in r)
     assert checked["performance"]["seconds"] == 4
+    if not cross_run:
+        saved = first.with_name("compile-checked.json")
+        shared_checked = reservation.parents[1] / (plan["token"] + ".checked.json")
+        legacy = dict(json.loads(saved.read_bytes()),usage=dict(usage),credits=0,charged_seconds=0)
+        for f in (saved, shared_checked):
+            f.write_text(json.dumps(legacy))
+        checked = next(r for r in call("compile-status") if "review" in r)
     assert checked["platform_seconds"] == 4 and "charged_seconds" not in checked
     assert checked["decision"] == "investigate" and checked["slowest"] == "example"
     call("submit",reason="review",extra=budget)
@@ -557,6 +564,7 @@ def test_existing_strategy_new_run_and_disconnect(
         paid=next(r for r in call("submit",extra=pay) if "approval" in r)
         assert paid["allow_paid"] and not clicks
         proceed=[*pay,"--approve",paid["approval"]]
+        usage.update(used=1.,remaining=59.)
     call("submit", reason="disconnect",extra=proceed)
     row.update(detail_url=receipt[:-32] + "7" * 32, aliases=["7" * 32])
     call("submit", reason="already_requested")
@@ -635,6 +643,14 @@ def test_existing_strategy_new_run_and_disconnect(
     call("status",reason="experiment approval")
     assert not first.with_name("settlement.json").exists()
     permit.write_bytes(backup)
+    if cross_run:
+        supplement = reservation.parents[1] / (plan["token"] + ".remaining-preview.json")
+        proof = supplement.read_bytes()
+        supplement.unlink()
+        call("status",reason="supplement")
+        supplement.write_bytes(b"{}")
+        call("status",reason="supplement")
+        supplement.write_bytes(proof)
     monkeypatch.setattr(trial.editor, "quota", lambda *a: pytest.fail("meter after execution"))
     usage.update(used=60. if cross_run else 1.,remaining=0. if cross_run else 59.)
     call("status")
@@ -866,6 +882,24 @@ def test_live_quota_display(used, remaining):
     assert editor.overrun_rate(page) is None
     with pytest.raises(ValueError, match="quota_unconfirmed"):
         editor.quota(page)
+
+
+def test_exact_budget_and_meter_independent_read(monkeypatch):
+    from types import SimpleNamespace as NS
+    from unittest.mock import Mock
+    from joinquant_sync import run_stage as stage
+    page=Mock()
+    page.locator.return_value.all_text_contents.return_value=[
+        "今日已运行时长：59.7分钟；免费可用时长：60分钟 超出部分每30分钟需消耗2积分"]
+    monkeypatch.setattr(stage.editor,"confirm_free",lambda p: {"quota":stage.editor.quota(p)})
+    args=NS(operation="upload",run="other",basis="actual",compile_minutes=.1,
+            estimate_minutes=.2,max_seconds=None)
+    job=NS(args=args,form={},name="sample",credits=None,build_count=0,submission_binding=lambda:"sample")
+    report=stage.estimate(job,page,dict(start_date="2024-01-01",end_date="2025-01-01"))
+    assert report["enough"] and report["estimated_points"]==0
+    monkeypatch.setattr(stage.editor,"read_form",lambda p: "done")
+    page.locator.return_value.all_text_contents.return_value=[]
+    assert stage.editor.inspect(page,None,lambda p:None)=="done"
 
 
 def test_quota_is_not_compile_clock():
