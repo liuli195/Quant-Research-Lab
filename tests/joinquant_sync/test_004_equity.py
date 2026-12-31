@@ -63,6 +63,78 @@ def test_observable_versions(product004, monkeypatch):
     assert changed[0] != unchanged[0] and changed[1]
 
 
+def calls_on(h, day, phase):
+    cutoff = day + ("T09:30:00" if phase == "open" else "T15:30:00")
+    return [entry[1:] for entry in h.timeline if entry[0] == cutoff]
+
+
+def assert_cycle(entries, pool, day):
+    assert entries[0] == ("enter",) and entries[-1] == ("return",)
+    assert [v[0] for v in entries[1:3]] == ["fund", "stock"]
+    for entry, codes in zip(
+        entries[1:3],
+        [tuple(sorted(c[:6] for c in pool[:-1])), (pool[-1],)],
+        strict=True,
+    ):
+        assert entry[1:4] == (codes, "2000-01-01", day)
+        assert not entry[-1]
+    assert all(v[0] == "order" for v in entries[3:-1])
+
+
+def test_old_query_evidence(product004, monkeypatch):
+    h = make_platform(product004, monkeypatch, simulation=True, files={})
+    day = "2023-12-29"
+    h.call(day, "15:30")
+    cycle = calls_on(h, day, "15:30")
+    assert_cycle(cycle, h.g.cfg.codes, day)
+    for bad in (
+        cycle[:1] + cycle[2:],
+        cycle[:2] + cycle[1:],
+        cycle[::-1],
+        cycle[:1] + [("order",)] + cycle[1:],
+        [cycle[0], cycle[-1]],
+    ):
+        with pytest.raises(AssertionError):
+            assert_cycle(bad, h.g.cfg.codes, day)
+
+
+def noon_versions(change):
+    # 昨日公告今天午间补录，登记在今天收盘；明日才可用的更正不倒填。
+    early = None if change == "add" else 8
+    close = dict(add=8, correct=4, cancel=None, overnight=8)[change]
+    return early, close, 4 if change == "overnight" else close
+
+
+def test_noon_oracle():
+    for change, claim in zip(
+        ("add", "correct", "cancel", "overnight"), (199.2, 99.6, 0, 199.2)
+    ):
+        early, close, next_open = noon_versions(change)
+        assert early == (None if change == "add" else 8)
+        assert 24900 * (close or 0) / 1000 == claim
+        assert (close != next_open) == (change == "overnight")
+    # 峰值100万，除息后未加应收时919900，8%临界在920000。
+    assert 919900 + 99.6 < 920000 < 919900 + 199.2
+
+
+def scenario(kind, owner, notice, phase):
+    qty = (
+        200 if owner in ("ordinary", "both") else 0,
+        400 if owner in ("credit", "both") else 0,
+    )
+    unit = dict(stock=0.004, fund=0.0004, split=2, merge=0.5)[kind]
+    deliveries = dict(
+        on_time=(0,),
+        missing=(),
+        late1=(1,),
+        late3=(3,),
+        late5=(5,),
+        duplicate=(0, 0),
+        reversed=(1, 0),
+    )[notice]
+    return qty, tuple(v * unit for v in qty), deliveries, phase
+
+
 def cases():
     return product(
         ("stock", "fund", "split", "merge"),
@@ -75,11 +147,20 @@ def cases():
 def verify_trace(expected, observed):
     assert len(expected) == len(observed)
     for original, actual in zip(expected, observed):
-        assert original == actual, (original["day"], set(original) ^ set(actual))
+        assert original == actual, (
+            original["day"],
+            [
+                k
+                for k in original.keys() | actual.keys()
+                if k not in actual or k not in original or actual[k] != original[k]
+            ],
+        )
 
 
 def test_oracle_rejects_mutations():
     assert len(set(cases())) == 672
+    for case in cases():
+        scenario(*case)
     expected = [
         dict(
             day="2024-10-25",

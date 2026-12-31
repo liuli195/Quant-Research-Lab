@@ -175,14 +175,16 @@ def run(source, sim, label):
             )
         h.app["on_strategy_end"](h.context)
         target = root / (label + ("-sim" if sim else "-full"))
-        if label == "old" and target.with_suffix(".json").exists():
-            raise FileExistsError(
-                "Use a fresh evidence directory for the old baseline."
-            )
-        target.with_suffix(".log").write_text(h.log, "utf8")
-        target.with_suffix(".json").write_text(
-            json.dumps(results, ensure_ascii=False), "utf8"
-        )
+        from contextlib import ExitStack
+
+        with ExitStack() as stack:
+            outputs = {
+                suffix: stack.enter_context(target.with_suffix(suffix).open("xb"))
+                for suffix in (".log", ".json", ".calls")
+            }
+            outputs[".log"].write(h.log.encode())
+            outputs[".json"].write(json.dumps(results, ensure_ascii=False).encode())
+            outputs[".calls"].write(json.dumps(h.timeline).encode())
         assert len(h.orders) == 294
         check_reference(results, sim, label)
         print(

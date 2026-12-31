@@ -184,7 +184,7 @@ class Platform:
         self.trades = {}
         self.events={"fund":[],"stock":[dict(id=268802,code="600900.XSHG",implementation_pub_date="2023-07-17",
             a_registration_date="2023-07-20",a_xr_date="2023-07-21",a_bonus_date="2023-07-21",bonus_ratio_rmb=8.533)]}
-        self.queries = []
+        self.queries, self.timeline = [], []
         class Value:
             def __init__(self,fn): self.fn=fn
             def __and__(self,other): return Value(lambda row:self.fn(row) and other.fn(row))
@@ -207,6 +207,7 @@ class Platform:
             pub="pub_date" if kind=="fund" else "implementation_pub_date"
             rows=[row for row in self.events[kind] if row["code"] in codes and start<=row[pub]<cutoff]
             rows=rows[:q.maximum]
+            self.timeline.append((self.context.current_dt.isoformat(),kind,tuple(sorted(codes)),start,cutoff,len(rows),bool(q.args)))
             self.queries.append((kind,bool(q.args),start,cutoff,len(rows)))
             if q.args:
                 rows=[dict(id=r["id"],unchanged=int(q.args[-1].fn(r)),**{pub:r[pub]}) for r in rows]
@@ -250,6 +251,7 @@ class Platform:
 
     def order(self,symbol,qty):
         from types import SimpleNamespace as NS
+        self.timeline.append((self.context.current_dt.isoformat(),"order",symbol,qty))
         i = len(self.orders)+1
         self.orders[i] = NS(order_id=i,security=symbol,filled=abs(qty),price=10.,amount=abs(qty),signed=qty,status="filled")
         order=self.orders[i]
@@ -275,7 +277,9 @@ class Platform:
         self.context.current_dt=datetime.datetime.strptime(day+" "+("09:30" if time=="open" else time),"%Y-%m-%d %H:%M")
         if time=="open":
             self.trades={k:v for k,v in self.trades.items() if str(v.time.date())==day}
+        self.timeline.append((self.context.current_dt.isoformat(),"enter"))
         self.callbacks[time](self.context)
+        self.timeline.append((self.context.current_dt.isoformat(),"return"))
 
 
 def test_dynamic_sessions(tmp_path,monkeypatch):
