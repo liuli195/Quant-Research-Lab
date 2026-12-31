@@ -200,13 +200,25 @@ def watch_save_dialog(page):
         });
         state.observer.observe(document.body, {subtree:true, childList:true,
             attributes:true, attributeFilter:["class","style","hidden","aria-hidden"]});
+        // A real click may wait for an enabled button after the preflight read.
+        state.guard = event => {
+            if (state.seen && event.target.closest?.("#algo-save-button")) {
+                event.preventDefault();
+                event.stopImmediatePropagation();
+            }
+        };
+        window.addEventListener("click", state.guard, true);
         return state;
     }""")
     try:
         yield watcher
     finally:
         try:
-            seen = watcher.evaluate("s => {s.observer.disconnect(); return s.seen;}")
+            seen = watcher.evaluate("""s => {
+                window.removeEventListener("click", s.guard, true);
+                s.observer.disconnect();
+                return s.seen;
+            }""")
         finally:
             watcher.dispose()
     if seen:
@@ -234,7 +246,7 @@ def save_editor(page, account, target, expected, events, dialogs):
     deadline = time.monotonic() + SAVE_TIMEOUT_SECONDS
     button.click(timeout=SAVE_TIMEOUT_SECONDS * 1000)
     while not finished and not failed:
-        if modal.count():
+        if modal.count() or dialogs.evaluate("s => s.seen"):
             raise ValueError("unexpected_save_dialog")
         if time.monotonic() >= deadline:
             raise ValueError("save_timeout")
