@@ -52,16 +52,23 @@ def operate(source, action, expected):
     item = os.path.join(files, name)
     meta = os.path.join(infos, name + ".trashinfo")
 
+    def exists(target):
+        try:
+            os.lstat(target)
+        except FileNotFoundError:
+            return False
+        return True
+
     def inspect():
         for p in (path, item, meta):
             if os.path.realpath(p) != p:
                 raise ValueError("redirected path")
         for directory, exact in ((files, name), (infos, name + ".trashinfo")):
-            if os.path.isdir(directory):
+            if exists(directory):
                 for entry in os.listdir(directory):
                     if entry.startswith(name) and entry != exact:
                         raise ValueError("ambiguous trash")
-        live, isolated, marker = map(os.path.lexists, (path, item, meta))
+        live, isolated, marker = map(exists, (path, item, meta))
         if isolated != marker or (isolated and live):
             raise ValueError("conflicting locations")
         if isolated:
@@ -98,3 +105,28 @@ def operate(source, action, expected):
     else:
         raise ValueError("wrong cleanup stage")
     return inspect()
+
+
+def usage():
+    """Observe allocation independently of path disappearance. Never return user names."""
+
+    def fail(error):
+        raise error
+
+    count = size = blocks = 0
+    try:
+        for root, _, names in os.walk(
+            os.path.expanduser("~"), onerror=fail, followlinks=False
+        ):
+            for name in names:
+                entry = os.lstat(os.path.join(root, name))
+                if stat.S_ISREG(entry.st_mode):
+                    count += 1
+                    size += entry.st_size
+                    if blocks is not None and hasattr(entry, "st_blocks"):
+                        blocks += entry.st_blocks * 512
+                    else:
+                        blocks = None
+    except OSError:
+        return None
+    return dict(count=count, bytes=size, allocated=blocks)

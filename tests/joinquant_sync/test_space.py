@@ -212,6 +212,7 @@ def completed(tmp_path, monkeypatch, capsys):
             history="bound",
             strategy=target,
             ownership=owner,
+            seal={k: version[k] for k in ("dev", "ino", "size", "ctime")},
         ),
     )
     fixed.evidence(
@@ -251,6 +252,7 @@ def completed(tmp_path, monkeypatch, capsys):
         return store.result
 
     store.request = request
+    store.recheck = lambda: None
     monkeypatch.setattr(cleanup, "connect", lambda *_: nullcontext(store))
 
     def run(action="clean", confirm=None, ok=True, exclusive=True):
@@ -399,3 +401,112 @@ def test_pending_and_invalid_remote(completed, monkeypatch):
     monkeypatch.setattr(backup, "verify", missing)
     c.run(ok=False)
     assert not c.calls
+
+
+def test_missing_terminal_stamp(completed):
+    c = completed
+    record = c.slot / (c.token + ".json")
+    doc = fixed.read(record)
+    doc.pop("seal")
+    record.write_text(json.dumps(doc))
+    c.run(ok=False)
+
+
+def test_live_change_after_isolation(completed):
+    c = completed
+
+    def recheck():
+        if c.calls:
+            raise ValueError("changed history")
+
+    c.store.recheck = recheck
+    c.run(confirm=c.run()["confirm"], ok=False)
+    assert c.calls == ["trash"]
+
+
+def test_changed_mtime_pending(completed):
+    c = completed
+    c.store.loss = "trash"
+    confirm = c.run()["confirm"]
+    c.run(confirm=confirm, ok=False)
+    c.store.result["file"]["mtime"] += 1
+    c.run(confirm=confirm, ok=False)
+    assert c.calls == ["trash"]
+
+
+def test_pending_new_head(completed, monkeypatch):
+    c = completed
+    c.store.loss = "trash"
+    key = c.run("trash")["confirm"]
+    c.run("trash", key, ok=False)
+    monkeypatch.setattr(
+        backup, "verify", lambda *a, **kw: dict(c.verify(*a, **kw), commit="2" * 40)
+    )
+    assert c.run("trash", key)["status"] == "isolated"
+    assert c.calls == ["trash"]
+
+
+def test_permissions(tmp_path, monkeypatch):
+    from joinquant_sync import trash_kernel
+
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    real = trash_kernel.os.lstat
+    name = "jq93" + "a" * 32 + ".jsonl"
+
+    def denied(path, *args, **kwargs):
+        if str(path) == str(tmp_path / name):
+            raise PermissionError()
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(trash_kernel.os, "lstat", denied)
+    with pytest.raises(PermissionError):
+        trash_kernel.operate(name, "inspect", None)
+
+
+def test_workspace_observation(tmp_path, monkeypatch):
+    from joinquant_sync import trash_kernel
+
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / "unrelated").write_bytes(b"x")
+    scan = trash_kernel.usage()
+    assert scan["count"] == 1 and scan["bytes"] == 1
+    assert scan["allocated"] is None or scan["allocated"] > 0
+
+
+def test_reference_conflict(tmp_path, monkeypatch):
+    from joinquant_sync import space, trial
+    from unittest.mock import Mock
+
+    frame = Mock()
+    monkeypatch.setattr(cleanup, "workspace", lambda f: "workspace")
+    store = space.ExclusiveFiles(frame)
+    store.slot = tmp_path
+    store.proof = dict(
+        target="【测试】other",
+        history=dict(account="acct", created_at="2020"),
+        token="unique",
+    )
+    history = [
+        dict(created_at="2021", date_range="window", status="done", detail_url="other")
+    ]
+    fixed.evidence(
+        tmp_path / "state.json",
+        dict(history=history, pending=None, name=store.proof["target"]),
+    )
+    monkeypatch.setattr(trial.Trial, "listing", lambda *_: [])
+    monkeypatch.setattr(trial.Trial, "account", lambda *a, **kw: 0)
+    monkeypatch.setattr(fixed, "editor_row", lambda *_: None)
+    monkeypatch.setattr(trial, "discover_active_simulations", lambda *_: [])
+    monkeypatch.setattr(trial, "discover_history_targets", lambda *_: history)
+    monkeypatch.setattr(trial, "read_backtest_source", lambda *_: ("unique", None))
+    with pytest.raises(ValueError, match="another run"):
+        store.recheck()
+    monkeypatch.setattr(
+        trial,
+        "discover_active_simulations",
+        lambda *_: [dict(name=store.proof["target"])],
+    )
+    with pytest.raises(ValueError, match="active simulation"):
+        store.recheck()
