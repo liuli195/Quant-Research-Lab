@@ -252,3 +252,29 @@ def test_save_response(run, fault, reason, monkeypatch):
     if fault in ("save-lost", "save-stuck"):
         recovered = run("upload")
         assert recovered["reused"] and recovered["uploads"] == 1
+
+
+@pytest.mark.real
+def test_independent_restore_auto_save(tmp_path, monkeypatch):
+    from joinquant_sync import offline_page, trial
+    job = trial.Trial(tmp_path)
+    job.name = offline_page.TARGET
+    defaults = dict(start_date="2025-01-01", end_date="2025-02-01",
+                    capital="1000", frequency="day", py_version="3")
+    saved = dict(code="# sample", settings=defaults)
+    job.form = dict(saved, settings=dict(defaults, capital="2000"))
+    job.save("template.json", saved)
+    job.snapshot = []
+    job.listing = lambda page: []
+    job.fixed_history = lambda page, name: []
+    job.guard = lambda page: None
+    monkeypatch.setattr(trial.fixed, "editor_row", lambda *args: {})
+    job.open_editor = lambda page, row: page.goto(offline_page.ORIGIN + offline_page.EDITOR)
+    stats = dict(intercepted=0, blocked=0)
+    writes = []
+    with offline_page.fixture(dict(saved=saved), "save-auto",
+                              lambda event, doc: writes.append(event), stats) as page:
+        with pytest.raises(ValueError, match="automatic_save_detected"):
+            job.read_slot(page, verify_upload=True)
+        assert writes == ["saved"] and not stats["blocked"]
+        assert not (tmp_path/"readback.json").exists()

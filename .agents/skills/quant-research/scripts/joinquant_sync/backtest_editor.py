@@ -3,6 +3,7 @@
 import re
 import math
 import time
+from contextlib import contextmanager
 from datetime import date, timedelta
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit
@@ -134,9 +135,9 @@ def read_form(page):
     return dict(code=read_editor_code(page), settings=cfg)
 
 
-def save_editor(page, account, target, expected):
-    """Wait for this page's save, not the navigation that loaded the editor."""
-    endpoint = urljoin(page.url, "/algorithm/index/save")
+@contextmanager
+def watch_saves(page):
+    """Observe only save requests from this editor for the duration of one action."""
     requests = []
     finished = []
     failed = []
@@ -145,7 +146,7 @@ def save_editor(page, account, target, expected):
         if (
             request.method == "POST"
             and urlsplit(request.url)._replace(query="", fragment="").geturl()
-            == endpoint
+            == urljoin(page.url, "/algorithm/index/save")
             and request.frame == page.main_frame
         ):
             requests.append(request)
@@ -158,7 +159,6 @@ def save_editor(page, account, target, expected):
         if request in requests:
             failed.append(request)
 
-    button = page.locator("#algo-save-button")
     listeners = [
         ("request", observe),
         ("requestfinished", finish),
@@ -167,6 +167,28 @@ def save_editor(page, account, target, expected):
     for event, callback in listeners:
         page.on(event, callback)
     try:
+        yield requests, finished, failed
+    finally:
+        for event, callback in listeners:
+            page.remove_listener(event, callback)
+
+
+def restore_settings(page, account, target, expected):
+    with watch_saves(page) as (requests, _, _):
+        apply_settings(page, expected["settings"])
+        actual = inspect(page, account, target)
+        stable_editor(page)
+        if requests:
+            raise ValueError("automatic_save_detected")
+        if actual != expected:
+            raise ValueError("independent settings not restored")
+        return actual
+
+
+def save_editor(page, account, target, expected):
+    """Wait for this page's save, not the navigation that loaded the editor."""
+    button = page.locator("#algo-save-button")
+    with watch_saves(page) as (requests, finished, failed):
         call(page, "writeStrategyCodeToAce", expected["code"])
         apply_settings(page, expected["settings"])
         if inspect(page, account, target) != expected:
@@ -219,9 +241,6 @@ def save_editor(page, account, target, expected):
                 min(100, max(0, (deadline - time.monotonic()) * 1000))
             )
         raise ValueError("save_timeout")
-    finally:
-        for event, callback in listeners:
-            page.remove_listener(event, callback)
 
 
 def upload(page, account, target, before, expected):
@@ -238,9 +257,7 @@ def upload(page, account, target, before, expected):
         if not callable(target) or actual["settings"] != before["settings"]:
             raise ValueError("saved_content_mismatch")
         # The platform may restore the previously observed defaults on reload.
-        apply_settings(page, expected["settings"])
-        if inspect(page,account,target)!=expected:
-            raise ValueError("saved_content_mismatch")
+        restore_settings(page, account, target, expected)
 
 
 def apply_settings(page, cfg):

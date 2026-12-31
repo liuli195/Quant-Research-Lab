@@ -555,11 +555,7 @@ class Trial:
                 # Only a known default may be restored on the independent page.
                 if fresh["settings"] != read(self.out/"template.json")["settings"]:
                     raise ValueError("independent settings changed")
-                editor.apply_settings(probe, self.form["settings"])
-                fresh = editor.inspect(probe, None, self.guard)
-                editor.stable_editor(probe)
-                if fresh != self.form:
-                    raise ValueError("independent settings not restored")
+                fresh = editor.restore_settings(probe, None, self.guard, self.form)
             return current, fresh
         finally:
             probe.close()
@@ -638,10 +634,8 @@ class Trial:
                 self.check_logs(page)
                 if doc["settings"] not in (expected["settings"],read(self.out/"template.json")["settings"]):
                     raise ValueError("saved settings changed")
-            editor.apply_settings(page, expected["settings"])
-            actual = editor.inspect(page, None, self.guard)
-            if actual != expected:
-                raise ValueError("incomplete_auto_save")
+            actual = (doc if doc == expected else
+                      editor.restore_settings(page, None, self.guard, expected))
             if self.slot:
                 self.recheck_slot(page)
             if (self.out / "readback.json").exists():
