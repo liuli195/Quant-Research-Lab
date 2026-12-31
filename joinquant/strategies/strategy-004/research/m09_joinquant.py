@@ -166,6 +166,7 @@ def equity_source(table, stock, codes, pub, day, staging):
     def fetch(selection,start):
         result = measured("query",finance.run_query,selection.filter(table.code.in_(list(codes)),
                                    date_field < day, date_field >= start).limit(3000))
+        g.equity_check["requests"].append([scope[0],scope[1],start,day,len(result)])
         g.query_rows += len(result)
         g.empty_queries += int(len(result)==0)
         if len(result)>=3000:
@@ -315,12 +316,132 @@ def native_events(day,only=None,staging=None):
                        cash=amount if ratio is None else 0,ratio=ratio,id=str(row["id"]))
 
 
+EQUITY_DIGEST = "006f8d10e4b7e9f232acc875292e541d9ceed6297921ccad6952896518ccf77f"
+
+
+def load_equity(context):
+    import hashlib, json
+    if getattr(g, "archive_version", None):
+        if g.archive_version != EQUITY_DIGEST:
+            raise ValueError("权益资料版本改变")
+        return
+    raw = read_file("equity004.json")
+    raw = raw if isinstance(raw,bytes) else raw.encode("utf8")
+    raw = raw.replace(b"\r\n",b"\n")
+    if hashlib.sha256(raw).hexdigest()!=EQUITY_DIGEST:
+        raise ValueError("权益资料摘要不符")
+    data = json.loads(raw.decode("utf8"))
+    if (data["schema"]!=1 or data["pool"]!=list(g.cfg.codes) or data["start"]!=START
+            or data["end"]!="2026-12-23" or not isinstance(data["events"],list)
+            or str(getattr(context.run_params,"end_date",data["end"]))[:10]>data["end"]):
+        raise ValueError("权益资料范围不符")
+    g.equity_archive = sorted(data["events"], key=lambda r:r["known"])
+    g.release_days = [r["known"] for r in g.equity_archive]
+    g.visible_cut = None
+    # Exact offline evidence of later overwrites, separate from model input.
+    g.later_snapshots = data.get("later_snapshots",[])
+    g.archive_version, g.archive_end = EQUITY_DIGEST, data["end"]
+    g.equity_check["reads"] += 1
+
+
+def public_events(day):
+    if day>g.archive_end or g.archive_version!=EQUITY_DIGEST:
+        raise ValueError("未覆盖的权益日期或版本")
+    from bisect import bisect_left
+    cut = bisect_left(g.release_days,day)
+    if g.visible_cut==cut:
+        return g.visible_rows
+    visible, versions = {}, {}
+    for row in g.equity_archive[:cut]:
+        known = row["known"]
+        source, code = row["source"],row["code"]
+        key = (source,row["id"])
+        stock = g.cfg.items[g.cfg.codes.index(code)]["kind"]=="stock"
+        if (source!=("stock" if stock else "fund") or not row["id"] or not row["ref"]
+                or (key in versions and (versions[key]>=known or row.get("replaces")!=versions[key]))):
+            raise ValueError(code+" 权益版本不明")
+        versions[key] = known
+        if row["status"]=="cancelled":
+            if key not in visible or visible[key]["code"]!=code:
+                raise ValueError(code+" 撤销缺少原件")
+            del visible[key]
+            continue
+        split = row["unit"]=="ratio" and not stock
+        ex,rec,pay = row["ex"],row["record"],row["pay"]
+        amount = float(row["value"])/(10 if stock else 1)
+        if (row["status"]!="active" or not np.isfinite(amount) or amount<=0
+                or (not split and row["unit"]!=("ten" if stock else "one"))
+                or ex<START or known>=ex or (not split and not known<rec<ex<=pay)):
+            raise ValueError(code+" 公开权益资料错误")
+        for stamp in (known,ex) if split else (known,rec,ex,pay):
+            if pd.Timestamp(stamp).date().isoformat()!=stamp:
+                raise ValueError(code+" 日期错误")
+        visible[key] = dict(source=source,code=code,record=rec,ex=ex,pay=pay,known=known,
+                            cash=0 if split else amount,ratio=amount if split else None,id=row["id"])
+    g.visible_rows = sorted(visible.values(),key=lambda r:(r["source"],r["known"],r["id"]))
+    g.visible_cut = cut
+    return g.visible_rows
+
+
+def compare_equity(day, rows, only=None):
+    # The exchange history is authoritative. A later platform snapshot
+    # must never be used to rewrite an earlier dated announcement.
+    native = list(native_events(day,only,{}))
+    wanted = [v for v in rows if not only or v["code"]==only]
+    actual = {(v["source"],v["id"]):v for v in native}
+    expected = {(v["source"],v["id"]):v for v in wanted}
+    if len(actual)!=len(native):
+        raise ValueError("平台权益编号冲突")
+    for key in set(actual)|set(expected):
+        old, now = expected.get(key),actual.get(key)
+        if old==now:
+            continue
+        if not any(p.get("ref") and p["known"]>=day and p["original"]==old
+                   and p["snapshot"]==now for p in g.later_snapshots):
+            raise ValueError((old or now)["code"]+" 平台权益与当时公告不符 "+day)
+
+
+def on_event(context,event):
+    if getattr(event,"name",None)=="Dividends" and event.security in g.cfg.codes:
+        g.equity_notices.add((event.security,str(context.current_dt.date())))
+
+
+def begin_check(context,phase):
+    g.equity_check = dict(at=str(context.current_dt),phase=phase,reads=0,requests=[],
+                          source="tables" if g.simulation else "archive",complete=False)
+
+
+def check_notices(day,rows):
+    for code,stamp in sorted(g.equity_notices):
+        if not any(v["code"]==code and v["ex"]<=stamp for v in rows):
+            compare_equity(day,rows,code)
+            raise ValueError(code+" 分红通知无对应公告")
+    g.equity_check["notices"] = sorted(g.equity_notices)
+    g.equity_notices.clear()
+
+
+def decide_events(day,only=None):
+    if g.simulation:
+        rows = update_events(day,only)
+    else:
+        rows = public_events(day)
+        if not getattr(g,"prepared",None):
+            compare_equity(day,rows)
+        check_notices(day,rows)
+        apply_events(day,rows,{})
+    g.equity_check["complete"] = True
+    return rows
+
+
 def update_events(day,only=None):
-    global DIVIDENDS, SPLIT_ANNOUNCEMENTS, SPLITS
     staging = {}
     rows = list(native_events(day,only,staging))
     if only:
         rows += [v for v in g.observed_events.values() if v["code"]!=only]
+    return apply_events(day,rows,staging)
+
+
+def apply_events(day,rows,staging):
     cash, forecasts, observed = [], {}, {}
     ids = set()
     for event in rows:
@@ -443,6 +564,7 @@ def initialize(context):
         set_slippage(PriceRelatedSlippage(2*cfg.Slippage), type=asset)
     m09.validate_releases(SESSION_RELEASES or [])
     g.simulation = context.run_params.type == "sim_trade"
+    g.equity_check, g.equity_notices = {},set()
     g.observed_release = g.pending_release = None
     g.forecast = None
     g.sequence, g.sent, g.outbox = 0, set(), {}
@@ -599,10 +721,15 @@ def prepare(context, day):
     g.valid = []
     g.cash_offsets = {}
     g.index = m09.Index(g.cfg)
-    events = update_events(day)
+    begin_check(context,"prepare")
+    if not g.simulation:
+        load_equity(context)
+    events = decide_events(day)
     if getattr(g, "check_first_quote", False) and START not in days:
         raise ValueError("511090.XSHG 缺少首日行情")
     for d, bars in zip(days, measured("prices",prices,days)):
+        if not g.simulation:
+            apply_events(d,public_events(d),{})
         confirm_splits(d,bars=bars)
         observe(d, bars)
     if len(g.valid) < g.cfg.warm:
@@ -627,6 +754,22 @@ def prepare(context, day):
     flush(context)
 
 
+def retry_tables(day, failure):
+    errors = {}
+    for code in g.cfg.codes:
+        try:
+            update_events(day,code)
+        except Exception as error:
+            errors[code] = str(error) or type(error).__name__
+    return errors
+
+
+def retry_events(day, failure):
+    if g.simulation:
+        return retry_tables(day,failure)
+    return {code:str(failure) or type(failure).__name__ for code in g.cfg.codes}
+
+
 def on_open(context):
     day = str(context.current_dt.date())
     if g.opened == day:
@@ -646,20 +789,16 @@ def on_open(context):
             g.weekly, g.vol, g.risk = m09.allocation(g.valid, g.cfg)
         else:
             g.weekly = None
+    begin_check(context,"open")
     current = get_current_data()
     g.open_holdings = g.book.quantity()
     restore_events()
     errors = {}
     g.price_pending = set()
     try:
-        events = update_events(day)
-    except Exception:
-        # Requery individually only on a failed batch, never infer scope from text.
-        for code in g.cfg.codes:
-            try:
-                update_events(day,code)
-            except Exception as error:
-                errors[code] = str(error) or type(error).__name__
+        events = decide_events(day)
+    except Exception as failure:
+        errors = retry_events(day,failure)
         events = list(g.observed_events.values())
     positions = getattr(getattr(context,"portfolio",None),"positions",{})
     for code in g.cfg.codes:
@@ -901,12 +1040,13 @@ def on_close(context):
     if g.opened != day:
         raise ValueError("opening not processed")
     restore_events()
+    begin_check(context,"close")
     fills = []
     snapshot = (g.previous_day,g.previous,g.valid,g.cash_offsets,deepcopy(g.index),g.factor.copy())
     try:
         fills, rejected, statuses = reconcile()
-        if g.equity_block:
-            update_events(day)
+        if g.equity_block or not g.simulation:
+            decide_events(day)
             changed = sorted(key for key in set(g.open_events)|set(g.observed_events)
                              if key[1]<=day and g.open_events.get(key)!=g.observed_events.get(key))
             if changed:
@@ -1090,6 +1230,8 @@ def audit_event(event, context, payload):
         _start(context)
     record = dict(event=event, simulated=str(context.current_dt), version=JQ_NATIVE_AUDIT,
                   sequence=g.sequence, payload=payload)
+    if event in ("prepare","open","close","pending_equity"):
+        record["equity_check"] = g.equity_check
     text = json.dumps(record, ensure_ascii=False, allow_nan=False, default=_json_number)
     line = text+"\n"
     size = len(line.encode("utf8"))
@@ -1134,6 +1276,12 @@ def on_strategy_end(context):
                 or abs(context.portfolio.total_value-last["total_value"])>.005):
             raise ValueError("平台终值与最后收盘不符")
     extra = {}
+    if not g.simulation:
+        begin_check(context,"end")
+        compare_equity(g.closed,list(g.observed_events.values()))
+        check_notices(g.closed,list(g.observed_events.values()))
+        g.equity_check["complete"] = True
+        extra["equity_check"] = g.equity_check
     if context.run_params.type == "simple_backtest":
         from datetime import datetime, timezone
         params = context.run_params

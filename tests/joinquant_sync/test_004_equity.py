@@ -223,3 +223,101 @@ def test_oracle_rejects_mutations():
             verify_trace(expected, actual)
     with pytest.raises(AssertionError):
         verify_trace(expected, expected[1:])
+
+
+def test_formal_file(product004, monkeypatch):
+    from types import SimpleNamespace as NS
+
+    data = (product004[0] / "equity004.json").read_bytes()
+    for invalid in ({}, {"equity004.json": data + b" "}):
+        with pytest.raises((KeyError, ValueError)):
+            h = make_platform(product004, monkeypatch, files=invalid)
+            h.call("2023-12-29", "15:30")
+    h = make_platform(product004, monkeypatch, files={"equity004.json": data})
+    h.call("2023-12-29", "15:30")
+    assert len(h.g.observed_events) == 1 and len(h.queries) == 2
+    h.app["on_event"](h.context, NS(name="ForcedLiquidation", security="600900.XSHG"))
+    for phase in ("open", "15:30"):
+        h.call("2024-01-02", phase)
+    assert len(h.queries) == 2
+    assert "equity_check" in h.log and h.reads.count("equity004.json") == 1
+    h.app["on_strategy_end"](h.context)
+    assert len(h.queries) == 4
+
+
+def bound_product(root, change):
+    import json, hashlib
+
+    home = setup_project(root)
+    path = home / "equity004.json"
+    before = path.read_bytes().replace(b"\r\n", b"\n")
+    data = json.loads(before)
+    change(data)
+    raw = json.dumps(data, ensure_ascii=False).encode()
+    path.write_bytes(raw)
+    module = home / "m09_joinquant.py"
+    src = module.read_text("utf8")
+    digest = hashlib.sha256(before).hexdigest()
+    assert src.count(digest) == 1
+    module.write_bytes(src.replace(digest, hashlib.sha256(raw).hexdigest()).encode())
+    return (home, prepare(root, home, "bound", 1).with_name("strategy.py")), raw
+
+
+@pytest.mark.parametrize(
+    "variant",
+    [
+        "active",
+        "wrong_unit",
+        "pool",
+        "cancel",
+        "wrong_code",
+        "wrong_date",
+        "wrong_amount",
+        "duplicate",
+        "reversed",
+    ],
+)
+def test_future_version(tmp_path, monkeypatch, variant):
+    def change(data):
+        events = data["events"]
+        row = dict(
+            events[1],
+            known="2024-01-02",
+            record="2024-01-04",
+            ex="2024-01-05",
+            pay="2024-01-08",
+        )
+        events.append(row)
+        if variant == "pool":
+            data["pool"].reverse()
+        if variant == "wrong_unit":
+            row["unit"] = "ten"
+        if variant == "cancel":
+            row["status"] = "cancelled"
+        if variant == "wrong_code":
+            row["code"] = "UNKNOWN"
+        if variant == "wrong_date":
+            row["pay"] = "2023-12-31"
+        if variant == "wrong_amount":
+            row["value"] = "150"
+        if variant == "duplicate":
+            events.append(row)
+        if variant == "reversed":
+            events.reverse()
+
+    product, raw = bound_product(tmp_path, change)
+    h = make_platform(product, monkeypatch, files={"equity004.json": raw})
+    if variant == "pool":
+        with pytest.raises(ValueError):
+            h.call("2023-12-29", "15:30")
+        return
+    h.call("2023-12-29", "15:30")
+    for phase in ("open", "15:30"):
+        h.call("2024-01-02", phase)
+    assert len(h.g.observed_events) == 1 and not h.g.equity_block and h.orders
+    assert len(h.queries) == 2 and "106691" not in h.log
+    h.call("2024-01-03", "open")
+    if variant in ("active", "wrong_amount", "reversed"):
+        assert h.g.event_inputs[0][0][-1] == (150 if variant == "wrong_amount" else 1.5)
+    else:
+        assert h.g.equity_block and not h.g.requests

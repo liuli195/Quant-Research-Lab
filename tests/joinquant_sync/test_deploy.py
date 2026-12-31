@@ -177,7 +177,7 @@ class Platform:
         self.future = [pd.Timestamp(next_day).date()]
         self.g, self.callbacks, self.orders, self.messages = NS(), {}, {}, []
         self.reads, self.writes = [], []
-        self.files = files
+        self.files = files if files is not None else {"equity004.json":(home/"equity004.json").read_bytes()}
         self.context = NS(run_params=NS(type="sim_trade" if simulation else "full_backtest"),
                           portfolio=NS(cash=2150000.,available_cash=2150000.,total_value=2150000.,positions={}))
         self.log = ""
@@ -206,7 +206,7 @@ class Platform:
             kind=q.table.kind
             pub="pub_date" if kind=="fund" else "implementation_pub_date"
             rows=[row for row in self.events[kind] if row["code"] in codes and start<=row[pub]<cutoff]
-            rows=rows[:q.maximum]
+            rows=rows[:getattr(q,"maximum",3000)]
             self.timeline.append((self.context.current_dt.isoformat(),kind,tuple(sorted(codes)),start,cutoff,len(rows),bool(q.args)))
             self.queries.append((kind,bool(q.args),start,cutoff,len(rows)))
             if q.args:
@@ -239,7 +239,7 @@ class Platform:
 
     def read(self, path):
         self.reads.append(path)
-        if path == self.log_path or self.files is None:
+        if path == self.log_path:
             return self.log
         return self.files[path]
 
@@ -282,6 +282,31 @@ class Platform:
         self.timeline.append((self.context.current_dt.isoformat(),"return"))
 
 
+class NativeTables(Platform):
+    """Only for component tests injecting platform table changes into a tax ledger.
+
+    No historical file can represent a live edit made between callbacks.
+    Production selection, file binding and rehearsal use unmodified Platform.
+    """
+    def __init__(self,*args,**kwargs):
+        super().__init__(*args,**kwargs)
+        env = self.callbacks["open"].__globals__
+        env["retry_events"] = env["retry_tables"]
+        env["public_events"] = lambda day: [v for v in self.snapshot if v["known"]<day]
+
+    def call(self,day,time):
+        if not getattr(self.g,"prepared",None) and time=="15:30":
+            env = self.callbacks["open"].__globals__
+            self.context.current_dt = __import__("datetime").datetime.fromisoformat(day)
+            self.snapshot = []
+            def capture(stamp,only=None):
+                self.snapshot = env["update_events"](stamp,only)
+                return self.snapshot
+            env["decide_events"] = capture
+        super().call(day,time)
+        self.callbacks["open"].__globals__["decide_events"] = self.app["update_events"]
+
+
 def test_dynamic_sessions(tmp_path,monkeypatch):
     home = setup_project(tmp_path)
     file = prepare(tmp_path,home,"dynamic",1).with_name("strategy.py")
@@ -315,7 +340,7 @@ def test_dynamic_actions(tmp_path,monkeypatch):
     import pytest
     home=setup_project(tmp_path)
     file=prepare(tmp_path,home,"actions",1).with_name("strategy.py")
-    h=Platform(home,file,monkeypatch)
+    h=NativeTables(home,file,monkeypatch)
     cash=dict(id=2,code="511090",event_id=404001,pub_date="2023-12-28",process_id=405002,
               record_date="2024-01-02",ex_date="2024-01-03",pay_date="2024-01-05",proportion=1.5)
     h.events["fund"]=[cash,dict(cash,id=3,dividend_cancel_date="2023-12-28"),dict(cash,id=4,pub_date="2024-01-02")]
@@ -372,7 +397,7 @@ def test_native_split(tmp_path,monkeypatch,ratio,ex):
     from types import SimpleNamespace as NS
     home=setup_project(tmp_path)
     file=prepare(tmp_path,home,"split",1).with_name("strategy.py")
-    h=Platform(home,file,monkeypatch)
+    h=NativeTables(home,file,monkeypatch)
     symbol="513100.XSHG"
     h.events["fund"]=[dict(id=3,code="513100",pub_date="2023-12-28",event_id=404002,
                            process_id=405002,ex_date="2024-01-0"+str(ex),split_ratio=ratio)]
@@ -420,7 +445,7 @@ def test_unsynced_units(tmp_path,monkeypatch,multiple,price):
     from types import SimpleNamespace as NS
     import datetime
     home=setup_project(tmp_path)
-    h=Platform(home,prepare(tmp_path,home,"switch",1).with_name("strategy.py"),monkeypatch)
+    h=NativeTables(home,prepare(tmp_path,home,"switch",1).with_name("strategy.py"),monkeypatch)
     h.events["fund"]=[dict(id=4,code="513100",pub_date="2023-12-28",event_id=404002,
                            process_id=405002,ex_date="2024-01-03",split_ratio=5.)]
     h.call("2023-12-29","15:30")
@@ -444,7 +469,7 @@ def test_unsynced_units(tmp_path,monkeypatch,multiple,price):
 def test_initial_pending(tmp_path,monkeypatch):
     import datetime
     home=setup_project(tmp_path)
-    h=Platform(home,prepare(tmp_path,home,"pending",1).with_name("strategy.py"),monkeypatch)
+    h=NativeTables(home,prepare(tmp_path,home,"pending",1).with_name("strategy.py"),monkeypatch)
     h.call("2023-12-29","15:30")
     h.events["fund"]=[dict(id=9,code="511090",pub_date="2023-12-29",process_id=None)]
     h.call("2024-01-02","open")
@@ -586,7 +611,7 @@ def test_partial_and_retry(tmp_path,monkeypatch,fill):
 
 def test_split_exit_notice(tmp_path,monkeypatch):
     home=setup_project(tmp_path)
-    h=Platform(home,prepare(tmp_path,home,"exit",1).with_name("strategy.py"),monkeypatch)
+    h=NativeTables(home,prepare(tmp_path,home,"exit",1).with_name("strategy.py"),monkeypatch)
     h.events["fund"]=[dict(id=4,code="513100",pub_date="2023-12-28",event_id=404002,
                            process_id=405002,ex_date="2024-01-03",split_ratio=5.)]
     h.call("2023-12-29","15:30")
@@ -713,7 +738,7 @@ def test_stock_tax_bridge(tmp_path, monkeypatch):
     import datetime
     home = setup_project(tmp_path)
     file = prepare(tmp_path, home, "stock-tax", 1).with_name("strategy.py")
-    h = Platform(home, file, monkeypatch)
+    h = NativeTables(home, file, monkeypatch)
     h.future.append(datetime.date(2024, 1, 3))
     h.events["stock"].append(dict(id=2, code="600900.XSHG", implementation_pub_date="2023-12-28",
         a_registration_date="2024-01-02", a_xr_date="2024-01-03", a_bonus_date="2024-01-03", bonus_ratio_rmb=8.))
@@ -737,7 +762,7 @@ def test_stock_tax_bridge(tmp_path, monkeypatch):
 def test_prepare_record_date(tmp_path, monkeypatch):
     home = setup_project(tmp_path)
     file = prepare(tmp_path, home, "zero-right", 1).with_name("strategy.py")
-    h = Platform(home, file, monkeypatch)
+    h = NativeTables(home, file, monkeypatch)
     h.events["fund"].append(dict(id=4, code="511090", pub_date="2023-12-27",
         record_date="2023-12-29", ex_date="2024-01-02", pay_date="2024-01-03",
         event_id=404001, process_id=405002, proportion=.5))
@@ -787,7 +812,7 @@ def test_incremental_rights(tmp_path,monkeypatch):
     from copy import deepcopy
     home = setup_project(tmp_path)
     file = prepare(tmp_path,home,"increment",1).with_name("strategy.py")
-    h = Platform(home,file,monkeypatch)
+    h = NativeTables(home,file,monkeypatch)
     h.call("2023-12-29","15:30")
     original = deepcopy(h.g.event_history)
     assert len(h.queries)==2
@@ -848,7 +873,7 @@ def test_history_vs_delta(tmp_path,monkeypatch):
     home = setup_project(tmp_path)
     def replay(full):
         file = prepare(tmp_path,home,"window"+str(int(full)),1).with_name("strategy.py")
-        h = Platform(home,file,monkeypatch)
+        h = NativeTables(home,file,monkeypatch)
         h.events["fund"]=[dict(id=44,code="511090",event_id=404001,pub_date="2023-12-28",
              process_id=405002,record_date="2024-01-10",ex_date="2024-01-11",
              pay_date="2024-01-15",proportion=1.5)]
@@ -904,7 +929,7 @@ def test_history_vs_delta(tmp_path,monkeypatch):
 def test_query_cost(tmp_path,monkeypatch):
     import time
     home=setup_project(tmp_path)
-    h=Platform(home,prepare(tmp_path,home,"querycost",1).with_name("strategy.py"),monkeypatch)
+    h=NativeTables(home,prepare(tmp_path,home,"querycost",1).with_name("strategy.py"),monkeypatch)
     h.events["stock"].append(dict(h.events["stock"][0],id=2,implementation_pub_date="2023-12-28",
         a_registration_date="2024-01-02",a_xr_date="2024-01-03",a_bonus_date="2024-01-03"))
     h.call("2023-12-29","15:30")
