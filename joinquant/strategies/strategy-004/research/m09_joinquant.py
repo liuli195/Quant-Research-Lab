@@ -389,10 +389,38 @@ def recheck_conflict(day,code):
         compare_equity(day,public_events(day),code)
 
 
+def check_clock(context,phase):
+    if g.simulation:
+        stamp = wall_time()
+        expected = str(context.current_dt.date())+("T09:30" if phase=="open" else "T15:30")
+        if stamp!=expected or context.current_dt.strftime("%Y-%m-%dT%H:%M")!=expected:
+            raise ValueError("模拟权益查询已偏离决策时间 "+expected)
+
+
+def decision_seal():
+    import hashlib,json
+    state = (g.equity_owner, g.prepared, g.closed, g.opened, g.cfg.codes, g.equity_ready,
+             g.table_seal, list(g.observed_events.values()),g.event_inputs)
+    return hashlib.sha256(json.dumps(state,sort_keys=True,default=str).encode("utf8")).hexdigest()
+
+
+def save_decision():
+    if g.simulation:
+        g.completed_equity = decision_seal()
+
+
+def verify_decision(context):
+    if not getattr(g,"prepared",None):
+        return
+    if g.equity_owner!=(JQ_SOURCE_SHA,context.run_params.type,JQ_LIVE_OWNER,JQ_ORIGINAL_START):
+        raise ValueError("重启权益来源不符")
+    if g.simulation and (not getattr(g,"completed_equity",None)
+                         or g.completed_equity!=decision_seal() or g.table_seal!=table_version()):
+        raise ValueError("前次权益核实状态不完整，请重放 "+str(g.closed))
+
+
 def begin_check(context,phase):
-    if g.simulation and getattr(g,"prepared",None):
-        if getattr(g,"table_seal",None)!=table_version():
-            raise ValueError("前次权益资料损坏，须重放 "+str(g.closed))
+    check_clock(context,phase)
     g.equity_check = dict(at=str(context.current_dt),phase=phase,reads=0,requests=[],conflicts=[],
                           source="tables" if g.simulation else "archive",complete=False)
 
@@ -487,6 +515,12 @@ def apply_events(day,rows,staging):
     cash,forecasts,observed = validate_rows(rows)
     if getattr(g,"prepared",None):
         previous = g.observed_events
+        if g.simulation:
+            by_id = {(v["source"],v["id"]):v for v in previous.values()}
+            for v in rows:
+                prior = by_id.get((v["source"],v["id"]))
+                if prior and prior!=v and v["known"]<=prior["known"]:
+                    raise ValueError(v["code"]+" 已见更正缺少可核对的公告日")
         for key in set(previous)|set(observed):
             old,new = previous.get(key),observed.get(key)
             for item in (old,new):
@@ -767,6 +801,7 @@ def prepare(context, day):
         load_equity(context)
     g.confirmed, g.effective_splits = set(), {}
     events = decide_events(day)
+    check_clock(context,"prepare")
     if getattr(g, "check_first_quote", False) and START not in days:
         raise ValueError("511090.XSHG 缺少首日行情")
     for d, bars in zip(days, measured("prices",prices,days)):
@@ -790,6 +825,7 @@ def prepare(context, day):
         g.platform_rights = {(e["code"], e["ex"]): 0. for e in events
                              if e["ratio"] is None and e["record"] <= day < e["ex"]}
     g.prepared = g.closed = day
+    save_decision()
     audit_event("prepare", context, dict(config=g.cfg.data, platform_capital=PLATFORM_CAPITAL, equity_events=events, preview=g.forecast, calendar=evidence,
                                    warning="请核对分红拆分资料覆盖及平台可用资金"))
     deliver(context)
@@ -809,6 +845,13 @@ def retry_tables(day, failure):
             rows.extend(group)
         except Exception as error:
             errors[code] = str(error) or type(error).__name__
+    if errors and g.simulation:
+        # Keep independent risk reductions possible, but do not rely on
+        # yesterday's notice for any security with a changed response.
+        for code in g.cfg.codes:
+            before = [v for v in g.observed_events.values() if v["code"]==code]
+            if before!=[v for v in rows if v["code"]==code]:
+                errors.setdefault(code,"权益回包发生变化，本轮未完成")
     if not errors:
         try:
             if evidence!=g.equity_notices:
@@ -830,6 +873,7 @@ def retry_events(day, failure):
 
 
 def on_open(context):
+    verify_decision(context)
     day = str(context.current_dt.date())
     if getattr(g,"placing",None):
         raise ValueError(g.placing+" 下单中断，核对原委托后重放")
@@ -861,6 +905,13 @@ def on_open(context):
     except Exception as failure:
         errors = retry_events(day,failure)
         events = list(g.observed_events.values())
+    check_clock(context,"open")
+    if g.simulation:
+        due = sum(x[2] for x in g.book.rights if x[0]<=day)
+        due += sum(x[2] for ex,x in g.book.registered if ex==day and x[0]<=day)
+        actual = context.portfolio.cash
+        if not np.isfinite(actual) or abs(actual-g.platform_cash-due)>=.005:
+            errors["cash"] = "模拟现金与应收不符 "+day
     positions = getattr(getattr(context,"portfolio",None),"positions",{})
     for code in g.cfg.codes:
         if code not in errors:
@@ -970,6 +1021,7 @@ def on_open(context):
         else:
             shortfall = True
     g.placing = None
+    save_decision()
 
 
 def reported_fill(result, leg, identifier, trades, day, cutoff):
@@ -1096,6 +1148,7 @@ def reconcile():
 
 
 def on_close(context):
+    verify_decision(context)
     day = str(context.current_dt.date())
     if g.closed and day<g.closed:
         return
@@ -1117,6 +1170,7 @@ def on_close(context):
     try:
         fills, rejected, statuses = reconcile()
         decide_events(day)
+        check_clock(context,"close")
         if g.equity_block or g.simulation:
             changed = sorted(key for key in set(g.open_events)|set(g.observed_events)
                              if key[1]<=day and g.open_events.get(key)!=g.observed_events.get(key))
@@ -1180,6 +1234,7 @@ def on_close(context):
                              reason=str(getattr(result,"message","")) if result else getattr(g,"no_order_reason",{}).get(len(outcomes),"no order id")))
     g.last_row["outcomes"] = outcomes
     g.sessions.append(day)
+    save_decision()
     publish(context, g.last_row, statuses)
     flush(context)
 

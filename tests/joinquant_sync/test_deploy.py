@@ -235,6 +235,7 @@ class Platform:
             self.log_path = "jq93simoffline.jsonl"
             init = self.app["initialize"].__globals__
             assert init["NOTIFY"] is False
+            init["wall_time"] = lambda: self.context.current_dt.strftime("%Y-%m-%dT%H:%M")
             init.update(JQ_LIVE_LOG=self.log_path, JQ_LIVE_OWNER="offline",
                         JQ_ORIGINAL_START=end)
         self.app["initialize"](self.context)

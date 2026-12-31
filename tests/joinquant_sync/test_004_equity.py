@@ -522,6 +522,8 @@ def test_decision_rounds(product004, monkeypatch, change):
         bonus_ratio_rmb=0.08,
         plan_progress="实施方案",
     )
+    if change == "correct":
+        row["implementation_pub_date"] = "2023-12-29"
     early, close, tomorrow = noon_versions(change)
     if early:
         h.events["stock"].append(row)
@@ -533,6 +535,8 @@ def test_decision_rounds(product004, monkeypatch, change):
         row["bonus_cancel_pub_date"] = "2024-01-02"
     else:
         row["bonus_ratio_rmb"] = close / 100
+    if change == "correct":
+        row["implementation_pub_date"] = "2024-01-02"
     if change == "revoke":
         row["bonus_cancel_pub_date"] = "2024-01-03"
     h.call("2024-01-03", "15:30")
@@ -580,7 +584,10 @@ def test_paging_and_restart(product004, monkeypatch):
     with pytest.raises(ValueError, match="来源"):
         app["initialize"](h.context)
     app["initialize"].__globals__.update(
-        JQ_LIVE_LOG=h.log_path, JQ_LIVE_OWNER="offline", JQ_ORIGINAL_START="2023-12-29"
+        wall_time=lambda: h.context.current_dt.strftime("%Y-%m-%dT%H:%M"),
+        JQ_LIVE_LOG=h.log_path,
+        JQ_LIVE_OWNER="offline",
+        JQ_ORIGINAL_START="2023-12-29",
     )
     app["initialize"](h.context)
     app["on_open"](h.context)
@@ -594,3 +601,21 @@ def test_paging_and_restart(product004, monkeypatch):
     assert len(h.g.event_history) == 3002 and len(h.orders) == before[1]
     assert "消失" in h.g.equity_block
     assert all(json.loads(x) for x in h.log.splitlines())
+
+
+def test_early_late_and_cash(product004, monkeypatch):
+    for minute in ("09:29", "12:00"):
+        h = make_platform(product004, monkeypatch, simulation=True, files={})
+        h.call("2023-12-29", "15:30")
+        h.callbacks["open"].__globals__["wall_time"] = lambda: "2024-01-02T" + minute
+        with pytest.raises(ValueError, match="偏离"):
+            h.call("2024-01-02", "open")
+        assert not h.orders and len(h.queries) == 2
+    h = make_platform(product004, monkeypatch, simulation=True, files={})
+    h.call("2023-12-29", "15:30")
+    h.context.portfolio.cash -= 9.96
+    h.call("2024-01-02", "open")
+    assert not h.orders and "现金" in h.g.equity_block
+    h.g.equity_ready = None
+    with pytest.raises(ValueError, match="不完整"):
+        h.call("2024-01-02", "open")
