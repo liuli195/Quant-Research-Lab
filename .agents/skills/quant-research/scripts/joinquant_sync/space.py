@@ -80,6 +80,8 @@ class ExclusiveFiles:
             options = dict(quick=True) if quick else {}
             job.account(page, account, hashed=True, **options)
             state = fixed.read(self.slot / "state.json")
+            if batch:
+                options["inventory"] = batch.simulations
             names = {name, (state.get("anchor") or {}).get("target")}
             if any(row["name"] in names for row in trial.discover_active_simulations(page, **options)):
                 raise ValueError("active simulation")
@@ -711,6 +713,8 @@ def clean_run(profile, folder, proof, exports, commit, *, authority, until=None,
         store.until = until
         space = fixed.fingerprint(store.account)
         def observe(item):
+            if grouped:
+                batch.check()
             if space != item["space"] or account != item["account"]:
                 raise ValueError("workspace changed")
             store.source = item["source"]

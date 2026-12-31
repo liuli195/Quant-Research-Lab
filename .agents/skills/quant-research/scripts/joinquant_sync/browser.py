@@ -208,10 +208,19 @@ def parse_simulation_rows(
     return candidates
 
 
-def discover_active_simulations(page: Page, *, quick=False) -> list[dict[str, object]]:
-    return [
-        item for item in discover_all_simulations(page, quick=quick) if item["status"] == "active"
-    ]
+def discover_active_simulations(page: Page, *, quick=False, inventory=None) -> list[dict[str, object]]:
+    rows = discover_all_simulations(page, quick=quick)
+    if inventory is not None:
+        # Only destructive batch cleanup requires a complete initial reference.
+        # A blank page cannot establish that the account has no simulations.
+        current = {row["page_space_id"]:(row["name"],row["status"]) for row in rows}
+        if (page.url != "https://www.joinquant.com/algorithm/trade/list"
+                or not current or len(rows) != page.locator("tr[_status]").count()
+                or (quick and current != inventory)):
+            raise SimulationDiscoveryError("incomplete or changed simulation inventory")
+        if not quick:
+            inventory.update(current)
+    return [item for item in rows if item["status"] == "active"]
 
 
 def discover_all_simulations(page: Page, *, quick=False) -> list[dict[str, object]]:

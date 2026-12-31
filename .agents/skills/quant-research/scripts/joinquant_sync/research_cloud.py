@@ -203,19 +203,34 @@ async ({ code, lifecycle, owned, timeout = 240000 }) => {
     const result = await new Promise((resolve, reject) => {
       const ws = new WebSocket(url);
       let reply = null, idle = false, stdout = "", stderr = "";
-      const timer = setTimeout(() => reject(new Error("research execution timeout")), timeout);
+      const deadline = performance.now() + timeout;
+      const expire = () => {
+        clearTimeout(timer);
+        ws.onopen = ws.onmessage = ws.onerror = null;
+        ws.close();
+        reject(new Error("research execution timeout"));
+      };
+      const timer = setTimeout(expire, timeout);
       const finish = () => {
         if (!reply || !idle) return;
         clearTimeout(timer); ws.close(); resolve({reply, stdout, stderr});
       };
-      ws.onerror = () => reject(new Error("research websocket error"));
-      ws.onopen = () => ws.send(JSON.stringify({
-        header: {msg_id: messageId, username: "archive", session,
-          date: new Date().toISOString(), msg_type: "execute_request", version: "5.3"},
-        parent_header: {}, metadata: {}, channel: "shell", buffers: [],
-        content: {code, silent: false, store_history: false, user_expressions: {},
-          allow_stdin: false, stop_on_error: true},
-      }));
+      ws.onerror = () => {
+        clearTimeout(timer);
+        ws.onopen = null;
+        ws.close();
+        reject(new Error("research websocket error"));
+      };
+      ws.onopen = () => {
+        if (performance.now() >= deadline) return expire();
+        ws.send(JSON.stringify({
+          header: {msg_id: messageId, username: "archive", session,
+            date: new Date().toISOString(), msg_type: "execute_request", version: "5.3"},
+          parent_header: {}, metadata: {}, channel: "shell", buffers: [],
+          content: {code, silent: false, store_history: false, user_expressions: {},
+            allow_stdin: false, stop_on_error: true},
+        }));
+      };
       ws.onmessage = event => {
         let message; try { message = JSON.parse(event.data); } catch (_) { return; }
         if (lifecycle && message.parent_header?.msg_id !== messageId) return;
@@ -315,6 +330,8 @@ def research_session(frame, marker=None, *, remaining=None):
     origin = frame.url
     identity = fixed.fingerprint(origin)
     confirm_shutdown(frame, marker)
+    if remaining:
+        remaining()
     if marker:
         # No trustworthy identifier if the start response itself is lost.
         fixed.atomic_save(marker,dict(workspace=identity,owned=""))

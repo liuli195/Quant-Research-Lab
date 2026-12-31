@@ -791,7 +791,7 @@ def test_resync_preserves_first_export_set(completed, monkeypatch):
     assert len(list((c.slot/"resync"/c.token).rglob("owner.json")))==2
 
 
-@pytest.mark.parametrize("change", ["none","changed","duplicate","occupied","second backup","rotate","conflict","old","reference","cross","timeout","lost lock"])
+@pytest.mark.parametrize("change", ["none","changed","duplicate","occupied","second backup","rotate","conflict","old","reference","cross","timeout","lost lock","slow","partial","blank","fresh"])
 def test_same_slot_batch_before_first_move(completed, monkeypatch, change):
     from unittest.mock import Mock
     from joinquant_sync import batch, pending, trial, space, archive
@@ -807,7 +807,8 @@ def test_same_slot_batch_before_first_move(completed, monkeypatch, change):
     monkeypatch.setattr(cleanup, "workspace", lambda frame:"workspace")
     store = space.ExclusiveFiles(SimpleNamespace(page=page))
     monkeypatch.setattr(cleanup, "connect", lambda *_:nullcontext(store))
-    monkeypatch.setattr(batch.Window, "kernel", lambda self:nullcontext(None))
+    if change != "slow":
+        monkeypatch.setattr(batch.Window, "kernel", lambda self:nullcontext(None))
     monkeypatch.setattr(batch.Window, "measure", lambda self:dict(
         neighbors="fixed", allocated=sum(4096 for v in files.values() if v["location"]!="missing"),
         remaining=sum(v["location"]!="missing" for v in files.values())))
@@ -831,7 +832,7 @@ def test_same_slot_batch_before_first_move(completed, monkeypatch, change):
         proof = dict(fixed.read(c.proof),token=token,receipt=letter,ordinal=str(i),
                      history=dict(account=c.account,created_at=letter,date_range="day"))
         values[token] = dict(execution=proof,archive=dict(archive=info),exports=[],files={})
-        if change in ("old","reference","rotate"):
+        if change in ("old","reference","rotate","slow"):
             import gzip
             from joinquant_sync.sync_pipeline import _research_remote_fingerprint
             proof["history"]["facts"] = _research_remote_fingerprint(dict(bundle={},attribution=b""))
@@ -870,8 +871,19 @@ def test_same_slot_batch_before_first_move(completed, monkeypatch, change):
     lists = []
     monkeypatch.setattr(trial.Trial,"listing",lambda *a:lists.append("read") or [])
     monkeypatch.setattr(fixed,"editor_row",lambda *a:None)
-    monkeypatch.setattr(trial,"discover_active_simulations",lambda *a,**kw:
-                        [dict(name=c.target)] if change=="occupied" and reads else [])
+    if change in ("partial","blank","fresh"):
+        def simulations(script):
+            rows = [dict(name="other",page_space_id=str(i),status="2",
+                         detail_url="/algorithm/live/index?backtestId="+str(i)) for i in (1,2)]
+            if change=="blank":
+                return []
+            return rows[:1] if reads and change=="partial" else rows
+        page.locator.return_value.evaluate_all.side_effect = simulations
+        page.locator.return_value.count.side_effect = lambda:len(simulations(""))
+        page.goto.side_effect = lambda url,**kw:setattr(page,"url",url)
+    else:
+        monkeypatch.setattr(trial,"discover_active_simulations",lambda *a,**kw:
+                            [dict(name=c.target)] if change=="occupied" and reads else [])
     def listing(*a,**kw):
         rows = [dict(row) for row in history]
         if reads and change=="changed":
@@ -913,10 +925,23 @@ def test_same_slot_batch_before_first_move(completed, monkeypatch, change):
             files[path]=(dict(location="trash",file=dict(expected["file"],ctime=3),
                               info=dict(ino=9),name=Path(path).name) if action=="trash" else dict(location="missing"))
         return files[path]
-    store.request=request
+    if change=="slow":
+        calls = []
+        store.frame.url = "https://www.joinquant.com/user/test/tree"
+        def execute(script, arg):
+            calls.append(arg)
+            if arg["lifecycle"]=="start":
+                return dict(ok=True,kernel="owned")
+            if arg["lifecycle"]=="stop":
+                return dict(ok=True,status=204)
+            monkeypatch.setattr(batch.time,"monotonic",lambda:10**11)
+            return dict(ok=True,stdout=json.dumps(files[c.name]))
+        store.frame.evaluate = execute
+    else:
+        store.request=request
     args=["backtest","cleanup-pending","--pr","9","--resume"]
     rc = jq_sync.main(args)
-    if change in ("none","old","rotate"):
+    if change in ("none","old","rotate","fresh"):
         assert rc==0
         assert lists==["read"]
         metrics=fixed.read(pending.directory(profile)/"result-9.json")["metrics"]
@@ -924,3 +949,7 @@ def test_same_slot_batch_before_first_move(completed, monkeypatch, change):
         assert reads==["srcd","srce"] and changes==["trash","purge"]*len(files)
     else:
         assert rc==2 and not changes
+        if change=="slow":
+            assert [arg["lifecycle"] for arg in calls]==["start","use","stop"]
+            assert 0 < calls[1]["timeout"] <= 120000
+            assert not restores

@@ -53,12 +53,19 @@ class Window(ExitStack):
             raise ValueError("shared cleanup source")
 
     def check(self):
-        if self.deadline is not None and time.monotonic() > self.deadline:
+        if self.deadline is not None and time.monotonic() >= self.deadline:
             raise TimeoutError("cleanup time limit exceeded")
         if self.slot:
             lock = self.slot/".sync.lock"
             if lock.is_symlink() or not lock.is_file() or not lock.stat().st_ino == self.lock_id:
                 raise ValueError("lost cleanup lock")
+
+    def remaining(self):
+        self.check()
+        seconds = self.deadline - time.monotonic()
+        if seconds < 0.001:
+            raise TimeoutError("cleanup time limit exceeded")
+        return seconds
 
     def groups(self, remaining):
         groups = {}
@@ -74,6 +81,7 @@ class Window(ExitStack):
             self.lock_id = (slot/".sync.lock").stat().st_ino
             self.scanned = False
             self.location = {}
+            self.simulations = {}
             self.owners = fixed.LinkOwners(slot)
             self.stats["slots"] += 1
             self.check()
@@ -105,6 +113,7 @@ class Window(ExitStack):
                 run[key] = run.get(key,0) + value
 
     def verify(self,folder,value):
+        self.check()
         if self.root is None:
             self.root = Path(self.enter_context(tempfile.TemporaryDirectory(prefix="jq-verified-"))).resolve()
             self.stats["checkouts"]+=1
@@ -147,7 +156,9 @@ class Window(ExitStack):
     def kernel(self):
         with ExitStack() as engine:
             marker = self.record.with_suffix(".kernel")
-            execute = engine.enter_context(research_cloud.research_session(self.store.frame,marker))
+            self.check()
+            options = dict(remaining=self.remaining) if self.deadline is not None else {}
+            execute = engine.enter_context(research_cloud.research_session(self.store.frame,marker,**options))
             self.stats["starts"]+=1
             try:
                 yield execute
@@ -165,6 +176,7 @@ class Window(ExitStack):
                     self.stats["stops"]+=1
 
     def request(self,program):
+        self.check()
         if cleanup.workspace(self.store.frame)!=self.store.account:
             raise ValueError("workspace changed")
         with self.timer("research_seconds"):

@@ -1893,6 +1893,24 @@ def select_execution(rows, proof, strategy_name, target_selector, owners, prior_
     return dict(current, name=proof["target"], page_ordinal=proof["ordinal"])
 
 
+def experiment_log_status(browser):
+    """A request failure and a complete zero-row log can have the same bytes."""
+    status = browser.get("normal_log_status")
+    pages = browser.get("normal_log_raw_pages") or []
+    rows = browser.get("normal_log_rows")
+    if (browser.get("normal_log_error") or not pages or type(rows) is not int
+            or rows != len(browser["normal_log"].splitlines())):
+        raise IntegrityError("incomplete normal log evidence")
+    last = pages[-1]
+    data = (last.get("response") or {}).get("data") or {}
+    terminal = (status == "complete" and data.get("logArr") == []
+                and (data.get("max") is True or data.get("state") in (2,3,"2","3")))
+    capped = status == "capped_free" and last.get("blocked_free") is True and rows >= 1000
+    if last.get("offset") != rows or not (terminal or capped):
+        raise IntegrityError("incomplete normal log pagination")
+    return status, rows
+
+
 def first_sample(folder, proof, browser):
     from .space import check_export
     from scripts.research.deployment import history_identity
@@ -1921,7 +1939,8 @@ def first_sample(folder, proof, browser):
     for key in ("normal_log","official_summary","performance_profile"):
         if key in data:
             data[key] = base64.b64decode(data[key], validate=True)
-    if (saved["digest"] != _backtest_browser_fingerprint(data)
+    if (experiment_log_status(data) != experiment_log_status(browser)
+            or saved["digest"] != _backtest_browser_fingerprint(data)
             or saved["digest"] != _backtest_browser_fingerprint(browser)):
         raise IntegrityError("backtest browser evidence changed during synchronization")
     return dict(bundle=bundle, raw=raw, attribution=audit, export_owner=owner)

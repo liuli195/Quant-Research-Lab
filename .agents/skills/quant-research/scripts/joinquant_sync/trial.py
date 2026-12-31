@@ -893,7 +893,8 @@ class Trial:
             self.remaining()
             self.save("upload.json", expected)
             try:
-                return editor.upload(page, None, self.guard, doc, expected)
+                options = dict(remaining=self.remaining) if self.session else {}
+                return editor.upload(page, None, self.guard, doc, expected, **options)
             except Exception:
                 # Diagnose on a fresh page. Never resend or grant a receipt on failure.
                 if self.slot:
@@ -928,6 +929,7 @@ class Trial:
                 self.guard,
                 expected,
                 lambda: self.record_intent(page),
+                **(dict(remaining=self.remaining) if self.session else {}),
             )
             executed = hashlib.sha256(self.form["code"].replace("\r\n", "\n").strip().encode()).hexdigest()
             self.record_receipt(dict(url=page.url,
@@ -1027,11 +1029,12 @@ class Trial:
         initial = op == "collect" and self.session and not self.args.public_backup
         if initial and not (self.out/"collect-intent.json").exists():
             from .browser import fetch_backtest_browser_evidence
-            from .sync_pipeline import _backtest_browser_fingerprint
+            from .sync_pipeline import _backtest_browser_fingerprint, experiment_log_status
             from .experiment import check_time
             import base64
             check_time(self)
             browser = fetch_backtest_browser_evidence(page, item["detail_url"])
+            experiment_log_status(browser)
             code = browser["code"]
             evidence = {k:base64.b64encode(v).decode("ascii") if isinstance(v,bytes) else v
                         for k,v in browser.items()}

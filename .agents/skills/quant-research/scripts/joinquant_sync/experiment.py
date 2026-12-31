@@ -167,24 +167,32 @@ def confirm_previous(job, profile, account):
                 page.close()
 
 
+def inspect_outstanding(job, args, profile):
+    if not args.live or not prepare(job, args, profile):
+        return
+    confirm_previous(job, profile, args.account)
+    plan = read(job.out/"plan.json")
+    slot = fixed.slot_path(profile(), fingerprint(plan["account"]), plan["baseline"]["project_id"])
+    if ((slot/(plan["token"]+".submit.json")).is_file()
+            and not (slot/(plan["token"]+".collected.json")).exists()):
+        query = Namespace(**vars(args))
+        query.operation = "status"
+        job.execute(query, profile)
+        job.log(timeout_check="status", completed=job.completed)
+
+
 def execute(job, args, profile):
+    if (job.out/"plan.json").exists() and not (job.out/"timing.json").is_file():
+        inspect_outstanding(job, args, profile)
+        raise ValueError("experiment timing missing; verify original run")
     clock = Timing(job, args)
     job.clock = clock
     try:
         try:
             clock.check()
         except TimeoutError:
-            if args.live and clock.data["token"] and prepare(job, args, profile):
-                confirm_previous(job, profile, args.account)
-                plan = read(job.out/"plan.json")
-                slot = fixed.slot_path(profile(), fingerprint(plan["account"]), plan["baseline"]["project_id"])
-                if ("platform_seconds" not in clock.data
-                        and (slot/(plan["token"]+".submit.json")).is_file()
-                        and not (slot/(plan["token"]+".collected.json")).exists()):
-                    query = Namespace(**vars(args))
-                    query.operation = "status"
-                    job.execute(query, profile)
-                    job.log(timeout_check="status", completed=job.completed)
+            if clock.data["token"] and "platform_seconds" not in clock.data:
+                inspect_outstanding(job, args, profile)
             raise
         result = run(job, args, profile)
         clock.check()

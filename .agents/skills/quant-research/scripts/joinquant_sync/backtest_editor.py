@@ -99,14 +99,20 @@ def compile_state(page):
     return page.evaluate(CONTROLS.with_name("compile.js").read_text("utf8"))
 
 
+def click_budget(remaining, seconds):
+    if remaining:
+        seconds = min(seconds,remaining())
+    if seconds < 0.001:
+        raise TimeoutError("experiment click deadline reached")
+    return int(seconds*1000)
+
+
 def compile_once(page, persist, *, remaining=None):
     button = compile_control(page)
     if compile_state(page)["running"]:
         raise ValueError("already running")
     persist()
-    if remaining:
-        remaining()
-    button.click()
+    button.click(**({"timeout":click_budget(remaining,12)} if remaining else {}))
     deadline = time.monotonic() + 300
     started = False
     while time.monotonic() < deadline:
@@ -269,7 +275,7 @@ def watch_save_dialog(page):
         raise ValueError("unexpected_save_dialog")
 
 
-def save_editor(page, account, target, expected, events, dialogs):
+def save_editor(page, account, target, expected, events, dialogs, *, remaining=None):
     from playwright.sync_api import TimeoutError as PageTimeout
 
     requests, finished, failed = events
@@ -287,8 +293,9 @@ def save_editor(page, account, target, expected, events, dialogs):
     if requests:
         raise ValueError("automatic_save_detected")
 
-    deadline = time.monotonic() + SAVE_TIMEOUT_SECONDS
-    button.click(timeout=SAVE_TIMEOUT_SECONDS * 1000)
+    timeout = click_budget(remaining, SAVE_TIMEOUT_SECONDS)
+    deadline = time.monotonic() + timeout / 1000
+    button.click(timeout=timeout)
     while not finished and not failed:
         if modal.count() or dialogs.evaluate("s => s.seen"):
             raise ValueError("unexpected_save_dialog")
@@ -327,14 +334,14 @@ def save_editor(page, account, target, expected, events, dialogs):
     return requests[0]
 
 
-def upload(page, account, target, before, expected):
+def upload(page, account, target, before, expected, *, remaining=None):
     with watch_saves(page) as events:
         if inspect(page, account, target) != before:
             raise ValueError("editor_changed")
         saved = None
         if before != expected:
             with watch_save_dialog(page) as dialogs:
-                saved = save_editor(page, account, target, expected, events, dialogs)
+                saved = save_editor(page, account, target, expected, events, dialogs, remaining=remaining)
         page.reload(wait_until="networkidle")
         check_target(page, account, target)
         dismiss_quota_notice(page)
@@ -365,13 +372,13 @@ def apply_settings(page, cfg):
         raise ValueError("settings_not_effective")
 
 
-def submit(page, account, target, expected, persist_intent):
+def submit(page, account, target, expected, persist_intent, *, remaining=None):
     if inspect(page, account, target) != expected:
         raise ValueError("submission_drift")
     button = page.locator("#daily-new-backtest-button")
     if button.count() != 1 or not button.is_visible() or not button.is_enabled():
         raise ValueError("missing_submit_control")
     persist_intent()
-    button.click()
+    button.click(**({"timeout":click_budget(remaining,60)} if remaining else {}))
     page.wait_for_url("**/algorithm/backtest/detail?backtestId=*")
     ensure_authenticated(page)

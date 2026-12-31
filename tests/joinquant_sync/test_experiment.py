@@ -249,6 +249,11 @@ def test_experiment_reuses_connection_but_rechecks_account(tmp_path, monkeypatch
     assert jq_sync.main(args) == 0
     assert events == ["open","offline","preview","close"]
     events.clear()
+    timing = tmp_path/".local/backtest-exercise/timing.json"
+    lost = timing.with_suffix(".lost")
+    timing.rename(lost)
+    assert jq_sync.main(args)==2 and not events and not timing.exists()
+    lost.rename(timing)
     now = flow.time.time()
     monkeypatch.setattr(flow.time, "time", lambda: now + 181)
     assert jq_sync.main(args) == 2
@@ -711,7 +716,7 @@ def test_initial_dates_only_on_new_template():
             created_form(fresh, old, day)
 
 
-@pytest.mark.parametrize("failure",[True, False, "archive", "drift", "expired"])
+@pytest.mark.parametrize("failure",[True, False, "archive", "drift", "expired", "click", "empty"])
 def test_existing_preview_and_approval(tmp_path, monkeypatch, capsys, failure):
     import jq_sync
     from contextlib import nullcontext
@@ -786,7 +791,7 @@ def test_existing_preview_and_approval(tmp_path, monkeypatch, capsys, failure):
         return dict(ok=True,stdout=output.getvalue())
     frame.evaluate.side_effect=evaluate
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(trial.editor,"upload",lambda *a:doc.update(plan["form"]))
+    monkeypatch.setattr(trial.editor,"upload",lambda *a,**kw:doc.update(plan["form"]))
     monkeypatch.setattr(trial.editor,"compile_control",lambda p:None)
     monkeypatch.setattr(trial.editor,"compile_state",lambda p:dict(running=False))
     monkeypatch.setattr(trial.editor,"apply_settings",lambda p,cfg:doc.update(settings=cfg))
@@ -813,13 +818,30 @@ def test_existing_preview_and_approval(tmp_path, monkeypatch, capsys, failure):
         checks.clear()
         lifecycle.clear()
         page.locator.return_value.evaluate_all.return_value=[]
-        def submit(page, account, guard, expected, persist):
+        def submit(page, account, guard, expected, persist, **kw):
             if failure=="expired":
                 monkeypatch.setattr(trial.time,"time",lambda:now+390)
             persist()
             raise TimeoutError("lost after click")
-        monkeypatch.setattr(trial.editor,"submit",submit)
+        if failure=="click":
+            button = Mock()
+            button.count.return_value=1
+            normal = page.locator.return_value
+            page.locator.side_effect=lambda selector:button if selector=="#daily-new-backtest-button" else normal
+            save = trial.Trial.save
+            def slow_save(job,key,value):
+                save(job,key,value)
+                if key=="submit-intent.json":
+                    monkeypatch.setattr(trial.time,"time",lambda:now+390)
+            monkeypatch.setattr(trial.Trial,"save",slow_save)
+        else:
+            monkeypatch.setattr(trial.editor,"submit",submit)
         assert jq_sync.main([*args,"--review",review,"--assessment","pass"])==2
+        if failure=="click":
+            assert (out/"submit-intent.json").exists()
+            button.click.assert_not_called()
+            assert "exceeded 180" in capsys.readouterr().out
+            return
         if failure=="expired":
             assert not (out/"submit-intent.json").exists()
             assert "exceeded 180" in capsys.readouterr().out
@@ -855,7 +877,12 @@ def test_existing_preview_and_approval(tmp_path, monkeypatch, capsys, failure):
             log.write_text("audit")
             def evidence(p,url):
                 pages.append(url)
-                return dict(code=plan["form"]["code"],normal_log=b"normal",official_summary=(
+                failed = failure=="empty" and len(pages)==1
+                return dict(code=plan["form"]["code"],normal_log=b"", normal_log_rows=0,
+                    normal_log_status="failed" if failed else "complete",
+                    normal_log_error=dict(type="FreeLogIncomplete") if failed else None,
+                    normal_log_raw_pages=[] if failed else [dict(offset=0,response=dict(data=dict(logArr=[],state=2)))],
+                    official_summary=(
                     b"changed" if failure=="drift" and len(pages)>1 else b"summary"))
             def sample(p,identity,**kw):
                 samples.append(identity)
@@ -879,6 +906,10 @@ def test_existing_preview_and_approval(tmp_path, monkeypatch, capsys, failure):
             monkeypatch.setattr(pipeline,"_build_backtest_batch",halt)
             assert jq_sync.main(args)==2
             error = json.loads(capsys.readouterr().out.splitlines()[-1])
+            if failure=="empty":
+                assert "incomplete normal log" in error["reason"],error
+                assert not samples and len(pages)==1 and not (out/"sync-start.json").exists()
+                return
             assert ("reached archive" if failure=="archive" else "browser evidence changed") in error["reason"],error
             assert len(pages)==2 and len(set(pages))==2
             assert len(samples)==(2 if failure=="archive" else 1) and len(set(samples))==len(samples)
