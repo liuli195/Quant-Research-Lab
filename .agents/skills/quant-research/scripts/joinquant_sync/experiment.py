@@ -10,7 +10,6 @@ from .rehearsal import fingerprint, read
 def options(parser):
     parser.add_argument("--target", required=True)
     parser.add_argument("--new-position", action="store_true")
-    parser.add_argument("--recover-template")
     parser.add_argument("--repository", type=Path)
     parser.add_argument("--public-backup", action="store_true")
     parser.add_argument("--pr-flow", type=Path)
@@ -129,7 +128,8 @@ def creation_estimate(job, page, rows):
 def bootstrap(job, page, rows):
     from . import run_stage
 
-    if (job.slot / "creation.json").exists() or (job.out / "create-intent.json").exists():
+    if any(p.exists() for p in (job.slot / "creation.json", job.out / "create-intent.json",
+                                job.out / "before.json", job.slot / "created.json")):
         return recover_creation(job, page, rows)
     if any(r["name"] == job.name for r in rows):
         raise ValueError("target already exists")
@@ -143,6 +143,8 @@ def bootstrap(job, page, rows):
 
 
 def bind_created(job, page, rows):
+    if job.name in job.active_names:
+        raise ValueError("active simulation present")
     row = fixed.editor_row(rows, job.name, [])
     before = read(job.out / "before.json")
     if (row["counts"] != ["0", "0"] or job.requested == job.name
@@ -174,51 +176,8 @@ def rename_created(job, page, before, original):
     confirm_created(job, page, before, original)
 
 
-def recover_template(job, page, rows, intent):
-    """Reconcile an interrupted first page only against independently observed evidence."""
-    from datetime import datetime, timezone, timedelta
-    from . import run_stage
-
-    before = read(job.out/"before.json")
-    added = [r for r in rows if r["name"] not in {v["name"] for v in before}]
-    if (intent != dict(read(job.out/"create-intent.json"), token=job.token,
-                       target=job.name, before=fingerprint(before))
-            or len(added) != 1 or job.state or job.reservation.exists()
-            or inventory(rows, added[0]["name"]) != inventory(before)
-            or any(r["name"] == job.name for r in rows)):
-        raise ValueError("creation inventory changed")
-    name = added[0]["name"]
-    row = fixed.editor_row(rows, name, [])
-    texts = page.locator("tr.algorithm_list").filter(has_text=name).all_inner_texts()
-    if len(texts) != 1 or row["counts"] != ["0","0"]:
-        raise ValueError("creation history changed")
-    import re
-    stamps = re.findall(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d", texts[0])
-    if len(stamps) != 1:
-        raise ValueError("creation time missing")
-    stamp = stamps[0]
-    observed = datetime.strptime(stamp, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone(timedelta(hours=8)))
-    if not -2 <= observed.timestamp() - intent["time"] <= 30:
-        raise ValueError("creation time mismatch")
-    job.args.operation = "upload"
-    job.build_count = 0
-    if not run_stage.approved(job, creation_estimate(job, page, rows)):
-        return
-    job.name = name
-    job.open_editor(page, row)
-    editor.stable_editor(page)
-    original = editor.read_form(page)
-    if fingerprint([name,stamp,original]) != job.args.recover_template:
-        raise ValueError("creation snapshot mismatch")
-    fixed.evidence(job.out/"template.json", original)
-    job.log(recovered_template=job.args.recover_template, timestamp=stamp)
-    bind_created(job, page, rows)
-
-
 def recover_creation(job, page, rows):
     intent = job.slot / "creation.json"
-    if intent.exists() and not (job.slot/"created.json").exists() and getattr(job.args, "recover_template", None):
-        return recover_template(job, page, rows, read(intent))
     if not intent.exists() or not (job.slot/"created.json").exists():
         raise ValueError("creation pending, cannot prove original template")
     saved = read(intent)
@@ -234,6 +193,8 @@ def recover_creation(job, page, rows):
     if inventory(rows, job.name) == inventory(before):
         return confirm_created(job, page, before, original)
     old = proof["row"]["name"]
+    if old in job.active_names:
+        raise ValueError("active simulation present")
     row = fixed.editor_row(rows, old, [])
     if (inventory(rows, old) != inventory(before) or row["counts"] != ["0", "0"]
             or job.state or job.reservation.exists()):

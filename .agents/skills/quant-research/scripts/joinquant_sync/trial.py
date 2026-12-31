@@ -263,7 +263,8 @@ class Trial:
                 names = {self.name}
                 if op == "bind" and self.anchor:
                     names.add(self.anchor["target"])
-                if any(row["name"] in names for row in discover_active_simulations(page)):
+                self.active_names = {row["name"] for row in discover_active_simulations(page)}
+                if self.active_names & names:
                     raise ValueError("active simulation present")
             rows = self.listing(page)
             if op == "preflight":

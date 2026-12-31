@@ -244,6 +244,7 @@ def test_first_editor_binding_checks_original_and_new_name(tmp_path, monkeypatch
     job.slot = tmp_path/"slot"
     job.slot.mkdir()
     job.reservation = job.slot/"runs"/"r.json"
+    job.active_names = set()
     job.name, job.requested, job.token = "template", "【测试】demo", "token"
     prior = dict(name="other", counts=["1","3"])
     fixed.evidence(tmp_path/"before.json", [prior])
@@ -287,6 +288,11 @@ def test_first_editor_binding_checks_original_and_new_name(tmp_path, monkeypatch
     assert flow.recover_creation(job, page, [prior, added]) is None
     assert page.locator.return_value.press.call_count == 1
     monkeypatch.setattr(run_stage, "approved", lambda *a:True)
+    import pytest
+    job.active_names = {"template"}
+    with pytest.raises(ValueError, match="active simulation"):
+        flow.recover_creation(job, page, [prior, added])
+    job.active_names = set()
     page.locator.return_value.input_value.return_value = "template"
     flow.recover_creation(job, page, [prior, added])
     assert page.locator.return_value.press.call_count == 2
@@ -294,16 +300,20 @@ def test_first_editor_binding_checks_original_and_new_name(tmp_path, monkeypatch
     for path in [job.slot/"created.json", tmp_path/"template.json",tmp_path/"binding.json",job.reservation]:
         path.unlink()
     job.state = None
-    job.args.recover_template = "wrong"
-    import pytest
-    page.locator.return_value.filter.return_value.all_inner_texts.return_value = [
-        "template\tCode\t1970-01-01 08:00:04\t0\t0"]
-    with pytest.raises(ValueError, match="creation snapshot"):
+    with pytest.raises(ValueError, match="cannot prove original"):
         flow.recover_creation(job, page, [prior, added])
-    job.args.recover_template = fixed.fingerprint(["template","1970-01-01 08:00:04",template])
-    job.name = job.requested
-    flow.recover_creation(job, page, [prior, added])
-    assert read(tmp_path/"binding.json")["name"] == job.requested
+    assert page.locator.return_value.press.call_count == 2
+
+
+def test_no_recovery_without_intents(tmp_path):
+    import pytest
+    from unittest.mock import Mock
+    from joinquant_sync import experiment as flow
+    job = Mock(out=tmp_path, slot=tmp_path)
+    (tmp_path/"before.json").write_text("[]")
+    with pytest.raises(ValueError, match="creation pending"):
+        flow.bootstrap(job, Mock(), [])
+    job.create.assert_not_called()
 
 
 def test_original_slot_after_confirmed_first_failure(tmp_path, monkeypatch):
