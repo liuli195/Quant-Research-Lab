@@ -335,6 +335,10 @@ def errors(result):
     )
 
 
+class MissingTiming(ValueError):
+    """The attributable log lacks a usable measurement, never a passing result."""
+
+
 def performance(raw, job, settings, *, partial=False):
     """Validate the contract, leaving business reconstruction with the log reader."""
     lines = raw.splitlines()
@@ -376,7 +380,7 @@ def performance(raw, job, settings, *, partial=False):
         or not isinstance(timings, dict)
         or not timings
     ):
-        raise ValueError("missing compile performance evidence")
+        raise MissingTiming("missing compile performance evidence")
     for name, (count, seconds) in timings.items():
         if (
             not name
@@ -521,12 +525,18 @@ def compile_receipt(job, page, rows):
     added = compilation_history(job, page, intent, rows)
     marker = "compile-complete " + job.short_path
     complete = marker in result["log"]
-    if raw and not complete:
-        # Even a failed run must own every existing row, including partial logs.
-        partial = json.loads(raw.splitlines()[-1]).get("event") != "run_end"
-        performance(raw, job, report["settings"], partial=partial)
-    perf = performance(raw, job, report["settings"]) if complete else None
-    if perf is not None or job.build_count != intent.get("builds", 0):
+    missing = "missing compile completion marker"
+    perf = None
+    try:
+        if complete:
+            perf = performance(raw, job, report["settings"])
+        elif raw:
+            # Even a failed run must own every existing row, including partial logs.
+            partial = json.loads(raw.splitlines()[-1]).get("event") != "run_end"
+            performance(raw, job, report["settings"], partial=partial)
+    except MissingTiming as exc:
+        missing = str(exc)
+    if complete or job.build_count != intent.get("builds", 0):
         receipt["build"] = build_record(job, page, intent)
     if added and added["status"] == "failed":
         receipt["failed_row"] = added["created_at"]
@@ -537,7 +547,10 @@ def compile_receipt(job, page, rows):
             job.log(pending_termination=True, evidence=receipt)
             raise ValueError("compile error; termination unconfirmed")
     elif perf is None:
-        raise ValueError("missing compile completion marker")
+        # Only an independently matched terminal build can close as failed.
+        if not raw or receipt.get("build", {}).get("status") != "完成":
+            raise ValueError(missing)
+        receipt["failure"] = missing
     else:
         receipt["performance"] = perf
         receipt.update(

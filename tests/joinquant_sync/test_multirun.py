@@ -151,7 +151,7 @@ def test_fixed_target_requires_project_and_anchor(tmp_path, monkeypatch, capsys)
     assert json.loads(capsys.readouterr().out)["reason"] == "prepare_required"
 
 
-@pytest.mark.parametrize("replace_log, cross_run", [(True, False), (False, True), (False, False), (False, None), ("error", False), ("error", True), ("error", None)])
+@pytest.mark.parametrize("replace_log, cross_run", [(True, False), (False, True), (False, False), (False, None), ("error", False), ("error", True), ("error", None), ("noend", False), ("noclock", False)])
 def test_existing_strategy_new_run_and_disconnect(
     tmp_path, monkeypatch, capsys, replace_log, cross_run
 ):
@@ -405,9 +405,13 @@ def test_existing_strategy_new_run_and_disconnect(
                    for i,(event,date_key) in enumerate([("run_start","start_date"),("run_end","end_date")])]
         records[0].update(config_json=json.dumps(plan["scenario"]), source_sha256=plan["baseline"]["logic_sha256"])
         records[-1]["performance"] = dict(seconds=4., timings={"example":[2,3.]},settings={k:v for k,v in doc["settings"].items() if k!="py_version"})
+        if replace_log == "noclock":
+            records[-1]["performance"].pop("seconds")
+        if replace_log == "noend":
+            records.pop()
         short.write_bytes(b"".join(json.dumps(row).encode()+b"\n" for row in records))
         listing.update(counts=["1","1"])
-        return dict(running=False, errors="ValueError" if replace_log=="error" else "", log="" if replace_log=="error" and not cross_run else "compile-complete "+short.name)
+        return dict(running=False, errors="ValueError" if replace_log=="error" else "", log="" if (replace_log=="error" and not cross_run) or replace_log=="noend" else "compile-complete "+short.name)
     monkeypatch.setattr(trial.editor, "compile_once", do_compile)
     from joinquant_sync import shared_log
     monkeypatch.setattr(shared_log, "restore_daily", lambda *a, **kw: dict(results=[1]))
@@ -496,6 +500,21 @@ def test_existing_strategy_new_run_and_disconnect(
         call("compile",extra=approved)
     call("compile",reason="already_requested",extra=approved)
     assert clicks == ["compile"] and not log.read_bytes()
+    if replace_log in ("noend", "noclock"):
+        reason = "missing compile " + ("completion marker" if replace_log=="noend" else "performance evidence")
+        with monkeypatch.context() as patch:
+            def unknown(*args):
+                raise ValueError("matching compile history missing")
+            patch.setattr(trial.run_stage,"build_record",unknown)
+            call("compile-status",reason="matching compile history missing")
+        events = call("compile-status", reason=reason)
+        key = next(x["review"] for x in events if x.get("failure") == reason)
+        assert not first.with_name("compile-checked.json").exists()
+        call("submit",reason="compile required")
+        call("compile-close",reason="confirmed failed compile only",extra=["--confirm-failure","wrong"])
+        call("compile-close",extra=["--confirm-failure",key])
+        assert clicks==["compile"] and not log.read_bytes()
+        return
     if replace_log:
         call("compile-status", reason="performance")
         call("submit",reason="compile required")
@@ -511,10 +530,15 @@ def test_existing_strategy_new_run_and_disconnect(
     saved_result.unlink()
     original_result=shared_result.read_bytes()
     shared_result.write_text(json.dumps(dict(running=False,errors="",log="old result")))
-    call("compile-status",reason="missing compile completion marker")
+    events = call("compile-status",reason="missing compile completion marker")
+    assert any(x.get("failure") == "missing compile completion marker" for x in events)
+    assert not first.with_name("compile-checked.json").exists()
     saved_result.unlink()
     shared_result.write_bytes(original_result)
     original_log=short.read_bytes()
+    short.write_bytes(original_log.splitlines(keepends=True)[0])
+    call("compile-status", reason="run_end is missing")
+    assert not first.with_name("compile-checked.json").exists()
     for key,value in (("source_sha256","wrong"),("config_json","{}")):
         start,rest=original_log.split(b"\n",1)
         changed=json.loads(start)
