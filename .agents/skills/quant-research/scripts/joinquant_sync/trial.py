@@ -542,23 +542,27 @@ class Trial:
 
     def read_slot(self, page, *, verify_upload=False):
         probe = page.context.new_page()
-        try:
-            rows = self.listing(probe)
-            current = self.fixed_history(probe, self.name)
-            row = fixed.editor_row(rows, self.name, current)
-            if fixed.index(current) != fixed.index(self.snapshot):
-                raise ValueError("concurrent history change")
-            self.open_editor(probe, row)
-            fresh = editor.read_form(probe)
-            editor.stable_editor(probe)
-            if verify_upload and fresh["code"] == self.form["code"] and fresh != self.form:
-                # Only a known default may be restored on the independent page.
-                if fresh["settings"] != read(self.out/"template.json")["settings"]:
-                    raise ValueError("independent settings changed")
-                fresh = editor.restore_settings(probe, None, self.guard, self.form)
+        with editor.watch_saves(probe) as (requests, _, _):
+            try:
+                rows = self.listing(probe)
+                current = self.fixed_history(probe, self.name)
+                row = fixed.editor_row(rows, self.name, current)
+                if fixed.index(current) != fixed.index(self.snapshot):
+                    raise ValueError("concurrent history change")
+                self.open_editor(probe, row)
+                fresh = editor.read_form(probe)
+                editor.stable_editor(probe)
+                if verify_upload and fresh["code"] == self.form["code"] and fresh != self.form:
+                    # Only a known default may be restored on the independent page.
+                    if fresh["settings"] != read(self.out/"template.json")["settings"]:
+                        raise ValueError("independent settings changed")
+                    fresh = editor.restore_settings(probe, None, self.guard, self.form)
+            finally:
+                probe.close()
+
+            if requests:
+                raise ValueError("unexpected_save_request")
             return current, fresh
-        finally:
-            probe.close()
 
     def recheck_slot(self, page, expected=None):
         current, fresh = self.read_slot(page, verify_upload=expected is None and self.args.operation=="upload")
@@ -623,29 +627,43 @@ class Trial:
                 source_matches=doc["code"] == self.form["code"],
             )
             return
-        if op == "upload" and (self.out / "upload.json").exists():
-            expected = self.form
-            if (
-                doc["code"] != expected["code"]
-                or read(self.out / "upload.json") != expected
-            ):
-                raise ValueError("auto_save_mismatch")
-            if self.slot:
-                self.check_logs(page)
-                if doc["settings"] not in (expected["settings"],read(self.out/"template.json")["settings"]):
-                    raise ValueError("saved settings changed")
-            actual = (doc if doc == expected else
-                      editor.restore_settings(page, None, self.guard, expected))
+        if op != "upload":
+            return self.write_trial(page, op, doc)
+        self.upload_and_verify(page, doc)
+
+    def upload_and_verify(self, page, doc):
+        recovering = (self.out / "upload.json").exists()
+        with editor.watch_saves(page) as (requests, _, _):
+            if recovering:
+                expected = self.form
+                if (
+                    doc["code"] != expected["code"]
+                    or read(self.out / "upload.json") != expected
+                ):
+                    raise ValueError("auto_save_mismatch")
+                if self.slot:
+                    self.check_logs(page)
+                    if doc["settings"] not in (expected["settings"],read(self.out/"template.json")["settings"]):
+                        raise ValueError("saved settings changed")
+                if doc != expected:
+                    editor.restore_settings(page, None, self.guard, expected)
+                saved = None
+            else:
+                saved = self.write_trial(page, "upload", doc)
+            actual = editor.inspect(page, None, self.guard)
+            if actual != self.form:
+                raise ValueError("not_verified")
             if self.slot:
                 self.recheck_slot(page)
+            if requests != ([] if saved is None else [saved]):
+                raise ValueError("unexpected_save_request")
             if (self.out / "readback.json").exists():
                 if read(self.out / "readback.json") != actual:
                     raise ValueError("readback_conflict")
             else:
                 self.save("readback.json", actual)
-            self.log(recovered=True, settings=actual["settings"])
-            return
-        self.write_trial(page, op, doc)
+            if recovering:
+                self.log(recovered=True, settings=actual["settings"])
 
     def check_logs(self, page,create=False, completed=False, formal=None):
         from .research_cloud import _research_frame, _FILE_JS
@@ -689,7 +707,7 @@ class Trial:
                 self.recheck_slot(page,doc)
             self.save("upload.json", expected)
             try:
-                editor.upload(page, None, self.guard, doc, expected)
+                return editor.upload(page, None, self.guard, doc, expected)
             except Exception:
                 # Diagnose on a fresh page. Never resend or grant a receipt on failure.
                 if self.slot:
@@ -700,12 +718,6 @@ class Trial:
                     else:
                         self.log(server_matches=remote == expected, original_matches=remote == doc)
                 raise
-            actual = editor.inspect(page, None, self.guard)
-            if actual["code"] != expected["code"]:
-                raise ValueError("not_verified")
-            if self.slot:
-                self.recheck_slot(page)
-            self.save("readback.json", actual)
         elif op == "submit":
             if (
                 doc["code"] != expected["code"]

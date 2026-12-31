@@ -236,7 +236,7 @@ def save_editor(page, account, target, expected):
             ):
                 if len(requests) != 1 or failed:
                     raise ValueError("ambiguous_save")
-                return
+                return requests[0]
             page.wait_for_timeout(
                 min(100, max(0, (deadline - time.monotonic()) * 1000))
             )
@@ -246,8 +246,9 @@ def save_editor(page, account, target, expected):
 def upload(page, account, target, before, expected):
     if inspect(page, account, target) != before:
         raise ValueError("editor_changed")
+    saved = None
     if before != expected:
-        save_editor(page, account, target, expected)
+        saved = save_editor(page, account, target, expected)
     page.reload(wait_until="networkidle")
     stable_editor(page)
     actual = inspect(page, account, target)
@@ -258,6 +259,7 @@ def upload(page, account, target, before, expected):
             raise ValueError("saved_content_mismatch")
         # The platform may restore the previously observed defaults on reload.
         restore_settings(page, account, target, expected)
+    return saved
 
 
 def apply_settings(page, cfg):

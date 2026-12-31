@@ -278,3 +278,34 @@ def test_independent_restore_auto_save(tmp_path, monkeypatch):
             job.read_slot(page, verify_upload=True)
         assert writes == ["saved"] and not stats["blocked"]
         assert not (tmp_path/"readback.json").exists()
+
+
+@pytest.mark.real
+@pytest.mark.parametrize("recover", [False, True])
+def test_delayed_extra_save_no_receipt(tmp_path, recover):
+    from joinquant_sync import offline_page, trial
+    job = trial.Trial(tmp_path)
+    job.slot = tmp_path
+    job.guard = lambda page: None
+    job.check_logs = lambda *a, **kw: None
+    cfg = dict(start_date="2025-01-01",end_date="2025-02-01",capital="1000",
+               frequency="day",py_version="3")
+    original = dict(code="# original", settings=cfg)
+    job.form = dict(original, code="# candidate")
+    job.save("template.json", original)
+    if recover:
+        job.save("upload.json", job.form)
+    state = dict(saved=job.form if recover else original, uploads=0)
+
+    def delayed(page, expected=None):
+        if expected is None:
+            page.evaluate("""async()=>{await fetch("/algorithm/index/save",
+                           {method:"POST",body:JSON.stringify(values())})}""")
+
+    job.recheck_slot = delayed
+    with offline_page.fixture(state, None, lambda k,v: rehearsal.apply(state,k,v),
+                              dict(intercepted=0,blocked=0)) as page:
+        with pytest.raises(ValueError,match="unexpected_save_request"):
+            job.apply_operation(page, "upload", state["saved"])
+    assert state["uploads"] == (1 if recover else 2)
+    assert not (tmp_path/"readback.json").exists()
