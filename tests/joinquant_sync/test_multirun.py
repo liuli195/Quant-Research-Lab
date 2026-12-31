@@ -338,6 +338,19 @@ def test_existing_strategy_new_run_and_disconnect(
         )
         call("upload", reason="concurrent")
         assert doc["code"] == original["form"]["code"]
+    if replace_log is True:
+        def lost(*args):
+            doc.update(plan["form"])
+            raise ValueError("save_response_lost")
+        with monkeypatch.context() as patch:
+            patch.setattr(trial.editor, "upload", lost)
+            events = call("upload", reason="save_response_lost")
+            assert any(e.get("server_matches") is True for e in events)
+            assert not first.with_name("readback.json").exists()
+            patch.setattr(trial.editor, "read_form", lambda surface, *a:
+                          dict(doc, code="changed") if surface is probe else dict(doc))
+            call("upload", reason="concurrent")
+            assert not first.with_name("readback.json").exists()
     call("upload")
     assert doc == plan["form"]
     doc.update(settings=defaults)

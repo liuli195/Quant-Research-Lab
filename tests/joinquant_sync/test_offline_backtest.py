@@ -227,3 +227,24 @@ def test_recover_receipt_after_timeout(tmp_path, monkeypatch):
     assert calls == ["example"]
     assert rehearsal.read(tmp_path / "receipt.json")["recovered"]
     assert rehearsal.read(tmp_path / "execution.json")["receipt"] == item["detail_url"]
+
+
+@pytest.mark.real
+@pytest.mark.parametrize("fault,reason", [
+    ("save-lag", None),
+    ("save-reject", "save_rejected"),
+    ("save-lost", "save_response_lost"),
+    ("save-stuck", "save_timeout"),
+    ("save-drift", "saved_content_mismatch"),
+])
+def test_save_response(run, fault, reason):
+    expected = run("prepare")
+    run("preflight")
+    result = run("upload", "--fault", fault, reason=reason)
+    assert result["submits"] == 0
+    assert result["uploads"] == (0 if fault == "save-reject" else 1)
+    if not reason:
+        assert result["readback"] == expected["marker"]
+    if fault in ("save-lost", "save-stuck"):
+        recovered = run("upload")
+        assert recovered["reused"] and recovered["uploads"] == 1

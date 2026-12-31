@@ -49,8 +49,12 @@ function values(){
    capital:el("daily_backtest_capital_base_box").value,frequency:el("frequency").value,py_version:document.querySelector("#edit-pyVersion select").value}}
 }
 el("algo-save-button").onclick=async()=>{
-  await saveFixture(values());
-  el("algo-save-button").textContent="已保存";
+  const button=el("algo-save-button");
+  button.textContent="保存中";
+  const r=await fetch("/algorithm/index/save",{method:"POST",body:JSON.stringify(values())});
+  const result=await r.json();
+  if(result.delay) await new Promise(resolve=>setTimeout(resolve,result.delay));
+  if(!result.stuck) button.textContent="已保存";
 };
 el("compile-button").onclick=()=>{
   el("cancel-daily-backtest-button").hidden=false;
@@ -104,6 +108,18 @@ def fixture(state, fault, log, stats):
 
     def render(route):
         url = route.request.url
+        if url == ORIGIN + "/algorithm/index/save" and route.request.method == "POST":
+            stats["intercepted"] += 1
+            if fault == "save-reject":
+                route.fulfill(json=dict(code="10001",status="1"))
+                return
+            save(route.request.post_data_json)
+            if fault == "save-lost":
+                route.abort()
+                return
+            route.fulfill(json=dict(code="00000",status="0",delay=750 if fault=="save-lag" else 0,
+                                    stuck=fault=="save-stuck"))
+            return
         if not (
             url == ORIGIN + EDITOR
             or url == ORIGIN + "/login"
@@ -167,7 +183,6 @@ def fixture(state, fault, log, stats):
             context.route("**/*", render)
             page = context.new_page()
             page.set_default_timeout(1800)
-            page.expose_function("saveFixture", save)
             page.expose_function("startFixture", start)
             page.goto(ORIGIN + ("/login" if fault == "login" else EDITOR))
             yield page

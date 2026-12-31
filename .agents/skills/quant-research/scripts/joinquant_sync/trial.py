@@ -540,7 +540,7 @@ class Trial:
                 return
         return self.apply_operation(page, op, doc)
 
-    def recheck_slot(self, page, expected=None):
+    def read_slot(self, page):
         probe = page.context.new_page()
         try:
             rows = self.listing(probe)
@@ -550,25 +550,29 @@ class Trial:
                 raise ValueError("concurrent history change")
             self.open_editor(probe, row)
             fresh = editor.read_form(probe)
-            expected_form = expected or self.form
-            settings = [expected_form["settings"]]
-            if self.compile_intent.exists():
-                settings.append(read(self.compile_intent)["report"]["settings"])
-            if hasattr(self,"saved_settings"):
-                settings.append(self.saved_settings)
-            if expected is None:
-                settings.append(read(self.out / "template.json")["settings"])
             editor.stable_editor(probe)
-            editor.stable_editor(page)
-            if (
-                fresh["code"] != expected_form["code"]
-                or fresh["settings"] not in settings
-                or editor.inspect(page, None, self.guard) != expected_form
-            ):
-                raise ValueError("concurrent editor change")
-            return current
+            return current, fresh
         finally:
             probe.close()
+
+    def recheck_slot(self, page, expected=None):
+        current, fresh = self.read_slot(page)
+        expected_form = expected or self.form
+        settings = [expected_form["settings"]]
+        if self.compile_intent.exists():
+            settings.append(read(self.compile_intent)["report"]["settings"])
+        if hasattr(self,"saved_settings"):
+            settings.append(self.saved_settings)
+        if expected is None:
+            settings.append(read(self.out / "template.json")["settings"])
+        editor.stable_editor(page)
+        if (
+            fresh["code"] != expected_form["code"]
+            or fresh["settings"] not in settings
+            or editor.inspect(page, None, self.guard) != expected_form
+        ):
+            raise ValueError("concurrent editor change")
+        return current
 
     def handle(self, page, op, matches):
         if (
@@ -629,13 +633,13 @@ class Trial:
             actual = editor.inspect(page, None, self.guard)
             if actual != expected:
                 raise ValueError("incomplete_auto_save")
+            if self.slot:
+                self.recheck_slot(page)
             if (self.out / "readback.json").exists():
                 if read(self.out / "readback.json") != actual:
                     raise ValueError("readback_conflict")
             else:
                 self.save("readback.json", actual)
-            if self.slot:
-                self.recheck_slot(page)
             self.log(recovered=True, settings=actual["settings"])
             return
         self.write_trial(page, op, doc)
@@ -681,7 +685,18 @@ class Trial:
             if self.slot:
                 self.recheck_slot(page,doc)
             self.save("upload.json", expected)
-            editor.upload(page, None, self.guard, doc, expected)
+            try:
+                editor.upload(page, None, self.guard, doc, expected)
+            except Exception:
+                # Diagnose on a fresh page. Never resend or grant a receipt on failure.
+                if self.slot:
+                    try:
+                        _, remote = self.read_slot(page)
+                    except Exception as exc:
+                        self.log(server_matches=None, read_error=type(exc).__name__)
+                    else:
+                        self.log(server_matches=remote == expected, original_matches=remote == doc)
+                raise
             actual = editor.inspect(page, None, self.guard)
             if actual["code"] != expected["code"]:
                 raise ValueError("not_verified")

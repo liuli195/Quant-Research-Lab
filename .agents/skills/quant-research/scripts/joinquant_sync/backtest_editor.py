@@ -5,6 +5,7 @@ import math
 import time
 from datetime import date, timedelta
 from pathlib import Path
+from urllib.parse import urljoin, urlsplit
 
 from .browser import ensure_authenticated, read_editor_code
 
@@ -132,17 +133,97 @@ def read_form(page):
     return dict(code=read_editor_code(page), settings=cfg)
 
 
+def save_editor(page):
+    """Wait for this page's save, not the navigation that loaded the editor."""
+    endpoint = urljoin(page.url, "/algorithm/index/save")
+    requests = []
+    finished = []
+    failed = []
+
+    def observe(request):
+        if (
+            request.method == "POST"
+            and urlsplit(request.url)._replace(query="", fragment="").geturl()
+            == endpoint
+            and request.frame == page.main_frame
+        ):
+            requests.append(request)
+
+    def finish(request):
+        if request in requests:
+            finished.append(request)
+
+    def fail(request):
+        if request in requests:
+            failed.append(request)
+
+    button = page.locator("#algo-save-button")
+    if (
+        page.locator(".modal:visible").count()
+        or "".join(button.inner_text().split()) != "保存"
+    ):
+        raise ValueError("save_control_unconfirmed")
+    listeners = [
+        ("request", observe),
+        ("requestfinished", finish),
+        ("requestfailed", fail),
+    ]
+    for event, callback in listeners:
+        page.on(event, callback)
+    try:
+        deadline = time.monotonic() + 30
+        button.click(timeout=30_000)
+        accepted = False
+        while time.monotonic() < deadline:
+            if len(requests) > 1:
+                raise ValueError("ambiguous_save")
+            if failed:
+                raise ValueError("save_response_lost")
+            if finished and not accepted:
+                response = finished[0].response()
+                if not response or response.status != 200:
+                    raise ValueError("save_rejected")
+                try:
+                    data = response.json()
+                except ValueError as exc:
+                    raise ValueError("save_response_invalid") from exc
+                if (
+                    not isinstance(data, dict)
+                    or data.get("code") != "00000"
+                    or str(data.get("status")) != "0"
+                ):
+                    raise ValueError("save_rejected")
+                accepted = True
+            if page.locator(".modal:visible").count():
+                raise ValueError("unexpected_save_dialog")
+            if (
+                accepted
+                and button.inner_text(
+                    timeout=max(1, (deadline - time.monotonic()) * 1000)
+                ).strip()
+                == "已保存"
+            ):
+                if len(requests) != 1 or failed:
+                    raise ValueError("ambiguous_save")
+                return
+            page.wait_for_timeout(
+                min(100, max(0, (deadline - time.monotonic()) * 1000))
+            )
+        raise ValueError("save_timeout")
+    finally:
+        for event, callback in listeners:
+            page.remove_listener(event, callback)
+
+
 def upload(page, account, target, before, expected):
     if inspect(page, account, target) != before:
         raise ValueError("editor_changed")
-    call(page, "writeStrategyCodeToAce", expected["code"])
-    apply_settings(page, expected["settings"])
-    if inspect(page, account, target) != expected:
-        raise ValueError("fill_mismatch")
-    if "已保存" not in page.locator("#algo-save-button").inner_text():
-        page.locator("#algo-save-button").click()
-    page.wait_for_load_state("networkidle")
-    stable_editor(page)
+    if before != expected:
+        call(page, "writeStrategyCodeToAce", expected["code"])
+        apply_settings(page, expected["settings"])
+        if inspect(page, account, target) != expected:
+            raise ValueError("fill_mismatch")
+        save_editor(page)
     page.reload(wait_until="networkidle")
     stable_editor(page)
     actual = inspect(page, account, target)
