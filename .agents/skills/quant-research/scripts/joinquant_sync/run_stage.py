@@ -525,6 +525,17 @@ def require_review(job, page):
 
 
 def settle(job, page, intent, rows):
+    compile_intent = read(job.compile_intent)
+    if compile_intent != read(job.out / "compile-intent.json"):
+        raise ValueError("compile evidence changed")
+    # Determine the approval mode from the two pre-click records, never from
+    # the continued presence of a file that might have gone missing.
+    whole_run = "builds" in compile_intent
+    if whole_run:
+        permit = experiment_path(job)
+        if (not permit.is_file() or fingerprint(read(permit)) != intent["approval"]
+                or compile_intent["approval"] != intent["approval"]):
+            raise ValueError("experiment approval missing or changed")
     path = job.out / "settlement.json"
     if path.exists():
         fixed.evidence(job.slot / (job.token + ".settled.json"), read(path))
@@ -540,7 +551,7 @@ def settle(job, page, intent, rows):
         report = intent["report"]
         delta = usage["used"] - report["used"]
         job.log(actual_minutes=delta, remaining=usage["remaining"], credits=job.credits)
-        if experiment_path(job).exists() and delta > report["estimate"] + 1e-9:
+        if whole_run and delta > report["estimate"] + 1e-9:
             raise ValueError("formal budget exceeded")
         if (
             report["date"] != today().isoformat()
