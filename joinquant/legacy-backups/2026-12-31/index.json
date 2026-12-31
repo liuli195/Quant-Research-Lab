@@ -1,0 +1,998 @@
+{
+  "jq93104bb0d7cbe767e961910752d614795a.jsonl": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq93104bb0d7cbe767e961910752d614795a.jsonl.gz",
+    "sha256": "517529311a1d868ebdc3f3bbcd35202fa4a4263d645b497719dea2c19da8a8f6",
+    "size": 303502,
+    "strategy": "004"
+  },
+  "jq9318918ba9d2b749428e4ea3868726005a.jsonl": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq9318918ba9d2b749428e4ea3868726005a.jsonl.gz",
+    "sha256": "70cde4d2aa8f0282cad5f4994d33f9ae331f36fd6bac01d1469d5b6ee53f92b8",
+    "size": 11978353,
+    "strategy": "004"
+  },
+  "jq93206b12b21e55428b829f249c9a8282cf.jsonl": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq93206b12b21e55428b829f249c9a8282cf.jsonl.gz",
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "size": 0,
+    "strategy": "004"
+  },
+  "jq932390372006dc49c0aca5bbb52b8b8034.jsonl": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq932390372006dc49c0aca5bbb52b8b8034.jsonl.gz",
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "size": 0,
+    "strategy": "004"
+  },
+  "jq9328719577378d49b1a3fba768e2394478.jsonl": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq9328719577378d49b1a3fba768e2394478.jsonl.gz",
+    "sha256": "29210cd61429fba0c87c32852061f7a33aeeb093324d2579487e5534021c2fde",
+    "size": 10044819,
+    "strategy": "004"
+  },
+  "jq933411a676654545ea8839f03ce94df00c.jsonl": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq933411a676654545ea8839f03ce94df00c.jsonl.gz",
+    "sha256": "4d764ebf899729e1e5c25d1a8176b743f3b0ca25687a328a782232dfca238a77",
+    "size": 2421,
+    "strategy": "004"
+  },
+  "jq933c33729506b5805c04a4919cc59aace9.jsonl": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq933c33729506b5805c04a4919cc59aace9.jsonl.gz",
+    "sha256": "01a32072a39c14f9d4bf499f6fd676ea6dab01a580c2836538b6074e88f14596",
+    "size": 10132617,
+    "strategy": "004"
+  },
+  "jq9345154f10e3324afd8756c057dd7d57a7.jsonl": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq9345154f10e3324afd8756c057dd7d57a7.jsonl.gz",
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "size": 0,
+    "strategy": "004"
+  },
+  "jq9353cfe4abad4f44f89e94e3155ccb3473.jsonl": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq9353cfe4abad4f44f89e94e3155ccb3473.jsonl.gz",
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "size": 0,
+    "strategy": "004"
+  },
+  "jq935e8f49f499d73c2da27a09f80e48a6b9.jsonl": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq935e8f49f499d73c2da27a09f80e48a6b9.jsonl.gz",
+    "sha256": "4b46374b750b007161c8e544f6ee7e66c9e99e4fd64b342aaa3b2147626516a2",
+    "size": 10132386,
+    "strategy": "004"
+  },
+  "jq9365626962270b05a9feac45f8c8eb97b6.jsonl": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq9365626962270b05a9feac45f8c8eb97b6.jsonl.gz",
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "size": 0,
+    "strategy": "004"
+  },
+  "jq9378d542bdd36e49c0a90c4277be309ca3.jsonl": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq9378d542bdd36e49c0a90c4277be309ca3.jsonl.gz",
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "size": 0,
+    "strategy": "004"
+  },
+  "jq937e5a79ad7deeaa12e5a8773d187c4a82.jsonl": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq937e5a79ad7deeaa12e5a8773d187c4a82.jsonl.gz",
+    "sha256": "fa942f0557ca6cc127cc183cc66ffbf4ce6ceecde37c61f0233c748416823036",
+    "size": 303505,
+    "strategy": "004"
+  },
+  "jq93bdba4f1404fe4c25a986c5f815759bd3.jsonl": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq93bdba4f1404fe4c25a986c5f815759bd3.jsonl.gz",
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "size": 0,
+    "strategy": "004"
+  },
+  "jq93e2cb89a1a9a74846cd2348beb72d05e5.jsonl": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq93e2cb89a1a9a74846cd2348beb72d05e5.jsonl.gz",
+    "sha256": "6cca816adcab1a8c9af35e7bfcd36c4fac5787004a581c911f2df33edbd611cf",
+    "size": 10132529,
+    "strategy": "004"
+  },
+  "jq93e99391900bc4565749520f7ceee37d9e.jsonl": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq93e99391900bc4565749520f7ceee37d9e.jsonl.gz",
+    "sha256": "076791393b285c8e6b48fdcda56aaa025b6733d8325db6cbbde1618d717e9e16",
+    "size": 10132529,
+    "strategy": "004"
+  },
+  "jq_auto_audit/etf_dynamic_rebalance-s01-default-baseline-20260526012956-51b86917.jsonl": {
+    "path": "joinquant/strategies/strategy-002/backtests/7/raw/attribution-log-5865fea1d5d18e4d01850e43.jsonl.gz",
+    "sha256": "5865fea1d5d18e4d01850e43d3cf7ec99eda164b950ac769d671ece8c01fbf4a",
+    "size": 2143199,
+    "strategy": "002"
+  },
+  "jq_auto_audit/etf_dynamic_rebalance-s01-local-shortlist-20260526020724-cf8fdb9d.jsonl": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_audit/etf_dynamic_rebalance-s01-local-shortlist-20260526020724-cf8fdb9d.jsonl.gz",
+    "sha256": "8b97b174cc3bf163b2ede9523d96f47e1847bddc17f29685b868d8762d322012",
+    "size": 37024,
+    "strategy": "002"
+  },
+  "jq_auto_audit/etf_dynamic_rebalance-s01-local-shortlist-20260526021222-7953a093.jsonl": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_audit/etf_dynamic_rebalance-s01-local-shortlist-20260526021222-7953a093.jsonl.gz",
+    "sha256": "abc7cb27e3fdc25ccc55fd86e7d69a870e38dadbbbdbd5eb60d09dfebdc4b9a8",
+    "size": 37024,
+    "strategy": "002"
+  },
+  "jq_auto_audit/etf_dynamic_rebalance-s01-local-shortlist-20260526021351-4a701d09.jsonl": {
+    "path": "joinquant/strategies/strategy-002/backtests/8/raw/attribution-log-46285021d15bbbf14b38f338.jsonl.gz",
+    "sha256": "46285021d15bbbf14b38f338d5c4fc849d69c4b172518c9607a2c25d066a8908",
+    "size": 2149311,
+    "strategy": "002"
+  },
+  "jq_auto_audit/etf_dynamic_rebalance-s01-local-shortlist-20260526021733-0c7213ea.jsonl": {
+    "path": "joinquant/strategies/strategy-002/backtests/9/raw/attribution-log-3051fefd65b8a2065910b7f8.jsonl.gz",
+    "sha256": "3051fefd65b8a2065910b7f82c120b89648da352d7e8142de11ab693111e64f9",
+    "size": 2149225,
+    "strategy": "002"
+  },
+  "jq_auto_audit/etf_dynamic_rebalance-s01-local-shortlist-20260526022126-974a89bd.jsonl": {
+    "path": "joinquant/strategies/strategy-002/backtests/10/raw/attribution-log-5dff45b5d08b2759f6a4a1b6.jsonl.gz",
+    "sha256": "5dff45b5d08b2759f6a4a1b663d51290816b3cb2bce0d0298abc46b9bf3be079",
+    "size": 2149286,
+    "strategy": "002"
+  },
+  "jq_auto_audit/etf_dynamic_rebalance-s01-local-shortlist-20260526022516-3120f273.jsonl": {
+    "path": "joinquant/strategies/strategy-002/backtests/11/raw/attribution-log-a9298449b84964bfaca0ae1e.jsonl.gz",
+    "sha256": "a9298449b84964bfaca0ae1e7c8c1c0e7ea3d0ef2a0d5ca49afe49973f686d55",
+    "size": 2148056,
+    "strategy": "002"
+  },
+  "jq_auto_audit/etf_dynamic_rebalance-s01-local-shortlist-20260526022902-843da3f7.jsonl": {
+    "path": "joinquant/strategies/strategy-002/backtests/12/raw/attribution-log-6408df680235e1234ea76e58.jsonl.gz",
+    "sha256": "6408df680235e1234ea76e58e02f521bbf5cfa578d172488465a9e2ddc94a3e5",
+    "size": 2140191,
+    "strategy": "002"
+  },
+  "jq_auto_audit/etf_factor_rotation-ai-crowd-ab-ai-baseline-20260515205957-340cf091.jsonl": {
+    "path": "joinquant/strategies/strategy-001/backtests/62/raw/attribution-log-d1209c17454faee583042ae7.jsonl.gz",
+    "sha256": "d1209c17454faee583042ae7b6475ac0471aa2b92b7e2caae1872b88b9f86caa",
+    "size": 1111977,
+    "strategy": "001"
+  },
+  "jq_auto_audit/etf_factor_rotation-ai-crowd-ab-ai-calc-longwin-20260515210715-21613e43.jsonl": {
+    "path": "joinquant/strategies/strategy-001/backtests/65/raw/attribution-log-5258bb0033709b1aa6dc1e75.jsonl.gz",
+    "sha256": "5258bb0033709b1aa6dc1e7512d9930a77451e81c55dc794bf5466a98708041b",
+    "size": 1126587,
+    "strategy": "001"
+  },
+  "jq_auto_audit/etf_factor_rotation-ai-crowd-ab-ai-neutralized-20260515210445-51e5fe47.jsonl": {
+    "path": "joinquant/strategies/strategy-001/backtests/64/raw/attribution-log-8721d6f2b66ab9c2d3e880ef.jsonl.gz",
+    "sha256": "8721d6f2b66ab9c2d3e880efe233f4da8ca82a6673db223c458397e3c10da054",
+    "size": 1124694,
+    "strategy": "001"
+  },
+  "jq_auto_audit/etf_factor_rotation-ai-crowd-ab-ai-start-075-20260515210220-63dc4477.jsonl": {
+    "path": "joinquant/strategies/strategy-001/backtests/63/raw/attribution-log-72e79daf2062d8b1af51df2d.jsonl.gz",
+    "sha256": "72e79daf2062d8b1af51df2d6bbdc9b9a6b2e661956551e520b10e9c178640e1",
+    "size": 1128720,
+    "strategy": "001"
+  },
+  "jq_auto_audit/etf_factor_rotation-c2-full-integrity-20260514195940-c3d73b5c.jsonl": {
+    "path": "joinquant/strategies/strategy-001/backtests/56/raw/attribution-log-068a28b78a6fdf56a6016794.jsonl.gz",
+    "sha256": "068a28b78a6fdf56a6016794ab53e31d6fc633d5cfb6392d96f21e661475ea68",
+    "size": 1063395,
+    "strategy": "001"
+  },
+  "jq_auto_audit/etf_factor_rotation-daily-frequency-full-run-20260518165028-21d70586.jsonl": {
+    "path": "joinquant/strategies/strategy-001/backtests/77/raw/attribution-log-b566ac83d295da65b8088c08.jsonl.gz",
+    "sha256": "b566ac83d295da65b8088c083297a11e6f90569066775a1cfbf445b67268cc70",
+    "size": 5032052,
+    "strategy": "001"
+  },
+  "jq_auto_audit/etf_factor_rotation-gold-crowd-ab-gold-baseline-20260515203855-fa52b44a.jsonl": {
+    "path": "joinquant/strategies/strategy-001/backtests/57/raw/attribution-log-bd34961841abeefac97e2da1.jsonl.gz",
+    "sha256": "bd34961841abeefac97e2da1ff702d9f69aba6db5edfc40599d1a311ffb4a91e",
+    "size": 1118521,
+    "strategy": "001"
+  },
+  "jq_auto_audit/etf_factor_rotation-gold-crowd-ab-gold-baseline-20260515204855-00291bed.jsonl": {
+    "path": "joinquant/strategies/strategy-001/backtests/58/raw/attribution-log-089d379adf99bb901970b634.jsonl.gz",
+    "sha256": "089d379adf99bb901970b634c707f223c79a43e0ee39144b8fbfd75ff4265216",
+    "size": 1118521,
+    "strategy": "001"
+  },
+  "jq_auto_audit/etf_factor_rotation-gold-crowd-ab-gold-calc-longwin-20260515205636-32812db8.jsonl": {
+    "path": "joinquant/strategies/strategy-001/backtests/61/raw/attribution-log-6549ede3970fb778302778ab.jsonl.gz",
+    "sha256": "6549ede3970fb778302778ab2fa1778617d5934c4c529d67cb5c869a2ef4198c",
+    "size": 1128350,
+    "strategy": "001"
+  },
+  "jq_auto_audit/etf_factor_rotation-gold-crowd-ab-gold-neutralized-20260515205345-a2a305aa.jsonl": {
+    "path": "joinquant/strategies/strategy-001/backtests/60/raw/attribution-log-60d78163653138810fee19ba.jsonl.gz",
+    "sha256": "60d78163653138810fee19bad23071f756a8a0eb4fb9fa197e8b6409865103cf",
+    "size": 1122813,
+    "strategy": "001"
+  },
+  "jq_auto_audit/etf_factor_rotation-gold-crowd-ab-gold-start-080-20260515205119-43936200.jsonl": {
+    "path": "joinquant/strategies/strategy-001/backtests/59/raw/attribution-log-3739d11347302161eb37cd80.jsonl.gz",
+    "sha256": "3739d11347302161eb37cd80c79bd35addcfec8e3f0289f81303cfc2a8496e92",
+    "size": 1124822,
+    "strategy": "001"
+  },
+  "jq_auto_audit/etf_factor_rotation-momentum-strength-confirmation-baseline-linear-050-20260517172408-17f2eff1.jsonl": {
+    "path": "joinquant/strategies/strategy-001/backtests/70/raw/attribution-log-77c15092868dd850410f35a4.jsonl.gz",
+    "sha256": "77c15092868dd850410f35a41f1ea4aa3f22fbe006e6b6f23268834863d2f5c2",
+    "size": 1153989,
+    "strategy": "001"
+  },
+  "jq_auto_audit/etf_factor_rotation-momentum-strength-confirmation-linear-025-20260517173346-6828d0b1.jsonl": {
+    "path": "joinquant/strategies/strategy-001/backtests/74/raw/attribution-log-9814c2d43a853a26fd78ffa9.jsonl.gz",
+    "sha256": "9814c2d43a853a26fd78ffa99a0eae4d60abf7ffcd7d748fc810388bc317c8c9",
+    "size": 1139176,
+    "strategy": "001"
+  },
+  "jq_auto_audit/etf_factor_rotation-momentum-strength-confirmation-linear-035-20260517173120-2301cdc3.jsonl": {
+    "path": "joinquant/strategies/strategy-001/backtests/73/raw/attribution-log-3569767f35b947e999b9fabd.jsonl.gz",
+    "sha256": "3569767f35b947e999b9fabd2e2a07e37f032d07dfbbc1abdc1ae2deb685fbe1",
+    "size": 1138013,
+    "strategy": "001"
+  },
+  "jq_auto_audit/etf_factor_rotation-momentum-strength-confirmation-linear-040-20260517172859-287268e6.jsonl": {
+    "path": "joinquant/strategies/strategy-001/backtests/72/raw/attribution-log-de03dbecb9ff251bcaf80dd0.jsonl.gz",
+    "sha256": "de03dbecb9ff251bcaf80dd0d3b561c0ee0954c56aa20043977c5184656ff22f",
+    "size": 1138381,
+    "strategy": "001"
+  },
+  "jq_auto_audit/etf_factor_rotation-momentum-strength-confirmation-linear-045-20260517172638-307075c1.jsonl": {
+    "path": "joinquant/strategies/strategy-001/backtests/71/raw/attribution-log-76a03317ea974e3903137acf.jsonl.gz",
+    "sha256": "76a03317ea974e3903137acfb210ad244ce040e9cb102332e645d112404d0c23",
+    "size": 1137359,
+    "strategy": "001"
+  },
+  "jq_auto_audit/etf_factor_rotation-portfolio-vol-relief-ab-v1-baseline_current-20260526232708-322b9cac.jsonl": {
+    "path": "joinquant/strategies/strategy-001/backtests/85/raw/attribution-log-31531b17012f1d2a267cfd8d.jsonl.gz",
+    "sha256": "31531b17012f1d2a267cfd8d5c909cc7e3790ac4a91b23d2bfb69ee94a675c69",
+    "size": 1346196,
+    "strategy": "001"
+  },
+  "jq_auto_audit/etf_factor_rotation-portfolio-vol-relief-ab-v1-dyn_marginal_f100_r1.5_mom-20260526233243-bf06ed60.jsonl": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_audit/etf_factor_rotation-portfolio-vol-relief-ab-v1-dyn_marginal_f100_r1.5_mom-20260526233243-bf06ed60.jsonl.gz",
+    "sha256": "8ab4c9fe73f4d1fe7f70832d3f973a0a0345cc5ecbdf77e6e98a29da5310426e",
+    "size": 25424,
+    "strategy": "001"
+  },
+  "jq_auto_audit/etf_factor_rotation-portfolio-vol-relief-ab-v1-fixed_gold_f50_r2-20260526233003-e487edbf.jsonl": {
+    "path": "joinquant/strategies/strategy-001/backtests/86/raw/attribution-log-8310464006c4b1e316f13e88.jsonl.gz",
+    "sha256": "8310464006c4b1e316f13e887ac4a3776694b4326840235f60cefc786ab92d1e",
+    "size": 1349415,
+    "strategy": "001"
+  },
+  "jq_auto_audit/etf_factor_rotation-s01-baseline-original-20260701001028-3e0b4107.jsonl": {
+    "path": "joinquant/strategies/strategy-001/backtests/107/raw/attribution-log-dc92a7504d00e5e6e7b7ce99.jsonl.gz",
+    "sha256": "dc92a7504d00e5e6e7b7ce9991646680c926d89eb6c119e27a542927d0eda925",
+    "size": 1316942,
+    "strategy": "001"
+  },
+  "jq_auto_audit/etf_factor_rotation-s01-deviation-threshold-scan-20260619172936-8f88e70e.jsonl": {
+    "path": "joinquant/strategies/strategy-001/backtests/89/raw/attribution-log-61e0b7361c5efb6421a3eaea.jsonl.gz",
+    "sha256": "61e0b7361c5efb6421a3eaeacb5b2e5075e2a21b52b337aa606b4e07e127fc59",
+    "size": 1335765,
+    "strategy": "001"
+  },
+  "jq_auto_audit/etf_factor_rotation-s01-deviation-threshold-scan-20260619173637-aedec48b.jsonl": {
+    "path": "joinquant/strategies/strategy-001/backtests/90/raw/attribution-log-d3c780e6b187203b0700f49c.jsonl.gz",
+    "sha256": "d3c780e6b187203b0700f49cea804e8c9ddf62745dadf7b26475075026f3bc70",
+    "size": 1473949,
+    "strategy": "001"
+  },
+  "jq_auto_audit/etf_factor_rotation-s01-deviation-threshold-scan-20260619173905-4a2614e3.jsonl": {
+    "path": "joinquant/strategies/strategy-001/backtests/91/raw/attribution-log-de93a9f8b4d6de515cc87888.jsonl.gz",
+    "sha256": "de93a9f8b4d6de515cc87888d5345aecdcc319bc9adcae0897d3129cadea7b15",
+    "size": 1484875,
+    "strategy": "001"
+  },
+  "jq_auto_audit/etf_factor_rotation-s01-deviation-threshold-scan-20260619174119-06c6beac.jsonl": {
+    "path": "joinquant/strategies/strategy-001/backtests/92/raw/attribution-log-94049802084845d05adebd54.jsonl.gz",
+    "sha256": "94049802084845d05adebd548a74217ae55896816018dae692df7c49ab541676",
+    "size": 1489000,
+    "strategy": "001"
+  },
+  "jq_auto_audit/etf_factor_rotation-s01-deviation-threshold-scan-20260619174400-324eb8d9.jsonl": {
+    "path": "joinquant/strategies/strategy-001/backtests/93/raw/attribution-log-c19edc82ed2e3021c403e3e6.jsonl.gz",
+    "sha256": "c19edc82ed2e3021c403e3e69c98c3673189e06760c180a9fa9a378f9afe6014",
+    "size": 1499915,
+    "strategy": "001"
+  },
+  "jq_auto_audit/etf_factor_rotation-s01-deviation-threshold-scan-20260619174641-68aa6653.jsonl": {
+    "path": "joinquant/strategies/strategy-001/backtests/94/raw/attribution-log-b40500ab69010cfd81c8ad58.jsonl.gz",
+    "sha256": "b40500ab69010cfd81c8ad581092c240653e45f2600a358934b12bb64dd1e530",
+    "size": 1500040,
+    "strategy": "001"
+  },
+  "jq_auto_audit/etf_factor_rotation-s01-execution-timing-worktree-20260518211227-d08e9f96.jsonl": {
+    "path": "joinquant/strategies/strategy-001/backtests/78/raw/attribution-log-96591fe88a1533afd494e46e.jsonl.gz",
+    "sha256": "96591fe88a1533afd494e46eb641c11d7378c559e98f05fee50abf6876054f30",
+    "size": 1171646,
+    "strategy": "001"
+  },
+  "jq_auto_audit/etf_factor_rotation-s01-execution-timing-worktree-20260518211452-6b3b9ee8.jsonl": {
+    "path": "joinquant/strategies/strategy-001/backtests/79/raw/attribution-log-21440d7a4dafa74d7994a03a.jsonl.gz",
+    "sha256": "21440d7a4dafa74d7994a03a714f26fe35618b0821ecc6c35dffb325dc313767",
+    "size": 1475835,
+    "strategy": "001"
+  },
+  "jq_auto_audit/etf_factor_rotation-s01-execution-timing-worktree-20260518211736-b314ca54.jsonl": {
+    "path": "joinquant/strategies/strategy-001/backtests/80/raw/attribution-log-05a09488a430d99c7b8982b2.jsonl.gz",
+    "sha256": "05a09488a430d99c7b8982b24570f8c3041a6e6331b1b2d95792a1a898ff91c6",
+    "size": 1167877,
+    "strategy": "001"
+  },
+  "jq_auto_audit/etf_factor_rotation-s01-execution-timing-worktree-20260518212534-c0957918.jsonl": {
+    "path": "joinquant/strategies/strategy-001/backtests/81/raw/attribution-log-c82bb99d4046bc7ca445d2e8.jsonl.gz",
+    "sha256": "c82bb99d4046bc7ca445d2e8cb52372c9dc4de8169cbbb92929ea4425b771113",
+    "size": 1171646,
+    "strategy": "001"
+  },
+  "jq_auto_audit/etf_factor_rotation-s01-execution-timing-worktree-20260518212802-fa1681b4.jsonl": {
+    "path": "joinquant/strategies/strategy-001/backtests/82/raw/attribution-log-e966e71087abcfeba0a5faca.jsonl.gz",
+    "sha256": "e966e71087abcfeba0a5faca0f42c08fa92c772c6f6756e81e914c4df3aa313d",
+    "size": 1480591,
+    "strategy": "001"
+  },
+  "jq_auto_audit/etf_factor_rotation-s01-execution-timing-worktree-20260518213041-48a2c65d.jsonl": {
+    "path": "joinquant/strategies/strategy-001/backtests/84/raw/attribution-log-f25cb1fb736374f2e3960c1a.jsonl.gz",
+    "sha256": "f25cb1fb736374f2e3960c1af5dea3613d03b3d5a30e49ce14cb1c7af94dbd1d",
+    "size": 27564,
+    "strategy": "001"
+  },
+  "jq_auto_audit/etf_factor_rotation-s01-fixed-daily-deviation-20260619194437-d8244585.jsonl": {
+    "path": "joinquant/strategies/strategy-001/backtests/95/raw/attribution-log-686f66471f5cf4c084852827.jsonl.gz",
+    "sha256": "686f66471f5cf4c084852827297473e7f630d38cbd8ba0a851afe781c64bfe3f",
+    "size": 5770545,
+    "strategy": "001"
+  },
+  "jq_auto_audit/etf_factor_rotation-s01-momentum-extreme-worktree-20260517161042-fb55adcd.jsonl": {
+    "path": "joinquant/strategies/strategy-001/backtests/66/raw/attribution-log-fe07b5585edd5304cce31286.jsonl.gz",
+    "sha256": "fe07b5585edd5304cce31286d9594ab01ea3d32a7bd1b9e9922b0ac5e48b0eb3",
+    "size": 1137651,
+    "strategy": "001"
+  },
+  "jq_auto_audit/etf_factor_rotation-s01-momentum-extreme-worktree-20260517162420-b21ec6ab.jsonl": {
+    "path": "joinquant/strategies/strategy-001/backtests/67/raw/attribution-log-f227f11436e63efbb657afcf.jsonl.gz",
+    "sha256": "f227f11436e63efbb657afcf5e0dd087a140c41414787e6d97ffa8f9d010248f",
+    "size": 1139998,
+    "strategy": "001"
+  },
+  "jq_auto_audit/etf_factor_rotation-s01-momentum-extreme-worktree-20260517162701-44e5920a.jsonl": {
+    "path": "joinquant/strategies/strategy-001/backtests/68/raw/attribution-log-164caa6bc5fe16e12a62a80c.jsonl.gz",
+    "sha256": "164caa6bc5fe16e12a62a80c55fa3e3051f8d99b89de56c7e3ab9408307b97f4",
+    "size": 1138959,
+    "strategy": "001"
+  },
+  "jq_auto_audit/etf_factor_rotation-s01-momentum-extreme-worktree-20260517162930-be56769e.jsonl": {
+    "path": "joinquant/strategies/strategy-001/backtests/69/raw/attribution-log-0ae92965d698f11c031dc564.jsonl.gz",
+    "sha256": "0ae92965d698f11c031dc5643e62202da79772ef21567d647ca5659858d1ae66",
+    "size": 1137562,
+    "strategy": "001"
+  },
+  "jq_auto_audit/etf_factor_rotation-s02-005-20260619195005-8fb57806.jsonl": {
+    "path": "joinquant/strategies/strategy-001/backtests/96/raw/attribution-log-c08ca1e1a8d12519c51f53ce.jsonl.gz",
+    "sha256": "c08ca1e1a8d12519c51f53ceff79292439d0570b3ef02350b298920937b4ba09",
+    "size": 1301409,
+    "strategy": "001"
+  },
+  "jq_auto_audit/etf_factor_rotation-s02-logic3-code-variant-20260701002504-55d17183.jsonl": {
+    "path": "joinquant/strategies/strategy-001/backtests/108/raw/attribution-log-2eeaa0cf1d409cd8c47e150c.jsonl.gz",
+    "sha256": "2eeaa0cf1d409cd8c47e150c1aee3dfcd6826078852a0c3662ac054ceb3fceea",
+    "size": 1571635,
+    "strategy": "001"
+  },
+  "jq_auto_audit/etf_factor_rotation-s03-008-20260619195416-29d4ee44.jsonl": {
+    "path": "joinquant/strategies/strategy-001/backtests/97/raw/attribution-log-205372798ff324a7c6360d94.jsonl.gz",
+    "sha256": "205372798ff324a7c6360d948fde87e2ce92996d4f53f1dc75fed3e4d4961f88",
+    "size": 1301409,
+    "strategy": "001"
+  },
+  "jq_auto_audit/etf_factor_rotation-s03-weekend-close-signal-next-open-variant-20260701002745-dae632f4.jsonl": {
+    "path": "joinquant/strategies/strategy-001/backtests/109/raw/attribution-log-1f80089c0d654d9c3aa7d3f5.jsonl.gz",
+    "sha256": "1f80089c0d654d9c3aa7d3f57421b3b43092fac20f0f6513f806648b05ff07d7",
+    "size": 456153,
+    "strategy": "001"
+  },
+  "jq_auto_audit/etf_factor_rotation-s04-010-20260619195703-94011087.jsonl": {
+    "path": "joinquant/strategies/strategy-001/backtests/98/raw/attribution-log-a8698669a66e0af9f5369bca.jsonl.gz",
+    "sha256": "a8698669a66e0af9f5369bcae52d1e6a80db85edb44f8b527fe20cfc0dc8fee0",
+    "size": 1301409,
+    "strategy": "001"
+  },
+  "jq_auto_audit/etf_factor_rotation-s04-weekend-close-signal-next-open-variant-v2-20260701003223-e458457b.jsonl": {
+    "path": "joinquant/strategies/strategy-001/backtests/110/raw/attribution-log-d3b077050b6d5b17b1e33b7b.jsonl.gz",
+    "sha256": "d3b077050b6d5b17b1e33b7b7c82b05d44abe26c6431106d889632c8d857d930",
+    "size": 5705059,
+    "strategy": "001"
+  },
+  "jq_auto_audit/etf_factor_rotation-s04-weekend-close-signal-next-open-variant-v2-20260701022347-400f66ed.jsonl": {
+    "path": "joinquant/strategies/strategy-001/backtests/111/raw/attribution-log-91e3c4f5e6e5e8e467cbfed8.jsonl.gz",
+    "sha256": "91e3c4f5e6e5e8e467cbfed8a82f03951c90f11a5f273316480927ae91c2f9b6",
+    "size": 6123959,
+    "strategy": "001"
+  },
+  "jq_auto_audit/etf_factor_rotation-s04-weekend-close-signal-next-open-variant-v2-20260701024558-124bb940.jsonl": {
+    "path": "joinquant/strategies/strategy-001/backtests/112/raw/attribution-log-651c2b11df6b6343f2bdf643.jsonl.gz",
+    "sha256": "651c2b11df6b6343f2bdf643d2a7131ed3cd9716503b8b57f17e482c2471da4b",
+    "size": 1740777,
+    "strategy": "001"
+  },
+  "jq_auto_audit/etf_factor_rotation-s05-013-20260619200048-8524ca19.jsonl": {
+    "path": "joinquant/strategies/strategy-001/backtests/99/raw/attribution-log-f734f6e3531dd1ed5e13549d.jsonl.gz",
+    "sha256": "f734f6e3531dd1ed5e13549df4d48735bdc74ff11f480e30b28ab9ff86ab8020",
+    "size": 1301409,
+    "strategy": "001"
+  },
+  "jq_auto_audit/etf_factor_rotation-s05-official-current-baseline-20260701030509-0d7ab8f6.jsonl": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_audit/etf_factor_rotation-s05-official-current-baseline-20260701030509-0d7ab8f6.jsonl.gz",
+    "sha256": "881c43657f511d8dd9b14f9df60917728b1cd2a07987743dabb3976e1ad6d59a",
+    "size": 29916,
+    "strategy": "001"
+  },
+  "jq_auto_audit/etf_factor_rotation-s05-official-current-baseline-20260701030800-6f497cad.jsonl": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_audit/etf_factor_rotation-s05-official-current-baseline-20260701030800-6f497cad.jsonl.gz",
+    "sha256": "70d9f2d8015af16b71693b4d034c37c176e85018c952ba8da3d2f3fbe7fe31e0",
+    "size": 29916,
+    "strategy": "001"
+  },
+  "jq_auto_audit/etf_factor_rotation-s05-official-current-baseline-20260701033128-41374eef.jsonl": {
+    "path": "joinquant/strategies/strategy-001/backtests/113/raw/attribution-log-69ca599c6a3df8f300c4a873.jsonl.gz",
+    "sha256": "69ca599c6a3df8f300c4a87315766e88f255f97a41f46be344aa4acefd92d189",
+    "size": 1697273,
+    "strategy": "001"
+  },
+  "jq_auto_audit/etf_factor_rotation-s06-016-20260619200342-a7fb895c.jsonl": {
+    "path": "joinquant/strategies/strategy-001/backtests/100/raw/attribution-log-17a4e0fb2b7b03383435e4f0.jsonl.gz",
+    "sha256": "17a4e0fb2b7b03383435e4f0dbbc3b4d944dc286b92c2955eca2440a47fd62e3",
+    "size": 1301409,
+    "strategy": "001"
+  },
+  "jq_auto_audit/etf_factor_rotation-sweep-016-only-20260619203703-c4f7875c.jsonl": {
+    "path": "joinquant/strategies/strategy-001/backtests/105/raw/attribution-log-b1defdbb099fe049a446c9b5.jsonl.gz",
+    "sha256": "b1defdbb099fe049a446c9b54657963980ff6863d44a1ccfabc86e08044b3d07",
+    "size": 5181847,
+    "strategy": "001"
+  },
+  "jq_auto_audit/etf_factor_rotation-sweep-016-only-20260619204114-eea978c9.jsonl": {
+    "path": "joinquant/strategies/strategy-001/backtests/106/raw/attribution-log-cc3d1f0538904c7f92c097ef.jsonl.gz",
+    "sha256": "cc3d1f0538904c7f92c097efea42a465a3becb85ea09a2041a93b88d744fb9d2",
+    "size": 5181847,
+    "strategy": "001"
+  },
+  "jq_auto_audit/etf_factor_rotation-sweep-fixed-20260619200913-04b35248.jsonl": {
+    "path": "joinquant/strategies/strategy-001/backtests/101/raw/attribution-log-910b8b970f980c1240353c45.jsonl.gz",
+    "sha256": "910b8b970f980c1240353c456d0d9403f8c13e524082bb85cd1059b1f6e3267b",
+    "size": 5672181,
+    "strategy": "001"
+  },
+  "jq_auto_audit/etf_factor_rotation-sweep-fixed-20260619201551-ef05b385.jsonl": {
+    "path": "joinquant/strategies/strategy-001/backtests/102/raw/attribution-log-a4b9e59a3a44832ca204885a.jsonl.gz",
+    "sha256": "a4b9e59a3a44832ca204885adbd682a7255e5fcc7e29fdce64041bea06ed8ddd",
+    "size": 5444503,
+    "strategy": "001"
+  },
+  "jq_auto_audit/etf_factor_rotation-sweep-fixed-20260619202204-73a2e2a2.jsonl": {
+    "path": "joinquant/strategies/strategy-001/backtests/103/raw/attribution-log-c85ca6f8d29ef99517912c08.jsonl.gz",
+    "sha256": "c85ca6f8d29ef99517912c08ccff79d99283e9efcc074afb6fef964a4a2d562e",
+    "size": 5339637,
+    "strategy": "001"
+  },
+  "jq_auto_audit/etf_factor_rotation-sweep-fixed-20260619202812-28cef5aa.jsonl": {
+    "path": "joinquant/strategies/strategy-001/backtests/104/raw/attribution-log-524e70b2a04b6fe540bb7af3.jsonl.gz",
+    "sha256": "524e70b2a04b6fe540bb7af36e1662fb6bbd3e245b53d90144638b1e7a58e94c",
+    "size": 5254172,
+    "strategy": "001"
+  },
+  "jq_auto_exports/archive_sync_168661914b144dd1b6e5edf6816d759c.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/archive_sync_168661914b144dd1b6e5edf6816d759c.json.gz",
+    "sha256": "a3c8efd5e0b2ef7a8b1954a007204e9ca0e96eb5517c93c21379f60c4bf29bc7",
+    "size": 1700442,
+    "strategy": "004"
+  },
+  "jq_auto_exports/archive_sync_1f85797d43864d52aa02e381a5e09980.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/archive_sync_1f85797d43864d52aa02e381a5e09980.json.gz",
+    "sha256": "1a035311b5a7937fd94263d2d291fdb774484bf4c1e243907febc1c427f2eb79",
+    "size": 1700442,
+    "strategy": "004"
+  },
+  "jq_auto_exports/archive_sync_32ea3924c51946c6894d281605e70b6c.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/archive_sync_32ea3924c51946c6894d281605e70b6c.json.gz",
+    "sha256": "f47afa8ab3932f3cfb56ec8c8471e7d04e271012acb56142db08bec690bdb544",
+    "size": 1700442,
+    "strategy": "004"
+  },
+  "jq_auto_exports/archive_sync_5693db9babd447f19d6c58fb01df29d5.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/archive_sync_5693db9babd447f19d6c58fb01df29d5.json.gz",
+    "sha256": "9f6fc870ad49257f343265509314f9f5a2b9699245d528f321d72de4d267200d",
+    "size": 1700442,
+    "strategy": "004"
+  },
+  "jq_auto_exports/archive_sync_5bc11185bb344d34ae64b7409c928ed8.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/archive_sync_5bc11185bb344d34ae64b7409c928ed8.json.gz",
+    "sha256": "1d9f7d4ca778bca666824ec3e5a092edf26118073fe3901ba0b864a131d57969",
+    "size": 1700442,
+    "strategy": "004"
+  },
+  "jq_auto_exports/archive_sync_6989666c82474789bed9f3dfbcea2cb1.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/archive_sync_6989666c82474789bed9f3dfbcea2cb1.json.gz",
+    "sha256": "d1bf9490050f1a7edacf0eef81af12980089e957ad4c066fef180164cdfd9903",
+    "size": 1700435,
+    "strategy": "004"
+  },
+  "jq_auto_exports/archive_sync_6e2fcf9917db478fb26e01983cd62f58.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/archive_sync_6e2fcf9917db478fb26e01983cd62f58.json.gz",
+    "sha256": "edd273bc85987a273db2858deb738bb1f0088680e55833220f3d3a2c72e5aa6a",
+    "size": 1700442,
+    "strategy": "004"
+  },
+  "jq_auto_exports/archive_sync_c1211861e6394c88a51a605fbe3e6651.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/archive_sync_c1211861e6394c88a51a605fbe3e6651.json.gz",
+    "sha256": "78cfcf20972e77510c590610bd1355f4a6b3cf711dd1def39785811dbe93aeb7",
+    "size": 1700442,
+    "strategy": "004"
+  },
+  "jq_auto_exports/archive_sync_d49848fae08f49a687ad46b6f0231111.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/archive_sync_d49848fae08f49a687ad46b6f0231111.json.gz",
+    "sha256": "3083c55b64198b3cbc176dde71d6b855fbe346c6ae58445b24cd837e798db5a0",
+    "size": 1700435,
+    "strategy": "004"
+  },
+  "jq_auto_exports/archive_sync_dba6ef8794c0465192df5a2d8fb05af6.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/archive_sync_dba6ef8794c0465192df5a2d8fb05af6.json.gz",
+    "sha256": "2e260f9e9daaa1da225f31374405c8876fd7c4cf977caf3ebb84b627f59100f3",
+    "size": 1700442,
+    "strategy": "004"
+  },
+  "jq_auto_exports/archive_sync_e0d818572e704da7b56e681867cfaa4b.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/archive_sync_e0d818572e704da7b56e681867cfaa4b.json.gz",
+    "sha256": "0d991a53e1d33cdcf3ccc4f6decee20dc23bebe80a98d18bc43aa516d6f7c823",
+    "size": 1700435,
+    "strategy": "004"
+  },
+  "jq_auto_exports/research_backtest_0d4e21c752867aa36b89ee13d7540352.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/research_backtest_0d4e21c752867aa36b89ee13d7540352.json.gz",
+    "sha256": "5a114ca8cab481fe5ff40c06c2880ea845baa8fe877bc057ed39c6fea7077ba0",
+    "size": 1299450,
+    "strategy": "001"
+  },
+  "jq_auto_exports/research_backtest_121b439805c89d76b93c5ce520310c2d.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/research_backtest_121b439805c89d76b93c5ce520310c2d.json.gz",
+    "sha256": "45bcb31fa83aebfc08301b02ad9139fcd827a211d50f0c8ed258195650e9e788",
+    "size": 1293829,
+    "strategy": "001"
+  },
+  "jq_auto_exports/research_backtest_13a13155cdf761ba85550d3987fd22c4.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/research_backtest_13a13155cdf761ba85550d3987fd22c4.json.gz",
+    "sha256": "3733558234ce00cb4a15f4e1d76debb0cb7ea4615f1045f7616f9d0915a43297",
+    "size": 1296429,
+    "strategy": "001"
+  },
+  "jq_auto_exports/research_backtest_157c5e16bdd7a47cb327a70b75b69da4.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/research_backtest_157c5e16bdd7a47cb327a70b75b69da4.json.gz",
+    "sha256": "ab5c076d97fd3bf62cf8e8fad1997b01cb62ca345b17acd0bb93e900ba55c8fa",
+    "size": 1307953,
+    "strategy": "001"
+  },
+  "jq_auto_exports/research_backtest_17c8ba539ebb20f374b4c36fc322b718.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/research_backtest_17c8ba539ebb20f374b4c36fc322b718.json.gz",
+    "sha256": "35d5dd15009979ebbee8864d51cd2135677e39c095f15f43ff2459ed240b3ae9",
+    "size": 1296190,
+    "strategy": "001"
+  },
+  "jq_auto_exports/research_backtest_199f841dc26f34045a3391110073b7b2.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/research_backtest_199f841dc26f34045a3391110073b7b2.json.gz",
+    "sha256": "9c0c024f8033abc94b30e841ccb01d8e29ac0e8aae6a814be15bdf5755fdf100",
+    "size": 1308078,
+    "strategy": "001"
+  },
+  "jq_auto_exports/research_backtest_19cd602c6a77e0878d1aec4a60c9f3d8.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/research_backtest_19cd602c6a77e0878d1aec4a60c9f3d8.json.gz",
+    "sha256": "c511fb174ac4f0b031d847a4a97204a3fe94229a1f7d99218b81fb05931c3a89",
+    "size": 1296453,
+    "strategy": "001"
+  },
+  "jq_auto_exports/research_backtest_1a70c5cd71fac1c27eed2268045ad80a.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/research_backtest_1a70c5cd71fac1c27eed2268045ad80a.json.gz",
+    "sha256": "ccc9e87467c091f6253c60c4a88ed8fa460fb4c23df91f5ca77ff761a5891a06",
+    "size": 1302248,
+    "strategy": "001"
+  },
+  "jq_auto_exports/research_backtest_1a9a3420c4b3d9ee2de911d19046ca67.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/research_backtest_1a9a3420c4b3d9ee2de911d19046ca67.json.gz",
+    "sha256": "7e39b90c20efe41bfd5852ba6b707bacf2f52087337fd35bbf180d8f0288249a",
+    "size": 1296176,
+    "strategy": "001"
+  },
+  "jq_auto_exports/research_backtest_1bc521a6ea8e9c55ab340f4214abec2a.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/research_backtest_1bc521a6ea8e9c55ab340f4214abec2a.json.gz",
+    "sha256": "5f36087dd7bf13484d6085cadac102fed4d53003c5a8fc48ad96d90e7989f714",
+    "size": 661735,
+    "strategy": "001"
+  },
+  "jq_auto_exports/research_backtest_1ea3afc1650a49a3ee8597b3e58f3c28.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/research_backtest_1ea3afc1650a49a3ee8597b3e58f3c28.json.gz",
+    "sha256": "20437517615ac249d4a7a9cb3f1a9b103bcce06d414f7a914e339fb55c69f1a9",
+    "size": 1257208,
+    "strategy": "001"
+  },
+  "jq_auto_exports/research_backtest_2405ba5c36f5774b229998b57b1d400e.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/research_backtest_2405ba5c36f5774b229998b57b1d400e.json.gz",
+    "sha256": "e14222bd6328cc5c6e78fe3884b87268f91126afb2fae70cad65d37382fce61c",
+    "size": 1296953,
+    "strategy": "001"
+  },
+  "jq_auto_exports/research_backtest_24c9d8b410c21d7da6229fe0d3c94901.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/research_backtest_24c9d8b410c21d7da6229fe0d3c94901.json.gz",
+    "sha256": "3574370326839fabd5579702f610e100476d9f1b3bec74eb76ab8fb7459eb05b",
+    "size": 1833207,
+    "strategy": "002"
+  },
+  "jq_auto_exports/research_backtest_30cba1413b71d2db54bf0af0ab15eb9b.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/research_backtest_30cba1413b71d2db54bf0af0ab15eb9b.json.gz",
+    "sha256": "fdeeb864255c5feb4a68917f357196c27773110329cda350a86e3ff9c9238438",
+    "size": 16718,
+    "strategy": "001"
+  },
+  "jq_auto_exports/research_backtest_3259066658e5135eb443ce3f05689b72.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/research_backtest_3259066658e5135eb443ce3f05689b72.json.gz",
+    "sha256": "02e7f9a3ca9907f02866dcdb065612a7f200afb176ef126da3f0525e198d5e7e",
+    "size": 1832589,
+    "strategy": "002"
+  },
+  "jq_auto_exports/research_backtest_3365e3ec6040aa54f1a2b8462d0dcf49.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/research_backtest_3365e3ec6040aa54f1a2b8462d0dcf49.json.gz",
+    "sha256": "f37d0f3413158aa67bf8c92b8c8c0a1fd3bf80e77d4e1b8bc3a836958bb49227",
+    "size": 1298861,
+    "strategy": "001"
+  },
+  "jq_auto_exports/research_backtest_36f34fb52505979aa53d97ef4949fc60.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/research_backtest_36f34fb52505979aa53d97ef4949fc60.json.gz",
+    "sha256": "837db192475f740f4f3aeaa3b7220eb9f46b5c781411de3f8dd7eecdba4170e0",
+    "size": 1296268,
+    "strategy": "001"
+  },
+  "jq_auto_exports/research_backtest_3e11aaf64867aa42e8644d88dfe0a4e3.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/research_backtest_3e11aaf64867aa42e8644d88dfe0a4e3.json.gz",
+    "sha256": "ab5644ba2c5e6b64fb425290155e5bb71e7ffcb70a43d69cfa650fa813b66af3",
+    "size": 1300053,
+    "strategy": "001"
+  },
+  "jq_auto_exports/research_backtest_3f882f065d574703da0e74f180e2a24b.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/research_backtest_3f882f065d574703da0e74f180e2a24b.json.gz",
+    "sha256": "0af047cecd117069359afeae3748c39fbc75172247f439c02b85946cd130d4ac",
+    "size": 19781,
+    "strategy": "001"
+  },
+  "jq_auto_exports/research_backtest_4ff080af1035efa8930129872f3f644d.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/research_backtest_4ff080af1035efa8930129872f3f644d.json.gz",
+    "sha256": "51a2110fe1d53cbc9472c3dc49316ab7a54672fd4faef5033c448d37bd35e1e0",
+    "size": 1800415,
+    "strategy": "002"
+  },
+  "jq_auto_exports/research_backtest_526c312fb836d6e07826ce170809486a.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/research_backtest_526c312fb836d6e07826ce170809486a.json.gz",
+    "sha256": "a4a9e8338829534f861f3ae131a36a3947a477e81f3c008fbf569bcf29f32f9b",
+    "size": 1293861,
+    "strategy": "001"
+  },
+  "jq_auto_exports/research_backtest_580e16e5a3f1bf99d197cea88889da1a.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/research_backtest_580e16e5a3f1bf99d197cea88889da1a.json.gz",
+    "sha256": "dbd275b8835ed7524a07114fc45f9554a18805f9eec602047b153792a86b37f0",
+    "size": 1297631,
+    "strategy": "001"
+  },
+  "jq_auto_exports/research_backtest_595479372f9c3d54da84c2f826894688.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/research_backtest_595479372f9c3d54da84c2f826894688.json.gz",
+    "sha256": "499fd3c59f6399d608b80248438e98122abc2d5a0f1996d37aeb23307e7a4241",
+    "size": 1273116,
+    "strategy": "001"
+  },
+  "jq_auto_exports/research_backtest_5ce8b6f11fe037f9780b2e051ed2979d.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/research_backtest_5ce8b6f11fe037f9780b2e051ed2979d.json.gz",
+    "sha256": "a7793d3ea9afb4299dacd849d15e6b8dc3518a5a508dd0082937cee8e95bd13e",
+    "size": 1272342,
+    "strategy": "001"
+  },
+  "jq_auto_exports/research_backtest_5d8807c600e004cf70f4c4b31a1b28ac.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/research_backtest_5d8807c600e004cf70f4c4b31a1b28ac.json.gz",
+    "sha256": "df69ce9844ba1675fbb1658f5553e1621d3f9164b895c8e5eae5b5f534c40e14",
+    "size": 1313307,
+    "strategy": "001"
+  },
+  "jq_auto_exports/research_backtest_5f9c36b58a30b48ee51e916b7fa0576c.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/research_backtest_5f9c36b58a30b48ee51e916b7fa0576c.json.gz",
+    "sha256": "2977b386f3fee1be04ca0133a2742be7e5113db5871fd6d71c51cba50818a48c",
+    "size": 1303533,
+    "strategy": "001"
+  },
+  "jq_auto_exports/research_backtest_623fbd8857ee042d2af47036ae25a61b.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/research_backtest_623fbd8857ee042d2af47036ae25a61b.json.gz",
+    "sha256": "155c67991fcc9aef6531db81fe4443d3d45323f23789dc1875629ed3f7824a81",
+    "size": 1568171,
+    "strategy": "001"
+  },
+  "jq_auto_exports/research_backtest_649414737cca9f694bc92e09c5cdd140.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/research_backtest_649414737cca9f694bc92e09c5cdd140.json.gz",
+    "sha256": "1c71b8a76b87d5ab92e0a51db0a847e8ec0f17145d2a1130d7b800e319905f70",
+    "size": 1832904,
+    "strategy": "002"
+  },
+  "jq_auto_exports/research_backtest_69dc0ff8b24797f86790f58edd568ace.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/research_backtest_69dc0ff8b24797f86790f58edd568ace.json.gz",
+    "sha256": "5f38e952b686d52aab0921058e809ab99fc67885855c4f42b9caccff63882b5d",
+    "size": 1295610,
+    "strategy": "001"
+  },
+  "jq_auto_exports/research_backtest_6fb6670169c26ae89dd2902eba243fff.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/research_backtest_6fb6670169c26ae89dd2902eba243fff.json.gz",
+    "sha256": "1118300caf37d130513e53ce761b424e794e7439ae0444bb6ac98bc6f79e418d",
+    "size": 1313459,
+    "strategy": "001"
+  },
+  "jq_auto_exports/research_backtest_70d61be6540393757aa3e1aa32019f00.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/research_backtest_70d61be6540393757aa3e1aa32019f00.json.gz",
+    "sha256": "fda7a60e367bfdec54a5e04810ffac85734851d3d0346753b84a7a281f360888",
+    "size": 1296218,
+    "strategy": "001"
+  },
+  "jq_auto_exports/research_backtest_720a21be72ca92343877e3eed66a5644.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/research_backtest_720a21be72ca92343877e3eed66a5644.json.gz",
+    "sha256": "268e0ee478793131d1cd8f27acbab55869c63df6c5575b1bde893699b1bd2d03",
+    "size": 1295948,
+    "strategy": "001"
+  },
+  "jq_auto_exports/research_backtest_72abfe3d501669b91a4b3d3a0fd5b49b.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/research_backtest_72abfe3d501669b91a4b3d3a0fd5b49b.json.gz",
+    "sha256": "62529ee85d0d133016e38f502337b1b652c31b017aab25b65c53d71557265da9",
+    "size": 1291789,
+    "strategy": "001"
+  },
+  "jq_auto_exports/research_backtest_7636c4788d821690fd90b281dee7e913.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/research_backtest_7636c4788d821690fd90b281dee7e913.json.gz",
+    "sha256": "a46b9e274f780446674863c62f1397273a0259642be767658890d2ddb4c1b763",
+    "size": 1302266,
+    "strategy": "001"
+  },
+  "jq_auto_exports/research_backtest_775e3d35921112503655717fa185f106.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/research_backtest_775e3d35921112503655717fa185f106.json.gz",
+    "sha256": "217fda388a414ad1a1a865d8fd500124264c9e5d82b8495be236a5eb53ca5b84",
+    "size": 1302049,
+    "strategy": "001"
+  },
+  "jq_auto_exports/research_backtest_852ee6d4016248c77c11386f2f6a7245.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/research_backtest_852ee6d4016248c77c11386f2f6a7245.json.gz",
+    "sha256": "7b387a61de990b9544cf068167283d90e2ba3836d24baa25ba1461eb1828192f",
+    "size": 1302258,
+    "strategy": "001"
+  },
+  "jq_auto_exports/research_backtest_869bfbeb9021c76b30f76a90dd622f6a.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/research_backtest_869bfbeb9021c76b30f76a90dd622f6a.json.gz",
+    "sha256": "5b748cfb2f334f49cfbae3e84cb445a9c276d115b88f38c8e736ade27a8739fe",
+    "size": 1308078,
+    "strategy": "001"
+  },
+  "jq_auto_exports/research_backtest_8a0c34a15f9adffd8446ae39d2e7ee7e.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/research_backtest_8a0c34a15f9adffd8446ae39d2e7ee7e.json.gz",
+    "sha256": "3ea9459e4f30d26b9c934fb141410da301240f40640e8dcfbcf543b9242f48d5",
+    "size": 1832704,
+    "strategy": "002"
+  },
+  "jq_auto_exports/research_backtest_8a5fed74b68c674774fb511ccabb1978.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/research_backtest_8a5fed74b68c674774fb511ccabb1978.json.gz",
+    "sha256": "e4eebf7ea7fd918288f7f75ca19ff0e59d007bc9c45671f980573fb089db7f3a",
+    "size": 1296164,
+    "strategy": "001"
+  },
+  "jq_auto_exports/research_backtest_8d074a3098c6308f791ea33d8806d6f0.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/research_backtest_8d074a3098c6308f791ea33d8806d6f0.json.gz",
+    "sha256": "3120a58ffd6caa21c8190779007725833e4f56d5062ad10b1fab21bd7657ea62",
+    "size": 1296204,
+    "strategy": "001"
+  },
+  "jq_auto_exports/research_backtest_91c62e12c5cc7fd16dd43466b0b7d502.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/research_backtest_91c62e12c5cc7fd16dd43466b0b7d502.json.gz",
+    "sha256": "33261136ef5b0e56038246ebf65c697409fceb1ca727f694022dd3822801c23d",
+    "size": 1258886,
+    "strategy": "001"
+  },
+  "jq_auto_exports/research_backtest_9b67f2f9a034bb7d3d7a044cf3e0d4e9.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/research_backtest_9b67f2f9a034bb7d3d7a044cf3e0d4e9.json.gz",
+    "sha256": "4364adb4f902ca430e027be67ab59139147dd05f02dcc44ab867bc1eb2ef7b82",
+    "size": 1297591,
+    "strategy": "001"
+  },
+  "jq_auto_exports/research_backtest_9bb4faba66f1fb565ad2783fb33147c3.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/research_backtest_9bb4faba66f1fb565ad2783fb33147c3.json.gz",
+    "sha256": "94ea034d8f46f8a82a8e065b758d89a81b807ae27f1dd3de34fe394bb4b9acd2",
+    "size": 1213392,
+    "strategy": "001"
+  },
+  "jq_auto_exports/research_backtest_9e9511897ac380db7ac5508f70ee8320.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/research_backtest_9e9511897ac380db7ac5508f70ee8320.json.gz",
+    "sha256": "91dce2b085f5037ed81388a2fe2267a1a787f933c124263bccd0a32f2bfcb287",
+    "size": 805291,
+    "strategy": "001"
+  },
+  "jq_auto_exports/research_backtest_a2d755cf006abe1aac853e65803acf70.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/research_backtest_a2d755cf006abe1aac853e65803acf70.json.gz",
+    "sha256": "0e4890830d4af7fd75b62b16706e5e99e283d46003a8afcbce3db20cbc27fd62",
+    "size": 1296764,
+    "strategy": "001"
+  },
+  "jq_auto_exports/research_backtest_a35e64a2599b009eba3c6b8219d61e22.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/research_backtest_a35e64a2599b009eba3c6b8219d61e22.json.gz",
+    "sha256": "45c6ff1b81e4c6398542603a4c52d9f3de817b9e172320a8efa7240ce8f6dc29",
+    "size": 1296218,
+    "strategy": "001"
+  },
+  "jq_auto_exports/research_backtest_a8159b5d2440a84bd70cd07aafb293d1.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/research_backtest_a8159b5d2440a84bd70cd07aafb293d1.json.gz",
+    "sha256": "deb57c9939b94cf728d551004fba69e27d38b5366264853a3aca50a7374ab352",
+    "size": 1469701,
+    "strategy": "001"
+  },
+  "jq_auto_exports/research_backtest_a9c2a97477fb9d204a0d1e135ba884c7.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/research_backtest_a9c2a97477fb9d204a0d1e135ba884c7.json.gz",
+    "sha256": "b32899053b1210d6f7e0caa69a7b08f8e2f794b7980a3027e4361bd34fc02bd7",
+    "size": 586980,
+    "strategy": "001"
+  },
+  "jq_auto_exports/research_backtest_ac3499f8d6b8bf0f5ee81147b6bd0da1.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/research_backtest_ac3499f8d6b8bf0f5ee81147b6bd0da1.json.gz",
+    "sha256": "9c02220f7bbd1e101e0cebbd15b45e36f57e5d861b7e0e7ccc981899874e430f",
+    "size": 1297756,
+    "strategy": "001"
+  },
+  "jq_auto_exports/research_backtest_ad92e9f81ce38a61c4c2bc96f313e182.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/research_backtest_ad92e9f81ce38a61c4c2bc96f313e182.json.gz",
+    "sha256": "d28917a1a50d80c2ee258303f646ad792d266f452a286f6a36021b3dba4780b4",
+    "size": 1296190,
+    "strategy": "001"
+  },
+  "jq_auto_exports/research_backtest_b2784ac85d31dd228ec8f7e4e36ce212.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/research_backtest_b2784ac85d31dd228ec8f7e4e36ce212.json.gz",
+    "sha256": "3900f2eed5f61394c25de95fb566976602ce5d72690bc718ee0e318f0665093e",
+    "size": 1300386,
+    "strategy": "001"
+  },
+  "jq_auto_exports/research_backtest_b9f0a98004fef65c6723527b63ad66c2.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/research_backtest_b9f0a98004fef65c6723527b63ad66c2.json.gz",
+    "sha256": "483fd55784516c3cbc4e6892f509dc9fdac7444b31ad65cffc8cf9b42dceeaf7",
+    "size": 701018,
+    "strategy": "001"
+  },
+  "jq_auto_exports/research_backtest_be2e525c63caec09d9355836a69f8676.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/research_backtest_be2e525c63caec09d9355836a69f8676.json.gz",
+    "sha256": "04a868eb3ecc8774de969653ab8c733f9738321c999e84c5961dc430c7eef142",
+    "size": 1294970,
+    "strategy": "001"
+  },
+  "jq_auto_exports/research_backtest_bfc5066102fc7eac2f3dfd3da0276a3d.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/research_backtest_bfc5066102fc7eac2f3dfd3da0276a3d.json.gz",
+    "sha256": "63aef4f3211d145c7248f25c3632696dfb6585e2a720fe96757b568356a0e1ea",
+    "size": 1293829,
+    "strategy": "001"
+  },
+  "jq_auto_exports/research_backtest_c0dcfc06aab1b6b715d5a9d63dbe41d5.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/research_backtest_c0dcfc06aab1b6b715d5a9d63dbe41d5.json.gz",
+    "sha256": "e07feb8beb7234ae6915ec5db3f8a3b60a9fbb9d8bf655fb0ebbb17233476e1f",
+    "size": 1296176,
+    "strategy": "001"
+  },
+  "jq_auto_exports/research_backtest_c82bc8b1d11ab572266d6d356ea85611.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/research_backtest_c82bc8b1d11ab572266d6d356ea85611.json.gz",
+    "sha256": "f2513d827359b57ca029ed68e833122695d077bb6f74a5a08a4f16ae7580aaf1",
+    "size": 1414501,
+    "strategy": "001"
+  },
+  "jq_auto_exports/research_backtest_cb35093c739b769b0c7cebb1bbe141b5.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/research_backtest_cb35093c739b769b0c7cebb1bbe141b5.json.gz",
+    "sha256": "c441bdd4c6877489af4b5d7325d0512cf1c39922bf69aae41df200315e9bb431",
+    "size": 352878,
+    "strategy": "001"
+  },
+  "jq_auto_exports/research_backtest_cb52cf938ddf626e9fb6b767baeaf994.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/research_backtest_cb52cf938ddf626e9fb6b767baeaf994.json.gz",
+    "sha256": "f2cd387f55cc9c150454894b2c071267a4627fe47f2b80164bd62da3bd1ebe73",
+    "size": 1254950,
+    "strategy": "001"
+  },
+  "jq_auto_exports/research_backtest_cf16d21b6c9aa1e55636a42a50d28d14.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/research_backtest_cf16d21b6c9aa1e55636a42a50d28d14.json.gz",
+    "sha256": "6dcaa9fb1c281799df761a059245edcf9f9cef84602387ca0672a6de1ee13681",
+    "size": 1800413,
+    "strategy": "002"
+  },
+  "jq_auto_exports/research_backtest_d3a302dab6ce74013cb2c7dfd6785a62.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/research_backtest_d3a302dab6ce74013cb2c7dfd6785a62.json.gz",
+    "sha256": "a219ca480feca6be59a0324f654ac0ecc05cfedfe7208d12caa2da821565a84e",
+    "size": 1303083,
+    "strategy": "001"
+  },
+  "jq_auto_exports/research_backtest_db941776a43ec3bf1ab3d40e03cff784.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/research_backtest_db941776a43ec3bf1ab3d40e03cff784.json.gz",
+    "sha256": "84f51a830de535c6b48e072384d225315917713fe3317dcc1bdbd000526790a2",
+    "size": 1296176,
+    "strategy": "001"
+  },
+  "jq_auto_exports/research_backtest_dcc6252aadef8bb09592538da4dde54c.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/research_backtest_dcc6252aadef8bb09592538da4dde54c.json.gz",
+    "sha256": "3f6b5ffccde4997a20a5fe47625bc7423381d50a735fe81f312b77fed6e6896d",
+    "size": 1293861,
+    "strategy": "001"
+  },
+  "jq_auto_exports/research_backtest_decca2358997f0379cefe3684ef45db8.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/research_backtest_decca2358997f0379cefe3684ef45db8.json.gz",
+    "sha256": "e20404679c37aabc72767e6996261aa6f8be842f3092b9ee96ca90a3c13d7580",
+    "size": 805237,
+    "strategy": "001"
+  },
+  "jq_auto_exports/research_backtest_e11b8a2022b2f2e90db7f30680344e7a.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/research_backtest_e11b8a2022b2f2e90db7f30680344e7a.json.gz",
+    "sha256": "ea03a06dfa679ebb6790ed99028b98210789f92a1a36a29728523930fb09fd98",
+    "size": 1243149,
+    "strategy": "001"
+  },
+  "jq_auto_exports/research_backtest_e20c289b37c62e437e71790dd58e2293.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/research_backtest_e20c289b37c62e437e71790dd58e2293.json.gz",
+    "sha256": "d34e8b629c6e10958048008846f0a0e84b9301cccc7f61246c061bfa6a2a3a1b",
+    "size": 1294738,
+    "strategy": "001"
+  },
+  "jq_auto_exports/research_backtest_e539834c455176b6c6f63c815fd0bff6.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/research_backtest_e539834c455176b6c6f63c815fd0bff6.json.gz",
+    "sha256": "7556b6f7158e9d85f91295adb604dddeae07c57127581f553a0bd5eec5a6bc30",
+    "size": 1549673,
+    "strategy": "001"
+  },
+  "jq_auto_exports/research_backtest_e8e07662646ef6b56f453ea15c7d959d.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/research_backtest_e8e07662646ef6b56f453ea15c7d959d.json.gz",
+    "sha256": "ae491a93e0f185b0e8e037c73533b27e01c7bd20298b12c3e3ca43253389a313",
+    "size": 1297587,
+    "strategy": "001"
+  },
+  "jq_auto_exports/research_backtest_ea751839ab804825f515b611d9c41d46.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/research_backtest_ea751839ab804825f515b611d9c41d46.json.gz",
+    "sha256": "539f8ebf5fb74f71ff4cb28b4c9064eea0035e94ad284a1c761efe824f945e90",
+    "size": 1435538,
+    "strategy": "001"
+  },
+  "jq_auto_exports/research_backtest_eaf8bd75c426dcbb66b49eca35aeab1c.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/research_backtest_eaf8bd75c426dcbb66b49eca35aeab1c.json.gz",
+    "sha256": "4943c6ed831cdf8f84e3292555907c984c57fab2a550be92a3f77a8fba8eb233",
+    "size": 1296310,
+    "strategy": "001"
+  },
+  "jq_auto_exports/research_backtest_ee809d4cea8f278df764d8dd0c195e5f.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/research_backtest_ee809d4cea8f278df764d8dd0c195e5f.json.gz",
+    "sha256": "beed168516bca43c307f1da295509a25dad9e7ad340aa4a364c896d31c2337bf",
+    "size": 1800411,
+    "strategy": "002"
+  },
+  "jq_auto_exports/research_backtest_f1c020bb8deaf3fe9235ef0d5552996a.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/research_backtest_f1c020bb8deaf3fe9235ef0d5552996a.json.gz",
+    "sha256": "b4f6a283e961e6660800e9f2f1ac9eb1fcf69aadf844c02d24636ab16c6955c4",
+    "size": 1296176,
+    "strategy": "001"
+  },
+  "jq_auto_exports/research_backtest_f25681c41517f22075385384328c0116.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/research_backtest_f25681c41517f22075385384328c0116.json.gz",
+    "sha256": "d865a2e513b35011ff6c4b89c72b7837232dca1591bbaf69cffc84fe72a37033",
+    "size": 1501250,
+    "strategy": "001"
+  },
+  "jq_auto_exports/research_backtest_fbcb4064d7967ebd0a2c7bc14e60681f.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/research_backtest_fbcb4064d7967ebd0a2c7bc14e60681f.json.gz",
+    "sha256": "2ca4f65796ef757fc5d0c8aaaa6dc3b94d6863f25b6d4cd8b32927ad8a2179b7",
+    "size": 1296176,
+    "strategy": "001"
+  },
+  "jq_auto_exports/research_backtest_fe11e835821438464da31fd4f4d995e1.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/research_backtest_fe11e835821438464da31fd4f4d995e1.json.gz",
+    "sha256": "69e5f43b4ab6c10864ada76daf28d85590b263a132a84229d08396b6f536a880",
+    "size": 1571255,
+    "strategy": "001"
+  },
+  "jq_auto_exports/research_backtest_fefcb2db54c231df54d773457629bda1.json": {
+    "path": "joinquant/legacy-backups/2026-12-31/jq_auto_exports/research_backtest_fefcb2db54c231df54d773457629bda1.json.gz",
+    "sha256": "224cbda0e26d5f03f715d0d21793e911097e573763824e1d486f5f3980e1289d",
+    "size": 1292683,
+    "strategy": "001"
+  }
+}
