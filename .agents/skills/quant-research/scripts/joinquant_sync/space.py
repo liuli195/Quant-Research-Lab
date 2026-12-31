@@ -147,6 +147,8 @@ _before = usage({source!r}) if {changing!r} else None
 _item = operate({source!r}, {action!r}, {expected!r})
 print(json.dumps(dict(item=_item, before=_before, after=usage({source!r}) if {changing!r} else None)))
 """
+        if changing and hasattr(self, "authority"):
+            self.authority()
         result = self.frame.evaluate(_EXECUTE_JS, dict(code=program))
         if not result.get("ok"):
             raise ValueError("unconfirmed research operation")
@@ -583,6 +585,7 @@ def clean_run(profile, folder, proof, exports, commit, *, authority):
         if len({(item["version"]["dev"], item["version"]["ino"]) for _, item, _ in items}) != len(items):
             raise ValueError("duplicate physical object")
         store.slot, store.proof = slot, proof
+        store.authority = authority
         space = fixed.fingerprint(store.account)
         def observe(item):
             if space != item["space"] or account != item["account"]:

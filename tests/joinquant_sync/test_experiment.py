@@ -281,7 +281,8 @@ def test_local_receipt_before_release(tmp_path, monkeypatch, capsys):
         dict(bundle=json.loads(data), attribution=audit)))
     proof = dict(token=token, history=history, baseline=plan["baseline"], offline=False,
                  history_binding="binding", target=name, experiment=fixed.fingerprint(scope), run=plan["run"])
-    permit = dict(report=dict(binding=fixed.fingerprint([name, token, plan["account"], scope])))
+    permit = dict(report=dict(binding=fixed.fingerprint([name, token, plan["account"], scope]),
+                              target=name,run=plan["run"]))
     intent = dict(approval=fixed.fingerprint(permit), report={}, builds=[])
     for suffix, value in [("experiment",permit),("preview",permit),("submit",intent),
                           ("compile",intent),("collected",fixed.fingerprint(proof))]:
@@ -338,6 +339,8 @@ def test_local_receipt_before_release(tmp_path, monkeypatch, capsys):
     assert jq_sync.main(args) == 0
     assert fixed.read(slot/"state.json")["pending"] is None
     retained = fixed.read(receipt)
+    from joinquant_sync import pending
+    assert pending.receipt(profile,token) == retained
     assert retained["execution"] == proof and retained["approval"] == permit
     assert retained["exports"] == exports and retained["files"]["manifest.json"] == info["manifest"]
     assert jq_sync.main(args) == 0 and fixed.read(receipt) == retained

@@ -30,6 +30,8 @@ REMOTE = ("preflight", "create", "bind", "inspect", "upload", "compile", "compil
 def register(commands):
     p = commands.add_parser("backtest", help="独立回测，默认离线，线上须明确授权")
     sub = p.add_subparsers(dest="operation", required=True)
+    from . import pending
+    pending.options(sub)
     sub.add_parser("check", help="仅离线检查策略文件").add_argument("--source", type=Path, required=True)
     finish = sub.add_parser("finish", help="本地核实单场归档后释放固定测试位置")
     finish.add_argument("--run",required=True)
@@ -75,6 +77,9 @@ def register(commands):
 
 def run(args, profile):
     try:
+        if args.operation in ("approve-push", "cleanup-pending", "prepare-hooks"):
+            from . import pending
+            return pending.run(args, profile())
         if args.operation == "check":
             checks = readiness.check(args.source.read_text(encoding="utf-8-sig"))
             print(json.dumps(dict(offline=True, checks=checks), ensure_ascii=False))
