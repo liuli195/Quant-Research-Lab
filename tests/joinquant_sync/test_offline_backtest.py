@@ -231,13 +231,17 @@ def test_recover_receipt_after_timeout(tmp_path, monkeypatch):
 
 @pytest.mark.real
 @pytest.mark.parametrize("fault,reason", [
+    ("save-auto", "automatic_save_detected"),
     ("save-lag", None),
     ("save-reject", "save_rejected"),
     ("save-lost", "save_response_lost"),
     ("save-stuck", "save_timeout"),
     ("save-drift", "saved_content_mismatch"),
 ])
-def test_save_response(run, fault, reason):
+def test_save_response(run, fault, reason, monkeypatch):
+    if fault == "save-stuck":
+        from joinquant_sync import backtest_editor
+        monkeypatch.setattr(backtest_editor, "SAVE_TIMEOUT_SECONDS", 1)
     expected = run("prepare")
     run("preflight")
     result = run("upload", "--fault", fault, reason=reason)

@@ -351,6 +351,10 @@ def test_existing_strategy_new_run_and_disconnect(
                           dict(doc, code="changed") if surface is probe else dict(doc))
             call("upload", reason="concurrent")
             assert not first.with_name("readback.json").exists()
+            patch.setattr(trial.editor, "read_form", lambda surface, *a:
+                          dict(doc, settings=defaults) if surface is probe else dict(doc))
+            call("upload", reason="independent settings")
+            assert not first.with_name("readback.json").exists()
     call("upload")
     assert doc == plan["form"]
     doc.update(settings=defaults)

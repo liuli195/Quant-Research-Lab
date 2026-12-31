@@ -148,6 +148,12 @@ def fixture(state, fault, log, stats):
         if DETAIL in url:
             jobs = [j for j in jobs if url == ORIGIN + DETAIL + j["id"]]
         body = HTML
+        if fault == "save-auto":
+            body += """<script>
+            el("daily_backtest_capital_base_box").addEventListener("input", () => {
+              queueMicrotask(()=>fetch("/algorithm/index/save",{method:"POST",body:JSON.stringify(values())}));
+            },{once:true});
+            </script>"""
         if fault == "account":
             body = body.replace(ACCOUNT, "other")
         if fault == "simulation":

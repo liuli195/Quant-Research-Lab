@@ -9,6 +9,7 @@ from urllib.parse import urljoin, urlsplit
 
 from .browser import ensure_authenticated, read_editor_code
 
+SAVE_TIMEOUT_SECONDS = 30
 CONTROLS = Path(__file__).with_name("backtest_controls.js")
 
 
@@ -133,7 +134,7 @@ def read_form(page):
     return dict(code=read_editor_code(page), settings=cfg)
 
 
-def save_editor(page):
+def save_editor(page, account, target, expected):
     """Wait for this page's save, not the navigation that loaded the editor."""
     endpoint = urljoin(page.url, "/algorithm/index/save")
     requests = []
@@ -158,11 +159,6 @@ def save_editor(page):
             failed.append(request)
 
     button = page.locator("#algo-save-button")
-    if (
-        page.locator(".modal:visible").count()
-        or "".join(button.inner_text().split()) != "保存"
-    ):
-        raise ValueError("save_control_unconfirmed")
     listeners = [
         ("request", observe),
         ("requestfinished", finish),
@@ -171,8 +167,21 @@ def save_editor(page):
     for event, callback in listeners:
         page.on(event, callback)
     try:
-        deadline = time.monotonic() + 30
-        button.click(timeout=30_000)
+        call(page, "writeStrategyCodeToAce", expected["code"])
+        apply_settings(page, expected["settings"])
+        if inspect(page, account, target) != expected:
+            raise ValueError("fill_mismatch")
+        if requests:
+            raise ValueError("automatic_save_detected")
+        if (
+            page.locator(".modal:visible").count()
+            or "".join(button.inner_text().split()) != "保存"
+        ):
+            raise ValueError("save_control_unconfirmed")
+        if requests:
+            raise ValueError("automatic_save_detected")
+        deadline = time.monotonic() + SAVE_TIMEOUT_SECONDS
+        button.click(timeout=SAVE_TIMEOUT_SECONDS*1000)
         accepted = False
         while time.monotonic() < deadline:
             if len(requests) > 1:
@@ -219,11 +228,7 @@ def upload(page, account, target, before, expected):
     if inspect(page, account, target) != before:
         raise ValueError("editor_changed")
     if before != expected:
-        call(page, "writeStrategyCodeToAce", expected["code"])
-        apply_settings(page, expected["settings"])
-        if inspect(page, account, target) != expected:
-            raise ValueError("fill_mismatch")
-        save_editor(page)
+        save_editor(page, account, target, expected)
     page.reload(wait_until="networkidle")
     stable_editor(page)
     actual = inspect(page, account, target)

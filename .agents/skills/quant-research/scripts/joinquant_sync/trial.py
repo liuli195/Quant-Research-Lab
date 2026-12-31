@@ -540,7 +540,7 @@ class Trial:
                 return
         return self.apply_operation(page, op, doc)
 
-    def read_slot(self, page):
+    def read_slot(self, page, *, verify_upload=False):
         probe = page.context.new_page()
         try:
             rows = self.listing(probe)
@@ -551,12 +551,21 @@ class Trial:
             self.open_editor(probe, row)
             fresh = editor.read_form(probe)
             editor.stable_editor(probe)
+            if verify_upload and fresh["code"] == self.form["code"] and fresh != self.form:
+                # Only a known default may be restored on the independent page.
+                if fresh["settings"] != read(self.out/"template.json")["settings"]:
+                    raise ValueError("independent settings changed")
+                editor.apply_settings(probe, self.form["settings"])
+                fresh = editor.inspect(probe, None, self.guard)
+                editor.stable_editor(probe)
+                if fresh != self.form:
+                    raise ValueError("independent settings not restored")
             return current, fresh
         finally:
             probe.close()
 
     def recheck_slot(self, page, expected=None):
-        current, fresh = self.read_slot(page)
+        current, fresh = self.read_slot(page, verify_upload=expected is None and self.args.operation=="upload")
         expected_form = expected or self.form
         settings = [expected_form["settings"]]
         if self.compile_intent.exists():
