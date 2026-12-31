@@ -283,7 +283,9 @@ def test_local_receipt_before_release(tmp_path, monkeypatch, capsys):
                  history_binding="binding", target=name, experiment=fixed.fingerprint(scope), run=plan["run"])
     permit = dict(report=dict(binding=fixed.fingerprint([name, token, plan["account"], scope]),
                               target=name,run=plan["run"]))
-    intent = dict(approval=fixed.fingerprint(permit), report={}, builds=[])
+    checked = dict(sha256="short")
+    intent = dict(approval=fixed.fingerprint(permit), report=dict(review=dict(check=fixed.fingerprint(checked))), builds=[])
+    fixed.evidence(slot/(token+".checked.json"),checked)
     for suffix, value in [("experiment",permit),("preview",permit),("submit",intent),
                           ("compile",intent),("collected",fixed.fingerprint(proof))]:
         fixed.evidence(slot/(token+"."+suffix+".json"),value)
@@ -341,6 +343,10 @@ def test_local_receipt_before_release(tmp_path, monkeypatch, capsys):
     retained = fixed.read(receipt)
     from joinquant_sync import pending
     assert pending.receipt(profile,token) == retained
+    fixed.atomic_save(slot/(token+".checked.json"),dict(failure=True))
+    with pytest.raises(ValueError):
+        pending.receipt(profile,token)
+    fixed.atomic_save(slot/(token+".checked.json"),checked)
     assert retained["execution"] == proof and retained["approval"] == permit
     assert retained["exports"] == exports and retained["files"]["manifest.json"] == info["manifest"]
     assert jq_sync.main(args) == 0 and fixed.read(receipt) == retained

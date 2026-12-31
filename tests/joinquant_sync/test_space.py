@@ -120,7 +120,13 @@ def test_kernel_single_item(tmp_path, monkeypatch, replace):
 
     monkeypatch.setitem(sys.modules, "send2trash", SimpleNamespace(send2trash=move))
     live = operate(name, "inspect", None)
+    with pytest.raises(ValueError,match="expired"):
+        operate(name,"trash",live,until=1)
+    assert source.exists()
     trash = operate(name, "trash", live)
+    with pytest.raises(ValueError,match="expired"):
+        operate(name,"purge",trash,until=1)
+    assert operate(name,"inspect",None)==trash
     assert trash["location"] == "trash" and not source.exists()
     source.write_bytes(b"rebuilt")
     with pytest.raises(ValueError):
@@ -588,7 +594,14 @@ def test_one_restore_for_entire_experiment(completed, monkeypatch):
     monkeypatch.setattr(backup, "verify", lambda f, **kw:dict(c.verify(f, **kw), files={}))
     def execute():
         return space.clean_run(c.profile, c.folder, fixed.read(c.proof), [], "1"*40, authority=lambda:None)
+    c.store.measurement = dict(before=dict(allocated=8192,neighbors="same"),
+                               after=dict(allocated=0,neighbors="same"))
     result = execute()
+    value = dict(execution=fixed.read(c.proof),exports=[])
+    assert result["confirmed"]
+    assert space.completed_summary(c.profile,c.folder,value,result)==result
+    with pytest.raises(ValueError):
+        space.completed_summary(c.profile,c.folder,value,dict(result,files=[]))
     assert c.calls == ["trash", "purge"] and len(c.checks) == 1
     assert result["files"][0]["status"] == "purged"
     execute()

@@ -5,6 +5,7 @@ import json
 import os
 import re
 import stat
+import time
 from urllib.parse import unquote
 
 
@@ -38,7 +39,7 @@ def _snapshot(path):
     )
 
 
-def operate(source, action, expected):
+def operate(source, action, expected, until=None):
     if not re.fullmatch(
         r"jq93[a-f0-9]{32}\.jsonl|jq_auto_exports/archive_sync_[a-f0-9]{32}\.json",
         source,
@@ -90,17 +91,25 @@ def operate(source, action, expected):
         return current
     if expected != current:
         raise ValueError("changed since preview")
+    def check_time():
+        if until is not None and not 0 < time.time() < until:
+            raise ValueError("expired cleanup permission")
+
     if action == "trash" and current["location"] == "source":
         from send2trash import send2trash
 
+        check_time()
         send2trash(path)
     elif action in ("purge", "restore") and current["location"] == "trash":
         if action == "restore":
+            check_time()
             os.link(item, path)  # atomic no-overwrite restore on the same filesystem
         # Only the verified pair in Trash, never the original or a directory.
+        check_time()
         os.unlink(item)
         if _snapshot(meta) != current["info"]:
             raise ValueError("trash metadata changed")
+        check_time()
         os.unlink(meta)
     else:
         raise ValueError("wrong cleanup stage")

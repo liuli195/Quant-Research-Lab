@@ -56,6 +56,13 @@ def test_review_every_commit(repo, capsys):
         pending.guard(root,profile,backup.REMOTE,line)
     assert run(*args,"--confirm",preview["confirm"]) == 0
     pending.guard(root,profile,backup.REMOTE,line)
+    with pytest.raises(ValueError):
+        pending.guard(root,profile,backup.REMOTE,f"(delete) {'0'*40} refs/heads/main {head}")
+    (root/"demo.py").write_text("sensitive intermediate revision")
+    git("commit","-am","intermediate")
+    (root/"demo.py").write_text("pass")
+    git("commit","-am","restore")
+    assert run(*args)==2
     git("commit","--allow-empty","-m","drift")
     assert run(*args,"--confirm",preview["confirm"]) == 2
     with pytest.raises(ValueError):
@@ -108,7 +115,7 @@ def test_batch_intersection_and_resume(repo,monkeypatch,capsys):
     merge = git("rev-parse","HEAD")
     monkeypatch.setattr(pending,"pull",lambda n:(merge,head,"sample"))
     calls = []
-    def clean(profile,folder,proof,exports,commit,*,authority):
+    def clean(profile,folder,proof,exports,commit,*,authority,until):
         authority()
         calls.append(proof["token"])
         if len(calls)==1:
@@ -128,6 +135,9 @@ def test_batch_intersection_and_resume(repo,monkeypatch,capsys):
     renewal_id = json.loads(capsys.readouterr().out.splitlines()[-1])["confirm"]
     assert run(*renewal,"--confirm",renewal_id)==0 and calls==tokens[:1]
     assert run(*args)==0 and calls==tokens[:1]*2
+    monkeypatch.setattr(pending,"time",SimpleNamespace(time=lambda:now+500))
+    monkeypatch.setattr(space,"completed_summary",lambda *args:dict(confirmed=True))
+    assert run(*args)==0 and len(calls)==2
     (folder/"manifest.json").write_text("changed")
     git("commit","-am","drift")
     assert run(*args)==2 and len(calls)==2

@@ -20,6 +20,7 @@ def options(sub):
     package.add_argument("--python", type=Path, required=True, help="另行核准的稳定量化环境")
     push = sub.add_parser("approve-push", help="预览并绑定本批全部提交及逐场授权")
     push.add_argument("--code", action="append", default=[], help="明确批准的非归档路径")
+    push.add_argument("--prior", action="append", default=[], help="另行核准的历史提交号及路径，用冒号隔开")
     push.add_argument("--public", action="append", default=[], help="允许公开的场次编号")
     push.add_argument("--exclusive", action="append", default=[], help="独占清理的场次编号")
     push.add_argument("--until", type=int, help="独占截止时间戳")
@@ -80,6 +81,8 @@ def group(diff):
 
 def receipt(profile, token):
     from scripts.research.deployment import folder_id
+    from types import SimpleNamespace
+    from .run_stage import validate_stage_records
     number = folder_id(token)
     paths = list((profile.parent/"joinquant-fixed").glob("*/"+token+".local.json"))
     if len(paths)!=1 or paths[0].resolve()!=paths[0]:
@@ -91,6 +94,9 @@ def receipt(profile, token):
     project = proof["baseline"]["project_id"]
     account = proof["history"]["account"]
     scope = value["scope"]
+    checked = read(slot/(token+".checked.json"))
+    compile_intent = read(slot/(token+".compile.json"))
+    validate_stage_records(SimpleNamespace(slot=slot,token=token),value["submission"],compile_intent)
     if (not scope.get("local_archive") or scope["publish"] or scope["clean"]
             or proof["token"]!=token or proof["offline"] is not False
             or proof["experiment"]!=fingerprint(scope) or scope["name"]!=proof["target"]
@@ -99,7 +105,8 @@ def receipt(profile, token):
             or record["archive"]["object"]!=f"joinquant/strategies/{project}/backtests/{number}"
             or record["archive"]["source"]!=token+".jsonl"
             or fingerprint(permit)!=value["submission"]["approval"]
-            or fingerprint(permit)!=read(slot/(token+".compile.json"))["approval"]
+            or "builds" not in compile_intent or permit!=read(slot/(token+".preview.json"))
+            or checked.get("failure") or fingerprint(checked)!=value["submission"]["report"]["review"]["check"]
             or record!=read(slot/(token+".json"))
             or permit!=read(slot/(token+".experiment.json"))
             or value["submission"]!=read(slot/(token+".submit.json"))
@@ -168,7 +175,9 @@ def review(repo, profile, args):
             if (name not in args.code or re.match(r"(?i)^joinquant/strategies/[^/]+/backtests/",name)
                     or re.search(r"(?i)(^|/)(\.env(\..*)?|\.local|.*\.local\.json|credentials\.json)(/|$)",name)):
                 raise ValueError("unapproved history path: "+name)
-        history[commit]=files
+            if entry!=diff.get(name) and commit+":"+name not in args.prior:
+                raise ValueError("review intermediate version: git show --format=fuller "+commit+" -- "+name)
+        history[commit]=dict(files=files,review="git show --format=fuller --no-ext-diff --no-textconv "+commit)
     if not history:
         raise ValueError("no commits to push")
     return dict(base=base,head=head,branch=branch,history=history,public=public,
@@ -191,6 +200,12 @@ def guard(repo, profile, remote, updates):
     for line in updates.splitlines():
         ref, head, target, old = line.split()
         if head=="0"*40:
+            if remote!=backup.REMOTE or not target.startswith("refs/heads/") or target=="refs/heads/main":
+                raise ValueError("invalid source cleanup")
+            plan = approved(profile,old)
+            if target!="refs/heads/"+plan["branch"]:
+                raise ValueError("unapproved branch deletion")
+            git(repo,"merge-base","--is-ancestor",old,main(repo))
             continue
         if remote!=backup.REMOTE or head!=git(repo,"rev-parse","HEAD"):
             raise ValueError("unapproved remote or commit")
@@ -283,10 +298,21 @@ def cleanup(repo, profile, number, event, resume, renew, confirm):
         return result
     report = directory(profile)/("result-"+str(number)+".json")
     if resume and selected:
+        prior = read(report) if report.exists() else None
+        if prior:
+            if prior["pr"]!=number or prior["merged"]!=merge:
+                raise ValueError("different merged run")
+            for rel, _, value in selected:
+                saved = prior["runs"].get(rel)
+                if isinstance(saved,dict) and saved.get("confirmed"):
+                    result["runs"][rel]=space.completed_summary(profile,repo/rel,value,saved)
+            if all(isinstance(result["runs"][rel],dict) for rel,_,_ in selected):
+                result["status"]="complete"
+                return result
         result["status"]="pending"
         fixed.atomic_save(report,result)
     for rel, token, value in selected:
-        if not resume:
+        if not resume or result["runs"][rel]!="pending":
             continue
         def authority():
             if (time.time()>=plan["until"] or approved(profile,head)!=plan
@@ -294,7 +320,7 @@ def cleanup(repo, profile, number, event, resume, renew, confirm):
                 raise ValueError("expired or changed cleanup authorization")
         authority()
         summary = space.clean_run(profile,repo/rel,value["execution"],value["exports"],
-                                  current,authority=authority)
+                                  current,authority=authority,until=plan["until"])
         result["runs"][rel]=summary
         fixed.atomic_save(report,result)
     if resume and selected and all(result["runs"][rel]["confirmed"] for rel,_,_ in selected):

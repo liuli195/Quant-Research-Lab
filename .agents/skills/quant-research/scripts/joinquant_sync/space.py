@@ -144,7 +144,7 @@ class ExclusiveFiles:
         display = self.quota_display() if changing else None
         program += f"""
 _before = usage({source!r}) if {changing!r} else None
-_item = operate({source!r}, {action!r}, {expected!r})
+_item = operate({source!r}, {action!r}, {expected!r}, until={getattr(self,"until",None)!r})
 print(json.dumps(dict(item=_item, before=_before, after=usage({source!r}) if {changing!r} else None)))
 """
         if changing and hasattr(self, "authority"):
@@ -560,7 +560,25 @@ def owned_exports(slot, folder, proof):
     return sorted(names)
 
 
-def clean_run(profile, folder, proof, exports, commit, *, authority):
+def completed_summary(profile, folder, value, prior):
+    """Reuse a terminal report only after checking every original pair of receipts."""
+    if not prior or not prior.get("confirmed"):
+        return None
+    proof = value["execution"]
+    slot = fixed.slot_path(profile, proof["history"]["account"], proof["baseline"]["project_id"])
+    with archive.object_lock(slot):
+        inspected = backup.inspect(folder)
+        items = [eligible(slot,proof,folder,name,inspected=inspected)
+                 for name in [None,*value["exports"]]]
+        if any(any(journal.glob("restore-*")) for journal,_,_ in items):
+            raise ValueError("restore requested")
+        current = summary(items,None,prior["commit"])
+        if not current["confirmed"] or current["files"]!=prior["files"]:
+            raise ValueError("completed report changed")
+    return prior
+
+
+def clean_run(profile, folder, proof, exports, commit, *, authority, until=None):
     """Caller supplies the frozen sync+collection list and the approved merge commit."""
     account = proof["history"]["account"]
     slot = fixed.slot_path(profile, account, proof["baseline"]["project_id"])
@@ -586,6 +604,7 @@ def clean_run(profile, folder, proof, exports, commit, *, authority):
             raise ValueError("duplicate physical object")
         store.slot, store.proof = slot, proof
         store.authority = authority
+        store.until = until
         space = fixed.fingerprint(store.account)
         def observe(item):
             if space != item["space"] or account != item["account"]:
@@ -671,28 +690,34 @@ def clean_run(profile, folder, proof, exports, commit, *, authority):
 
         if inventory() != frozen:
             raise ValueError("cleanup records changed")
-        results = []
-        for journal, item, _ in items:
-            verified_stage(journal, item, "trash")
-            receipt = verified_stage(journal, item, "purge")
-            if observe(item) != receipt["after"]:
-                raise ValueError("unconfirmed removal")
-            usage = saved(journal/"purge-usage.json") or {}
-            before, after = usage.get("before") or {}, usage.get("after") or {}
-            delta = (before["allocated"] - after["allocated"] if before.get("allocated") is not None
-                     and after.get("allocated") is not None else None)
-            move = saved(journal/"trash-usage.json") or {}
-            hashes = [(m.get(side) or {}).get("neighbors") for m in (move, usage) for side in ("before","after")]
-            size = receipt["allocated_before"]
-            results.append(dict(source=item["source"], status=receipt["status"],
-                                neighbors=bool(all(hashes) and len(set(hashes))==1),
-                                released=bool(size and delta is not None and delta >= size),
-                                display_changed=(usage["display_before"] != usage["display_after"]
-                                    if usage.get("display_before") and usage.get("display_after") else None),
-                                observed_delta=delta,
-                                allocated=receipt["allocated_before"],
-                                trash=saved(journal/"trash-usage.json"),
-                                purge=saved(journal/"purge-usage.json")))
-        return dict(files=results, downloads=int(verified is not None), commit=commit,
-                    confirmed=all(r["neighbors"] and r["released"] for r in results),
-                    bytes=sum(x["size"] for x in verified["files"].values()) if verified else 0)
+        return summary(items,verified,commit,observe)
+
+
+def summary(items, verified, commit, observe=None):
+    results = []
+    for journal, item, _ in items:
+        move_receipt = verified_stage(journal, item, "trash")
+        receipt = verified_stage(journal, item, "purge")
+        if receipt["plan"]["before"] != move_receipt["after"]:
+            raise ValueError("isolation receipt mismatch")
+        if observe and observe(item) != receipt["after"]:
+            raise ValueError("unconfirmed removal")
+        usage = saved(journal/"purge-usage.json") or {}
+        before, after = usage.get("before") or {}, usage.get("after") or {}
+        delta = (before["allocated"] - after["allocated"] if before.get("allocated") is not None
+                 and after.get("allocated") is not None else None)
+        move = saved(journal/"trash-usage.json") or {}
+        hashes = [(m.get(side) or {}).get("neighbors") for m in (move, usage) for side in ("before","after")]
+        size = receipt["allocated_before"]
+        results.append(dict(source=item["source"], status=receipt["status"],
+                            neighbors=bool(all(hashes) and len(set(hashes))==1),
+                            released=bool(size and delta is not None and delta >= size),
+                            display_changed=(usage["display_before"] != usage["display_after"]
+                                if usage.get("display_before") and usage.get("display_after") else None),
+                            observed_delta=delta,
+                            allocated=receipt["allocated_before"],
+                            trash=saved(journal/"trash-usage.json"),
+                            purge=saved(journal/"purge-usage.json")))
+    return dict(files=results, downloads=int(verified is not None), commit=commit,
+                confirmed=all(r["neighbors"] and r["released"] for r in results),
+                bytes=sum(x["size"] for x in verified["files"].values()) if verified else 0)

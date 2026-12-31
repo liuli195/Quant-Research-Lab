@@ -653,6 +653,10 @@ def validate_submission(job, intent):
     compile_intent = read(job.compile_intent)
     if compile_intent != read(job.out / "compile-intent.json"):
         raise ValueError("compile evidence changed")
+    validate_stage_records(job, intent, compile_intent)
+
+
+def validate_stage_records(job, intent, compile_intent):
     # Determine the approval mode from the two pre-click records, never from
     # the continued presence of a file that might have gone missing.
     whole_run = "builds" in compile_intent
