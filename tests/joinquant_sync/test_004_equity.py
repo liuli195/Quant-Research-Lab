@@ -455,6 +455,13 @@ def test_verified_overwrite(tmp_path, monkeypatch, source, later):
         for phase in ("open", "15:30"):
             h.call(day, phase)
             assert h.g.observed_events[symbol, early["ex"], True]["cash"] == want
+    for phase in ("open", "15:30"):
+        h.call("2024-01-04", phase)
+        claim = h.g.observed_events.get((symbol, early["ex"], True))
+        if later in ("cancelled", "removed"):
+            assert claim is None
+        else:
+            assert claim["cash"] == (0.3 if later == "revised" else 0.2)
     h.app["on_strategy_end"](h.context)
     assert len(h.queries) == 4
 

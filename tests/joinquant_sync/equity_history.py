@@ -97,6 +97,9 @@ def check_reference(results, sim, label):
 class RestrictedArchive(list):
     """Shield rows beyond the external announcement cut, including discarded reads."""
 
+    def __len__(self):
+        raise AssertionError("archive size forbidden")
+
     def __iter__(self):
         raise AssertionError("unbounded archive iteration")
 
@@ -107,6 +110,8 @@ class RestrictedArchive(list):
         ceiling = sum(e["known"] < day for e in facts["events"])
         assert (
             isinstance(index, slice)
+            and index.start is None
+            and index.step is None
             and index.stop is not None
             and 0 <= index.stop <= ceiling
         )
@@ -169,6 +174,19 @@ def run(source, sim, label):
                         archive.host = h
                         h.g.equity_archive = archive
                         day = dates[start - 1]
+                        for probe in (len, iter):
+                            try:
+                                probe(archive)
+                            except AssertionError:
+                                pass
+                            else:
+                                raise AssertionError("unbounded read")
+                        try:
+                            archive[:0:-1]
+                        except AssertionError:
+                            pass
+                        else:
+                            raise AssertionError("reverse read")
                         try:
                             archive[:2]
                         except AssertionError:
