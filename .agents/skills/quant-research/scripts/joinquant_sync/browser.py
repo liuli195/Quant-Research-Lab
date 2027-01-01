@@ -390,7 +390,7 @@ def open_strategy_list(page, *, quick=False, remaining=None):
 
 
 def discover_history_targets(page: Page, strategy_name: str, *, listed=False, location=None,
-                             quick=False, remaining=None) -> list[dict[str, object]]:
+                             quick=False, remaining=None, before=None) -> list[dict[str, object]]:
     selected = strategy_name.strip()
     if not selected:
         raise TargetDiscoveryError("strategy name is required")
@@ -400,7 +400,7 @@ def discover_history_targets(page: Page, strategy_name: str, *, listed=False, lo
         ensure_authenticated(page)
         if page.url != url:
             raise TargetDiscoveryError("history redirect")
-        return history_pages(page, remaining=remaining)
+        return history_pages(page, remaining=remaining, before=before)
     listing_url = "https://www.joinquant.com/algorithm/index/list"
     if not listed or page.url!=listing_url:
         open_strategy_list(page, quick=quick, remaining=remaining)
@@ -438,14 +438,18 @@ def discover_history_targets(page: Page, strategy_name: str, *, listed=False, lo
                 const total = document.body.innerText.match(/共有\s*(\d+)\s*个回测/);
                 return total && (+total[1] === 0 || !!document.querySelector("tr.backtest-tr"));
             }""", **page_timeout(remaining))
-    return history_pages(page, remaining=remaining)
+    return history_pages(page, remaining=remaining, before=before)
 
 
-def history_pages(page, *, remaining=None):
-    count_match = re.search(r"共有\s*(\d+)\s*个回测", page.locator("body").inner_text(**page_timeout(remaining)))
-    if count_match is None:
-        raise TargetDiscoveryError("history total count is missing")
-    expected_count = int(count_match.group(1))
+def history_pages(page, *, remaining=None, before=None):
+    def count():
+        text = page.locator("body").inner_text(**page_timeout(remaining))
+        match = re.search(r"共有\s*(\d+)\s*个回测", text)
+        if not match:
+            raise TargetDiscoveryError("history total count is missing")
+        return int(match[1])
+
+    expected_count = count()
     pending = [page.url]
     visited = set()
     history_path = urlsplit(page.url).path
@@ -484,10 +488,34 @@ def history_pages(page, *, remaining=None):
         if page.url != page_url:
             page.goto(page_url, wait_until="networkidle", **page_timeout(remaining))
             ensure_authenticated(page)
-        total = re.search(r"共有\s*(\d+)\s*个回测", page.locator("body").inner_text(**page_timeout(remaining)))
-        if not total or int(total[1]) != expected_count:
+        if count() != expected_count:
             raise TargetDiscoveryError("history total changed")
         rows = page.locator("tr.backtest-tr").evaluate_all(row_script)
+        if before is not None:
+            for i, original in enumerate(rows):
+                if (original["created_at"] in before or original["duration"] != "--"
+                        or "完成" not in original["status_text"]):
+                    continue
+                # Stay on this page. A newly finished row may not have its duration yet.
+                from playwright.sync_api import TimeoutError as PageTimeout
+                try:
+                    page.wait_for_function(
+                        """([i, original]) => {
+                            const row = document.querySelectorAll('tr.backtest-tr')[i];
+                            if (!row) return true;
+                            const [current] = (""" + row_script + """)([row]);
+                            return Object.keys(original).some(k => current[k] !== original[k]);
+                        }""", arg=[i, original], **page_timeout(remaining))
+                except PageTimeout as exc:
+                    raise TargetDiscoveryError("formal platform duration missing") from exc
+                remaining()
+                fresh = page.locator("tr.backtest-tr").evaluate_all(row_script)
+                if (count() != expected_count or page.url != page_url or len(fresh) != len(rows)
+                        or dict(fresh[i], duration="--") != original):
+                    raise TargetDiscoveryError("completed history row changed")
+                if fresh[i]["duration"] in ("", "--"):
+                    raise TargetDiscoveryError("formal platform duration missing")
+                rows = fresh
         for row in parse_history_rows(rows, evidence=True):
             if row["detail_url"] in seen:
                 raise TargetDiscoveryError("repeated history across pages")

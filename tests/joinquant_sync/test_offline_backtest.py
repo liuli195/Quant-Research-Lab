@@ -475,3 +475,42 @@ def test_independent_build_table_and_clock():
         job.build_count=3
         with pytest.raises(ValueError,match="count"):
             run_stage.build_record(job,page,intent)
+
+        # The completed row can still show a placeholder at DOMContentLoaded.
+        from joinquant_sync import browser
+        history = trial.BASE+"/algorithm/backtest/list?algorithmId=test"
+        job = SimpleNamespace(session=SimpleNamespace(history=dict(url=history)),
+                              args=SimpleNamespace(operation="status"), state=dict(history=[]),
+                              remaining=lambda: 1)
+        html = """共有1个回测<table><tr><th>回测用时</th></tr>
+        <tr class="backtest-tr" _idx="13" _backtestid2="detail">
+        <td id="elapsed">--</td><td class="backtest-name">test</td>
+        <td class="backtest-list__backtest-status">完成</td>
+        <td class="backtest-list__td_create-time">today</td><td>start - end</td></tr></table>
+        <script>Object.defineProperty(elapsed, "textContent", {get() {
+            requestAnimationFrame(() => {this.innerText="00分25秒"; delete this.textContent});
+            return "--";
+        }, configurable:true});</script>"""
+        page.context.route(history, lambda route:route.fulfill(content_type="text/html;charset=utf-8",body=html))
+        def current():
+            return browser.discover_history_targets(page,"test",**trial.Trial.history_options(job,None))[0]
+        assert current()["duration"]=="00分25秒"
+        listing = f"""<table><tr class="algorithm_list"><td><a class="file_name">test</a>
+            <a href="{history}">1</a></td></tr></table>"""
+        job.args.operation="collect"
+        assert current()["duration"]=="00分25秒"
+        job.args.operation="status"
+        html=html.replace("00分25秒","00分51秒")
+        assert current()["duration"]=="00分51秒"
+        html=html.replace("delete this.textContent","this.closest('tr').setAttribute('_idx','14'); delete this.textContent")
+        with pytest.raises(browser.TargetDiscoveryError,match="row changed"):
+            current()
+        html=html.replace("this.closest('tr').setAttribute('_idx','14'); ", "").replace("00分51秒","")
+        with pytest.raises(browser.TargetDiscoveryError,match="duration"):
+            current()
+        html=html.split("<script>")[0]
+        job.remaining=lambda: 0.25
+        with pytest.raises(browser.TargetDiscoveryError,match="duration"):
+            current()
+        html=html.replace("完成","运行中")
+        assert current()["status"]=="running"

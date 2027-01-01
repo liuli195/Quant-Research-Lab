@@ -285,8 +285,7 @@ class Trial:
             page.set_default_timeout(12000)
             if op=="status" and self.session and getattr(self.session,"history",None):
                 try:
-                    targets = discover_history_targets(page,self.name,location=self.session.history,
-                                                       remaining=self.remaining)
+                    targets = discover_history_targets(page,self.name,**self.history_options(None))
                 except (TargetDiscoveryError, TimeoutError):
                     raise
                 except Exception as exc:
@@ -519,6 +518,8 @@ class Trial:
         options = dict(listed=True) if listing is not None else {}
         if self.session:
             options.update(quick=True, remaining=self.remaining)
+            if self.args.operation in ("status", "collect"):
+                options["before"] = fixed.index(self.state["history"])
             if self.args.operation == "status":
                 options.update(location=self.session.history)
         return options
