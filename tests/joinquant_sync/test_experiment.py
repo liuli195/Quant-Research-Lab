@@ -721,7 +721,7 @@ STATUS_CASES = ("transient", "persistent", "no-receipt", "wrong-row", "failed", 
 
 
 @pytest.mark.parametrize("failure",[True, False, "archive", "drift", "expired", "click", "empty",
-                                    "cap-null", "cap-403", *STATUS_CASES])
+                                    "cap-null", "cap-403", "transient-archive", *STATUS_CASES])
 def test_existing_preview_and_approval(tmp_path, monkeypatch, capsys, failure):
     import jq_sync
     from contextlib import nullcontext
@@ -823,10 +823,18 @@ def test_existing_preview_and_approval(tmp_path, monkeypatch, capsys, failure):
         checks.clear()
         lifecycle.clear()
         page.locator.return_value.evaluate_all.return_value=[]
+        direct = failure=="transient-archive"
+        submissions = []
         def submit(page, account, guard, expected, persist, **kw):
             if failure=="expired":
                 monkeypatch.setattr(trial.time,"time",lambda:now+390)
             persist()
+            submissions.append(1)
+            if direct:
+                page.url = trial.BASE+"/algorithm/backtest/detail?backtestId="+"c"*32
+                row.update(counts=["1","1"], url=row["url"][:-1]+"1")
+                log.write_text("audit")
+                return
             raise TimeoutError("lost after click")
         if failure=="click":
             button = Mock()
@@ -841,25 +849,27 @@ def test_existing_preview_and_approval(tmp_path, monkeypatch, capsys, failure):
             monkeypatch.setattr(trial.Trial,"save",slow_save)
         else:
             monkeypatch.setattr(trial.editor,"submit",submit)
-        assert jq_sync.main([*args,"--review",review,"--assessment","pass"])==2
-        if failure=="click":
-            assert (out/"submit-intent.json").exists()
-            button.click.assert_not_called()
-            assert "exceeded 180" in capsys.readouterr().out
-            return
-        if failure=="expired":
-            assert not (out/"submit-intent.json").exists()
-            assert "exceeded 180" in capsys.readouterr().out
-            timing = fixed.read(out/"timing.json")
-            assert timing["commands"][-1]["steps"][-1]["stage"]=="submit"
-            return
-        assert "lost after click" in capsys.readouterr().out
-        assert len(checks)==1 and lifecycle==["start","use","use","stop"]
-        metrics = fixed.read(out/"timing.json")
-        assert metrics["starts"]==metrics["stops"]==2
-        assert metrics["requests"]==8 and metrics["connections"]==3
-        lists.clear()
-        row.update(counts=["1","1"], url=row["url"][:-1]+"1")
+        reviewed = [*args,"--review",review,"--assessment","pass"]
+        if not direct:
+            assert jq_sync.main(reviewed)==2
+            if failure=="click":
+                assert (out/"submit-intent.json").exists()
+                button.click.assert_not_called()
+                assert "exceeded 180" in capsys.readouterr().out
+                return
+            if failure=="expired":
+                assert not (out/"submit-intent.json").exists()
+                assert "exceeded 180" in capsys.readouterr().out
+                timing = fixed.read(out/"timing.json")
+                assert timing["commands"][-1]["steps"][-1]["stage"]=="submit"
+                return
+            assert "lost after click" in capsys.readouterr().out
+            assert len(checks)==1 and lifecycle==["start","use","use","stop"]
+            metrics = fixed.read(out/"timing.json")
+            assert metrics["starts"]==metrics["stops"]==2
+            assert metrics["requests"]==8 and metrics["connections"]==3
+            lists.clear()
+            row.update(counts=["1","1"], url=row["url"][:-1]+"1")
         polls, waits = [], []
         if failure in STATUS_CASES and failure != "no-receipt":
             import hashlib
@@ -872,7 +882,7 @@ def test_existing_preview_and_approval(tmp_path, monkeypatch, capsys, failure):
             if "location" in kw:
                 kw["location"]["url"] = "history"
             dates = plan["form"]["settings"]
-            if failure in STATUS_CASES:
+            if failure in STATUS_CASES or direct:
                 from joinquant_sync import browser
                 if failure=="poll-conflict" and len(polls)==2:
                     raise browser.TargetDiscoveryError("conflicting history page ordinal")
@@ -883,8 +893,9 @@ def test_existing_preview_and_approval(tmp_path, monkeypatch, capsys, failure):
                 if not label:
                     label = "synthetic-private" if len(polls)==1 or failure=="persistent" else "完成"
                 return browser.parse_history_rows([dict(name=name,page_ordinal=ordinal,created_at="today",
-                    date_range=dates["start_date"]+" "+dates["end_date"], detail_id="d"*32,
-                    status_text=label,duration="00分51秒")], evidence=True)
+                    date_range=dates["start_date"]+" "+dates["end_date"],
+                    detail_id=format(len(polls),"032x") if direct else "d"*32,
+                    status_text=label,duration="00分04秒" if direct else "00分51秒")], evidence=True)
             return [dict(name=name,page_ordinal="1",created_at="today",
                          date_range=dates["start_date"]+" "+dates["end_date"],
                          status="running" if len(polls)<3 else "done",
@@ -894,6 +905,8 @@ def test_existing_preview_and_approval(tmp_path, monkeypatch, capsys, failure):
         monkeypatch.setattr(trial,"discover_history_targets",history)
         monkeypatch.setattr(trial,"read_backtest_source",lambda *a:(plan["form"]["code"],None))
         def sleep(seconds):
+            if direct:
+                assert len(polls)==1 and fixed.read(out/"target.json")["status"]=="unknown"
             waits.append(seconds)
             if failure=="late-unknown":
                 monkeypatch.setattr(trial.time,"time",lambda:now+390)
@@ -923,7 +936,8 @@ def test_existing_preview_and_approval(tmp_path, monkeypatch, capsys, failure):
             from joinquant_sync import browser, sync_pipeline as pipeline, backup, shared_log, cash_log
             samples, pages = [], []
             log = tmp_path/(plan["token"]+".jsonl")
-            log.write_text("audit")
+            if not direct:
+                log.write_text("audit")
             def evidence(p,url):
                 pages.append(url)
                 if failure in ("cap-null","cap-403"):
@@ -959,17 +973,28 @@ def test_existing_preview_and_approval(tmp_path, monkeypatch, capsys, failure):
             def halt(*a):
                 raise ValueError("reached archive")
             monkeypatch.setattr(pipeline,"_build_backtest_batch",halt)
-            assert jq_sync.main(args)==2
+            assert jq_sync.main(reviewed if direct else args)==2
             error = json.loads(capsys.readouterr().out.splitlines()[-1])
             if failure in ("empty","cap-null"):
                 assert "incomplete normal log" in error["reason"],error
                 assert not samples and len(pages)==1 and not (out/"sync-start.json").exists()
                 return
-            expected_archive = failure in ("archive","cap-403")
+            expected_archive = direct or failure in ("archive","cap-403")
             assert ("reached archive" if expected_archive else "browser evidence changed") in error["reason"],error
             assert len(pages)==2 and len(set(pages))==2
             assert len(samples)==(2 if expected_archive else 1) and len(set(samples))==len(samples)
             assert fixed.read(slot/"state.json")["pending"]==plan["token"]
+            if direct:
+                latest = fixed.read(out/"timing.json")
+                assert submissions==[1] and waits==[3] and latest["platform_seconds"]==4
+                assert [s["stage"] for s in latest["commands"][-1]["steps"]]==[
+                    "submit","status","status","collect"]
+                proof = fixed.read(out/"execution.json")
+                assert proof["token"]==plan["token"] and proof["receipt"]==page.url
+                assert proof["history"]["created_at"]=="today" and proof["ordinal"]=="1"
+                assert fixed.read(slot/(plan["token"]+".collected.json"))==fixed.fingerprint(proof)
+                assert fixed.read(out/"sync-start.json")==dict(token=plan["token"])
+                return
             assert jq_sync.main(args)==2 and len(pages)==2
             return
         assert jq_sync.main(args)==2
