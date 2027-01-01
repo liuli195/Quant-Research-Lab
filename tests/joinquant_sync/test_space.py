@@ -159,7 +159,7 @@ def completed(tmp_path, monkeypatch, capsys):
     profile = tmp_path / "browser"
     monkeypatch.setattr(jq_sync, "_profile_path", lambda *_: profile)
     token = "jq93" + "d" * 32
-    account = "account"
+    account = fixed.fingerprint("account")
     slot = fixed.slot_path(profile, account, "strategy-009")
     slot.mkdir(parents=True)
     folder = (
@@ -792,7 +792,9 @@ def test_resync_preserves_first_export_set(completed, monkeypatch):
 
 
 @pytest.mark.parametrize("change", ["none","changed","duplicate","occupied","second backup","rotate","conflict","old","reference","cross","timeout","lost lock","slow","partial","blank","fresh","disk","queue","queue-use","broken","pagination",
-                                     "unused","unused-duplicate","unused-blank","unused-changed"])
+                                     "unused","unused-duplicate","unused-blank","unused-changed","account-late",
+                                     "account-missing","account-blank","account-wrong","account-many",
+                                     "account-redirect","account-expired"])
 def test_same_slot_batch_before_first_move(completed, monkeypatch, change):
     from unittest.mock import Mock
     from joinquant_sync import batch, pending, trial, space, archive
@@ -868,11 +870,17 @@ def test_same_slot_batch_before_first_move(completed, monkeypatch, change):
         return dict(value["archive"]["archive"],status="verified",repository=backup.REMOTE,
                     commit=version,files={})
     monkeypatch.setattr(batch.Window,"verify",verify)
-    monkeypatch.setattr(trial.Trial,"account",lambda *a,**kw:0)
+    credit_checks, headers = [], []
+    def account(*a,**kw):
+        credit_checks.append(1)
+        if change=="account-late" and kw.get("quick"):
+            raise ValueError("account_not_verified")
+        return 0
+    monkeypatch.setattr(trial.Trial,"account",account)
     lists = []
     monkeypatch.setattr(trial.Trial,"listing",lambda *a:lists.append("read") or [])
     monkeypatch.setattr(fixed,"editor_row",lambda *a:None)
-    if change in ("partial","blank","fresh","broken","pagination") or change.startswith("unused"):
+    if change in ("partial","blank","fresh","broken","pagination") or change.startswith(("unused","account-")):
         def simulations(script):
             rows = [dict(name="other",page_space_id=str(i),status="2",
                          detail_url="/algorithm/live/index?backtestId="+str(i)) for i in (1,2)]
@@ -888,7 +896,19 @@ def test_same_slot_batch_before_first_move(completed, monkeypatch, change):
         def locate(selector):
             element = Mock()
             element.evaluate_all.side_effect = simulations
-            if "li.next" in selector:
+            if selector==".nav-user-header-name h3":
+                def names():
+                    headers.append(1)
+                    if change=="account-redirect":
+                        page.url="https://example.invalid/"
+                    if change=="account-expired":
+                        monkeypatch.setattr(batch.time,"monotonic",lambda:10**11)
+                    if change=="account-late" and len(headers)==1:
+                        return [""]
+                    return {"account-missing":[], "account-blank":["  "], "account-wrong":["other"],
+                            "account-many":["account","account"]}.get(change,[" account "])
+                element.all_text_contents.side_effect = names
+            elif "li.next" in selector:
                 element.count.return_value = int(change=="pagination" and bool(reads))
             elif change=="broken" and reads and "data-backtestspaceid" in selector:
                 element.evaluate_all.side_effect = lambda script: simulations(script)+[dict(page_space_id="3")]
@@ -965,14 +985,21 @@ def test_same_slot_batch_before_first_move(completed, monkeypatch, change):
         store.request=request
     args=["backtest","cleanup-pending","--pr","9","--resume"]
     rc = jq_sync.main(args)
-    if change in ("none","old","rotate","fresh","unused"):
+    if change in ("none","old","rotate","fresh","unused","account-late"):
         assert rc==0
+        if change=="account-late":
+            assert len(credit_checks)==1 and len(headers)==1+len(files)*3
+            assert page.wait_for_function.call_count==1
+            assert 0 < page.wait_for_function.call_args.kwargs["timeout"] <= 1000
         assert lists==["read"]
         metrics=fixed.read(pending.directory(profile)/"result-9.json")["metrics"]
         assert metrics["histories"]==1 and metrics["source_reads"]==2
         assert reads==["srcd","srce"] and changes==["trash","purge"]*len(files)
     else:
         assert rc==2 and not changes
+        if change.startswith("account-"):
+            assert len(credit_checks)==1 and headers
+            assert page.wait_for_function.call_count==int(change in ("account-missing","account-blank"))
         if change=="queue":
             assert len(calls)==1 and fixed.read(marker)["owned"] is None
             assert calls[0]["deadline"]>0

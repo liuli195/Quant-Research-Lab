@@ -123,7 +123,7 @@ def _restore(root, rel, paths):
         return result.stdout.decode().strip()
 
     if not (root/"copy").exists():
-        git("clone","--no-local","--no-checkout","--depth=1","--filter=blob:none",
+        git("clone","--no-local","--no-checkout","--depth=1",
             "--single-branch","--branch","main",REMOTE,"copy")
     commit = git("-C","copy","rev-parse","refs/remotes/origin/main")
     names = [rel+"/"+name for name in paths]

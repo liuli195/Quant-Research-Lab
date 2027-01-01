@@ -208,8 +208,9 @@ def parse_simulation_rows(
     return candidates
 
 
-def discover_active_simulations(page: Page, *, quick=False, inventory=None) -> list[dict[str, object]]:
-    rows = discover_all_simulations(page, quick=quick)
+def discover_active_simulations(page: Page, *, quick=False, inventory=None, account=None,
+                                remaining=None) -> list[dict[str, object]]:
+    rows = discover_all_simulations(page, quick=quick, account=account, remaining=remaining)
     if inventory is not None:
         # Only destructive batch cleanup requires a complete initial reference.
         # A blank page cannot establish that the account has no simulations.
@@ -245,12 +246,31 @@ def discover_active_simulations(page: Page, *, quick=False, inventory=None) -> l
     return [item for item in rows if item["status"] == "active"]
 
 
-def discover_all_simulations(page: Page, *, quick=False) -> list[dict[str, object]]:
-    page.goto(
-        "https://www.joinquant.com/algorithm/trade/list",
-        wait_until="load" if quick else "networkidle",
-    )
+def discover_all_simulations(page: Page, *, quick=False, account=None,
+                             remaining=None) -> list[dict[str, object]]:
+    url = "https://www.joinquant.com/algorithm/trade/list"
+    options = dict(timeout=min(30000, int(remaining()*1000))) if quick else {}
+    page.goto(url, wait_until="load" if quick else "networkidle", **options)
     ensure_authenticated(page)
+    if quick:
+        from .offline_page import fingerprint
+
+        if page.url != url:
+            raise SimulationDiscoveryError("unexpected simulation page")
+        selector = ".nav-user-header-name h3"
+        header = page.locator(selector)
+        names = header.all_text_contents()
+        if not names or (len(names) == 1 and not names[0].strip()):
+            page.wait_for_function(
+                """selector => {
+                    const nodes = document.querySelectorAll(selector);
+                    return nodes.length > 1 || (nodes.length === 1 && !!nodes[0].textContent.trim());
+                }""", arg=selector, timeout=min(1000, int(remaining()*1000)))
+            names = header.all_text_contents()
+        remaining()
+        if (page.url != url or len(names) != 1 or not names[0].strip()
+                or fingerprint(names[0].strip()) != account):
+            raise SimulationDiscoveryError("account_not_verified")
     rows = page.locator("tr[_status]").evaluate_all(
         """
         elements => elements.map(row => {

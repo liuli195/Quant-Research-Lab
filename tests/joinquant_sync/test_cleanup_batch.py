@@ -59,12 +59,21 @@ def test_one_backup_checkout_and_frozen_bytes(tmp_path,monkeypatch):
         "-c","commit.gpgsign=false","commit","-m","sample")
     monkeypatch.setattr(backup,"REMOTE",repo.as_uri())
     version=git("rev-parse","HEAD")
+    clones = []
+    run = subprocess.run
+    def capture(command, **kwargs):
+        if "clone" in command:
+            clones.append(command[command.index("clone")+1:])
+        return run(command, **kwargs)
+    monkeypatch.setattr(subprocess,"run",capture)
     with batch.Window(tmp_path/"profile",version,tmp_path/"record",[]) as scope:
         for folder in folders:
             value=dict(files={"manifest.json":backup.digest(b"{}")},archive=dict(archive=dict(
                 object=backup.relative(folder))))
             assert scope.verify(folder,value)["commit"]==version
         assert scope.stats["checkouts"]==1
+        assert clones==[["--no-local","--no-checkout","--depth=1","--single-branch",
+                         "--branch","main",repo.as_uri(),"copy"]]
         (folders[-1]/"manifest.json").write_bytes(b"[]")
         with pytest.raises(ValueError):
             scope.verify(folders[-1],value)

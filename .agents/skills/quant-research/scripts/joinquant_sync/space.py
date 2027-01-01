@@ -77,8 +77,11 @@ class ExclusiveFiles:
             job = trial.Trial(self.slot)
             batch = getattr(self, "batch", None)
             quick = bool(batch and batch.scanned)
-            options = dict(quick=True) if quick else {}
-            job.account(page, account, hashed=True, **options)
+            options = {}
+            if quick:
+                options.update(quick=True, account=account, remaining=batch.remaining)
+            else:
+                job.account(page, account, hashed=True)
             state = fixed.read(self.slot / "state.json")
             if batch:
                 options["inventory"] = batch.simulations
