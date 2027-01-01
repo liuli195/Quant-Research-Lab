@@ -1,0 +1,12 @@
+{
+  "project_id": "strategy-901",
+  "universe": [
+    "510300.XSHG"
+  ],
+  "parameters": {
+    "fast": 5,
+    "slow": 20,
+    "quantity": 100
+  },
+  "scenario_id": "case-1"
+}
