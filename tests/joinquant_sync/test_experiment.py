@@ -732,7 +732,7 @@ STATUS_CASES = ("transient", "persistent", "no-receipt", "wrong-row", "failed", 
                 "late-unknown", "poll-failed", "poll-cancelled", "poll-conflict")
 
 
-@pytest.mark.parametrize("failure",[True, False, "archive", "drift", "expired", "click", "empty",
+@pytest.mark.parametrize("failure",[True, False, "archive", "formal-log", "formal-owner", "sync-log", "final-source", "drift", "expired", "click", "empty",
                                     "cap-null", "cap-403", "transient-archive", "over-source", "duration-drift", "identity-drift", "anchor", "anchor-changed",
                                     "anchor-missing", "anchor-duplicate", "anchor-empty", "anchor-lost", "anchor-time-list", "anchor-time-history",
                                     *STATUS_CASES])
@@ -860,9 +860,11 @@ def test_existing_preview_and_approval(tmp_path, monkeypatch, capsys, failure):
     lifecycle = []
     frame = Mock(url="https://www.joinquant.com/user/test/tree")
     monkeypatch.setattr(research_cloud,"_research_frame",lambda *_:frame)
-    logs = {}
+    logs, downloads = {}, []
     def evaluate(script, arg):
         if script==research_cloud._FILE_JS:
+            if arg["path"]==plan["token"]+".jsonl" and logs.get(arg["path"]):
+                downloads.append(arg["path"])
             if arg["path"]=="JQAuditLog.py":
                 return dict(ok=True,content=(tmp_path/"joinquant/libraries/JQAuditLog.py").read_text("utf8"))
             return (dict(ok=True,content=logs[arg["path"]]) if arg["path"] in logs else dict(ok=False,status=404))
@@ -1017,7 +1019,7 @@ def test_existing_preview_and_approval(tmp_path, monkeypatch, capsys, failure):
                     label = "synthetic-private" if len(polls)==1 or failure=="persistent" else "完成"
                 return browser.parse_history_rows([dict(name=name,page_ordinal=ordinal,created_at="today",
                     date_range=dates["start_date"]+" "+dates["end_date"],
-                    detail_id=format(len(polls),"032x") if direct else "d"*32,
+                    detail_id=format(len(polls),"032x") if direct else "d"*32, source_id=f"src{len(polls)}",
                     status_text=label,duration="00分04秒" if failure=="transient-archive" else "00分51秒")], evidence=True)
             if failure=="identity-drift":
                 return [dict(name=name,page_ordinal="1",created_at="today" if len(polls)==1 else "other",
@@ -1029,7 +1031,7 @@ def test_existing_preview_and_approval(tmp_path, monkeypatch, capsys, failure):
                          status="running" if len(polls)<3 else "done",
                          duration="00分51秒" if failure is False or (
                              failure=="duration-drift" and len(polls)>3) else "00分50秒",
-                         aliases=[format(len(polls),"032x")],
+                         aliases=[format(len(polls),"032x"),f"src{len(polls)}"],source_id=f"src{len(polls)}",
                          detail_url=trial.BASE+"/algorithm/backtest/detail?backtestId="+format(len(polls),"032x"))]
         monkeypatch.setattr(trial,"discover_history_targets",history)
         source_reads = []
@@ -1041,6 +1043,12 @@ def test_existing_preview_and_approval(tmp_path, monkeypatch, capsys, failure):
                 return "wrong",None
             return plan["form"]["code"],None
         monkeypatch.setattr(trial,"read_backtest_source",current_source)
+        versions = []
+        def version(script,arg):
+            versions.append(arg["url"].split("=")[-1])
+            code = plan["form"]["code"] + ("# changed" if failure=="final-source" else "")
+            return dict(ok=True,value=dict(data=dict(source=code)))
+        page.evaluate.side_effect = version
         def sleep(seconds):
             if direct:
                 assert len(polls)==1 and fixed.read(out/"target.json")["status"]=="unknown"
@@ -1103,7 +1111,16 @@ def test_existing_preview_and_approval(tmp_path, monkeypatch, capsys, failure):
                 path = "jq_auto_exports/archive_sync_"+format(len(samples),"032x")+".json"
                 owner = dict(path=path,space=fixed.fingerprint("test"),dev=1,ino=200+len(samples),
                              ctime=1,sha256=backup.digest(raw),size=len(raw))
-                return dict(bundle=bundle,raw=raw,attribution=b"audit",export_path=path,export_owner=owner)
+                if failure=="sync-log" and len(samples)==2:
+                    log.write_text("other")
+                logs[log.name] = log.read_text()
+                audit = research_cloud._read_research_file(frame, kw["attribution_path"], remove=False).encode()
+                if failure=="formal-log" and len(samples)==1:
+                    log.write_text("other")
+                if failure=="formal-owner" and len(samples)==1:
+                    log.rename(log.with_suffix(".old"))
+                    log.write_bytes(audit)
+                return dict(bundle=bundle,raw=raw,attribution=audit,export_path=path,export_owner=owner)
             monkeypatch.setattr(research_cloud,"fetch_research_backtest",sample)
             monkeypatch.setattr(pipeline,"fetch_research_backtest",sample)
             monkeypatch.setattr(browser,"fetch_backtest_browser_evidence",evidence)
@@ -1135,10 +1152,24 @@ def test_existing_preview_and_approval(tmp_path, monkeypatch, capsys, failure):
                 assert "incomplete normal log" in error["reason"],error
                 assert not samples and len(pages)==1 and not (out/"sync-start.json").exists()
                 return
+            assert not source_reads and versions==["src4" if direct else "src5"]
+            if failure=="final-source":
+                assert "history changed during collection" in error["reason"],error
+                assert len(samples)==1 and not (out/"execution.json").exists()
+                return
+            if failure=="sync-log":
+                assert "research data changed" in error["reason"] and len(samples)==2,error
+                assert downloads==[log.name]*2 and not (out/"archived.json").exists()
+                return
+            if failure in ("formal-log","formal-owner"):
+                assert "log ownership changed" in error["reason"] and len(samples)==1,error
+                assert downloads==[log.name] and not (out/"execution.json").exists()
+                return
             expected_archive = direct or failure in ("archive","cap-403")
             assert ("reached archive" if expected_archive else "browser evidence changed") in error["reason"],error
             assert len(pages)==2 and len(set(pages))==2
             assert len(samples)==(2 if expected_archive else 1) and len(set(samples))==len(samples)
+            assert downloads==[log.name]*len(samples)
             assert fixed.read(slot/"state.json")["pending"]==plan["token"]
             if failure=="archive":
                 # Initial status, collection, independent post-export check (no prior anchor).

@@ -156,11 +156,13 @@ def editor_row(rows, name, history):
     return matches[0]
 
 
-def log_file(job, frame, create, *, short=False, completed=False):
+def log_file(job, frame, create, *, short=False, completed=False, sample=None):
     """Run in the existing research workspace. Exclusive create or read-only stat."""
     from .research_cloud import workspace, _EXECUTE_JS, _FILE_JS
     from scripts.project_paths import project_root
 
+    if sample is not None and (short or create or not completed):
+        raise ValueError("unexpected formal log sample")
     library = frame.evaluate(_FILE_JS, dict(path="JQAuditLog.py", remove=False))
     if not library.get("ok") or library["content"].replace("\r\n", "\n") != (
         project_root() / "joinquant/libraries/JQAuditLog.py"
@@ -211,18 +213,23 @@ with open(p,{"'xb'" if create else "'rb'"}) as f:
     doc = dict(
         space=space, path=path, file=file, token=token, slot=job.slot.name
     )
-    current = frame.evaluate(_FILE_JS, dict(path=path, remove=False))
+    if sample is None:
+        current = frame.evaluate(_FILE_JS, dict(path=path, remove=False))
     if completed:
         original = read(owner)
         import hashlib
-        if (not current.get("ok") or len(current["content"].encode()) != file["size"]
-                or hashlib.sha256(current["content"].encode()).hexdigest() != digest
+        # The fresh export already downloaded the body. Always verify it against
+        # the live file descriptor, full digest and ownership checked above.
+        if sample is None:
+            sample = current["content"].encode() if current.get("ok") else None
+        if (sample is None or len(sample) != file["size"]
+                or hashlib.sha256(sample).hexdigest() != digest
                 or dict(doc, file=original["file"]) != original
                 or any(file[key] != original["file"][key] for key in ("dev", "ino"))):
             raise ValueError("log ownership changed")
         if not short:
             job.log_seal = file
-        return current["content"].encode()
+        return sample
     if not current.get("ok") or current.get("content") != "":
         raise ValueError("log readback changed")
     evidence(owner, doc)

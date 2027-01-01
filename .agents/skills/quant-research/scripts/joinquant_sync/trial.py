@@ -567,6 +567,16 @@ class Trial:
         ):
             raise ValueError("missing anchor")
         row = found[0]
+        code = self.history_source(page,history,row)
+        deployment.archive_target(
+            anchor,
+            dict(row, name=anchor["target"], page_ordinal=anchor["ordinal"]),
+            code.replace("\r\n", "\n"),
+        )
+        fixed.observe(self,history)
+        return history
+
+    def history_source(self, page, history, row):
         if self.session:
             from .browser import fetch_simulation_code_versions
             source = row.get("source_id")
@@ -576,16 +586,8 @@ class Trial:
             version, = fetch_simulation_code_versions(page, [dict(sourceBacktestId=source)])
             if version["source_backtest_id"] != source or not version["code"].strip():
                 raise ValueError("invalid history source")
-            code = version["code"]
-        else:
-            code, _ = read_backtest_source(page, row["detail_url"])
-        deployment.archive_target(
-            anchor,
-            dict(row, name=anchor["target"], page_ordinal=anchor["ordinal"]),
-            code.replace("\r\n", "\n"),
-        )
-        fixed.observe(self,history)
-        return history
+            return version["code"]
+        return read_backtest_source(page, row["detail_url"])[0]
 
     def fixed_editor(self, page, rows, op):
         from scripts.research import deployment
@@ -877,7 +879,7 @@ class Trial:
         if editor.read_form(page) != doc:
             raise ValueError("editor changed during log check")
 
-    def check_logs(self, page,create=False, completed=False, formal=None):
+    def check_logs(self, page,create=False, completed=False, formal=None, fresh=False):
         from .research_cloud import _research_frame, _FILE_JS
 
         other = None
@@ -891,9 +893,12 @@ class Trial:
             if self.slot:
                 if not self.short_path:
                     raise ValueError("missing isolated compile path")
-                actual = fixed.log_file(self,frame,create,completed=formal is not None)
-                if formal is not None and actual != formal:
-                    raise ValueError("formal log changed")
+                if fresh:
+                    fixed.log_file(self,frame,create,completed=True,sample=formal)
+                else:
+                    actual = fixed.log_file(self,frame,create,completed=formal is not None)
+                    if formal is not None and actual != formal:
+                        raise ValueError("formal log changed")
                 return fixed.log_file(self,frame,create,short=True,completed=completed)
             result = frame.evaluate(_FILE_JS, {"path": self.path, "remove": False})
             if self.shared:
@@ -1089,7 +1094,8 @@ class Trial:
                 raise ValueError("receipt_mismatch")
             if completed.get("duration") != item.get("duration"):
                 raise ValueError("formal platform duration changed")
-        if initial and not (self.out/"collect-intent.json").exists():
+        fresh = initial and not (self.out/"collect-intent.json").exists()
+        if fresh:
             from .browser import fetch_backtest_browser_evidence
             from .sync_pipeline import _backtest_browser_fingerprint, experiment_log_status
             from .experiment import check_time
@@ -1145,7 +1151,8 @@ class Trial:
                 raise ValueError("first page changed")
             current=self.fixed_history(page,self.name)
             final=fixed.current_row(self,intent,current)
-            latest,_=read_backtest_source(page,final["detail_url"])
+            latest = (self.history_source(page,current,final) if fresh else
+                      read_backtest_source(page,final["detail_url"])[0])
             if (final["status"]!="done" or deployment.history_identity(final)!=identity
                     or latest.replace("\r\n","\n").strip()!=code.replace("\r\n","\n").strip()):
                 raise ValueError("history changed during collection")
@@ -1162,7 +1169,7 @@ class Trial:
             _, checked=fixed.check_links(self, final, links)
             if "report" in intent:
                 raw = (self.out/"audit.jsonl").read_bytes()
-                short = self.check_logs(page, completed=True, formal=raw)
+                short = self.check_logs(page, completed=True, formal=raw, fresh=fresh)
                 run_stage.check_pair(self, intent, short)
                 if getattr(self, "log_seal", None):
                     fixed.evidence(self.out / "log-seal.json", self.log_seal)
