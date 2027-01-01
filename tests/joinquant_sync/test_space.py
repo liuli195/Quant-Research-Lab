@@ -792,8 +792,8 @@ def test_resync_preserves_first_export_set(completed, monkeypatch):
 
 
 @pytest.mark.parametrize("change", ["none","changed","duplicate","occupied","second backup","rotate","conflict","old","reference","cross","timeout","lost lock","slow","partial","blank","fresh","disk","queue","queue-use","broken","pagination",
-                                     "resume-first","resume-info","resume-missing","resume-no-segment","resume-no-both",
-                                     "resume-binding","resume-neighbor","resume-byte","resume-block","resume-three","resume-purge-byte","unused","unused-duplicate","unused-blank","unused-changed","account-late",
+                                     "resume-first","resume-legacy","resume-split","resume-info","resume-missing","resume-no-segment","resume-no-both",
+                                     "resume-binding","resume-neighbor","resume-byte","resume-block","resume-three","resume-purge-byte","resume-ack","resume-ack-lost","unused","unused-duplicate","unused-blank","unused-changed","account-late",
                                      "account-missing","account-blank","account-wrong","account-many",
                                      "account-redirect","account-expired"])
 def test_same_slot_batch_before_first_move(completed, monkeypatch, change):
@@ -817,7 +817,7 @@ def test_same_slot_batch_before_first_move(completed, monkeypatch, change):
         neighbors="fixed", allocated=sum(4096 for v in files.values() if v["location"]!="missing"),
         remaining=sum(v["location"]!="missing" for v in files.values())))
     resumed = change.startswith("resume-")
-    stop = {"resume-first":1, "resume-three":2, "resume-purge-byte":2}.get(change,3)
+    stop = {"resume-first":1, "resume-split":1, "resume-legacy":1, "resume-three":2, "resume-purge-byte":2, "resume-ack":2, "resume-ack-lost":2}.get(change,3)
     if resumed:
         def measure(window):
             entries = [v[k] for v in files.values() for k in ("file","info") if k in v]
@@ -968,8 +968,9 @@ def test_same_slot_batch_before_first_move(completed, monkeypatch, change):
         with pytest.raises(archive.ObjectLocked), archive.object_lock(c.slot):
             pass
         if action!="inspect":
-            if change=="resume-three":
-                assert len(restores)==(1 if len(changes)<2 else 2 if len(changes)==2 else 3)
+            if change in ("resume-three","resume-split"):
+                first = 1 if change=="resume-split" else 2
+                assert len(restores)==(1 if len(changes)<first else 2 if len(changes)==first else 3)
             else:
                 assert len(restores)==(1 if resumed and len(changes)<stop else 2)
             changes.append(action)
@@ -1018,6 +1019,14 @@ def test_same_slot_batch_before_first_move(completed, monkeypatch, change):
             # Existing interrupted attempts predate the explicit isolation stamp.
             original.pop("isolated")
             fixed.atomic_save(path, interrupted)
+        if change=="resume-legacy":
+            del interrupted["attempts"][0]["capacity"]
+            fixed.atomic_save(path, interrupted)
+        if change=="resume-split":
+            stop=2
+            assert jq_sync.main(args)==2 and changes==["trash","purge"]
+            second = fixed.read(path)["attempts"][1]
+            assert second["capacity"]["before"]["allocated"]-second["capacity"]["after"]["allocated"]==94208
         if change=="resume-three":
             stop=3
             assert jq_sync.main(args)==2 and changes==["trash","purge","trash"]
@@ -1025,13 +1034,16 @@ def test_same_slot_batch_before_first_move(completed, monkeypatch, change):
             assert second["capacity"]["purged"]=={}
             assert second["capacity"]["after"]["allocated"]-second["capacity"]["before"]["allocated"]==4096
         monkeypatch.setattr(space,"transition",old)
-        if change not in ("resume-info","resume-first","resume-three"):
+        if change in ("resume-ack","resume-ack-lost"):
+            journal = space.root(c.slot,token)/"log"
+            (journal/"purge-receipt.json").rename(journal/"held.json")
+        if change not in ("resume-info","resume-first","resume-legacy","resume-split","resume-three","resume-ack"):
             report = fixed.read(path)
             segment = report["attempts"][0]["capacity"]
             if change in ("resume-missing","resume-no-both"):
                 journal = space.root(c.slot,token)/Path(values[token]["exports"][0]).name
                 (journal/"trash-receipt.json").rename(journal/"held.json")
-            if change in ("resume-no-segment","resume-no-both"):
+            if change in ("resume-no-segment","resume-no-both","resume-ack-lost"):
                 del report["attempts"][0]["capacity"]
             elif change=="resume-binding":
                 segment["binding"]="changed"
@@ -1046,14 +1058,17 @@ def test_same_slot_batch_before_first_move(completed, monkeypatch, change):
         assert changes==["trash","purge"]*3
         assert jq_sync.main(args)==0 and len(changes)==6
         report = fixed.read(path)
-        if change=="resume-three":
+        if change in ("resume-three","resume-split"):
             parts = next(iter(report["runs"].values()))["capacity"]["segments"]
             assert len(parts)==3 and parts[:2]==[original,second["capacity"]]
-            assert parts[0]["before"]["allocated"]-parts[0]["after"]["allocated"]==90112
+            assert parts[0]["before"]["allocated"]-parts[0]["after"]["allocated"]==(90112 if change=="resume-three" else -4096)
+            return
+        if change=="resume-ack":
+            assert (journal/"purge-receipt.json").is_file()
             return
         if stop==1:
             assert original["purged"]=={} and original["isolated"]
-            assert "resumed" not in report["metrics"]["capacity"]
+            assert ("resumed" in report["metrics"]["capacity"]) == (change=="resume-first")
             return
         assert (original["before"]["allocated"],original["after"]["allocated"])==(65531904,65445888)
         assert report["attempts"][0]["capacity"]==original

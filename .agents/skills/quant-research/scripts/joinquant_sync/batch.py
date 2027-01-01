@@ -154,8 +154,7 @@ class Window(ExitStack):
             self.segments = []
             for attempt in self.previous:
                 part = attempt.get("capacity", {})
-                # Before the first purge the existing move-only recovery needs no offset.
-                if part.get("purged") or (self.segments and part.get("isolated")):
+                if part.get("purged") or part.get("isolated"):
                     self.segments.append(part)
             self.before = self.measure()
         if cleanup.workspace(self.store.frame)!=self.store.account:
@@ -287,7 +286,7 @@ def segments_ok(segments, binding, expected, records, isolated=None):
                 or not segment_ok(part, records, incoming, outgoing)):
             return False
         observed.update(part["purged"])
-    return bool(observed and observed==expected)
+    return observed==expected and bool(observed or isolated)
 
 
 def capacity_ok(evidence):

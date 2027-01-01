@@ -772,11 +772,15 @@ def clean_run(profile, folder, proof, exports, commit, *, authority, until=None,
                     ack = saved(journal/"purge-ack.json")
                     purge = saved(journal/"purge-intent.json")
                     validate(purge, item)
-                    if (purge["parent"] != intent["confirm"] or purge["action"] != "clean"
+                    if (purge["stage"] != "purge" or purge["parent"] != intent["confirm"] or purge["action"] != "clean"
                             or purge["before"] != saved(journal/"trash-ack.json")
                             or (current != purge["before"] if ack is None else
                                 current != ack or current["location"] != "missing")):
                         raise ValueError("unconfirmed purge")
+                    if batch and ack is not None:
+                        # A confirmed removal counts even before its final receipt is written.
+                        batch.completed[item["source"]] = purge["before"]["file"]["allocated"]
+                        batch.receipts[item["source"]] = isolation_details(purge["before"])
                 elif current == intent["before"] and not saved(journal/"trash-ack.json"):
                     check_item(item, current, "source")
                     if current["file"]["ctime"] != item["version"]["ctime"]:
