@@ -208,18 +208,78 @@ def parse_simulation_rows(
     return candidates
 
 
-def discover_active_simulations(page: Page) -> list[dict[str, object]]:
-    return [
-        item for item in discover_all_simulations(page) if item["status"] == "active"
-    ]
+def discover_active_simulations(page: Page, *, quick=False, inventory=None, account=None,
+                                remaining=None, allow_empty=False) -> list[dict[str, object]]:
+    rows = discover_all_simulations(page, quick=quick, account=account, remaining=remaining)
+    if inventory is not None:
+        # An empty experiment baseline stays on the full path. Never accept it for
+        # destructive cleanup or when rechecking a previously populated inventory.
+        current = {row["page_space_id"]:(row["name"],row["status"]) for row in rows}
+        candidates = page.locator(
+            'tr[_status], tr[data-backtestspaceid], tr:has(td[_backtestid]), '
+            'tr:has(a[href*="/algorithm/live/index"])').evaluate_all(
+            """
+            elements => elements.map(row => {
+              const names = row.querySelectorAll('td.name a');
+              const vacant = row.matches('tr.over-time[_status="nulltrade"]')
+                && names.length === 1 && !names[0].hasAttribute('href')
+                && !row.querySelector('td[_backtestid], a[href*="/algorithm/live/index"]');
+              return {
+                page_space_id: (row.getAttribute('data-backtestspaceid') || '').trim(),
+                empty_label: vacant ? names[0].textContent.trim() : '',
+              };
+            })
+            """
+        )
+        spaces = [row["page_space_id"] for row in candidates]
+        occupied = {row["page_space_id"] for row in candidates
+                    if row.get("empty_label") != "您尚未使用的模拟位"}
+        if (page.url != "https://www.joinquant.com/algorithm/trade/list"
+                or (not current and (quick or not allow_empty))
+                or not all(spaces) or len(set(spaces)) != len(spaces)
+                or occupied != current.keys()
+                or page.locator('li.page:not(.selected):not(.active) a, li.next a, li.previous a, '
+                                'a[rel="next"], a[rel="prev"], a[href*="/algorithm/trade/list?"][href*="page="]').count()
+                or (quick and current != inventory)):
+            raise SimulationDiscoveryError("incomplete or changed simulation inventory")
+        if not quick:
+            inventory.update(current)
+    return [item for item in rows if item["status"] == "active"]
 
 
-def discover_all_simulations(page: Page) -> list[dict[str, object]]:
-    page.goto(
-        "https://www.joinquant.com/algorithm/trade/list",
-        wait_until="networkidle",
-    )
+def page_timeout(remaining, cap=12):
+    if remaining is None:
+        return {}
+    milliseconds = int(min(cap, remaining()) * 1000)
+    if milliseconds < 1:
+        raise TimeoutError("page deadline reached")
+    return dict(timeout=milliseconds)
+
+
+def discover_all_simulations(page: Page, *, quick=False, account=None,
+                             remaining=None) -> list[dict[str, object]]:
+    url = "https://www.joinquant.com/algorithm/trade/list"
+    page.goto(url, wait_until="load" if quick else "networkidle", **page_timeout(remaining, 30 if quick else 12))
     ensure_authenticated(page)
+    if quick:
+        from .offline_page import fingerprint
+
+        if page.url != url:
+            raise SimulationDiscoveryError("unexpected simulation page")
+        selector = ".nav-user-header-name h3"
+        header = page.locator(selector)
+        names = header.all_text_contents()
+        if not names or (len(names) == 1 and not names[0].strip()):
+            page.wait_for_function(
+                """selector => {
+                    const nodes = document.querySelectorAll(selector);
+                    return nodes.length > 1 || (nodes.length === 1 && !!nodes[0].textContent.trim());
+                }""", arg=selector, **page_timeout(remaining, 1))
+            names = header.all_text_contents()
+        remaining()
+        if (page.url != url or len(names) != 1 or not names[0].strip()
+                or fingerprint(names[0].strip()) != account):
+            raise SimulationDiscoveryError("account_not_verified")
     rows = page.locator("tr[_status]").evaluate_all(
         """
         elements => elements.map(row => {
@@ -264,7 +324,7 @@ def _clean_page_text(value: object) -> str:
 
 
 def parse_history_rows(
-    rows: Iterable[dict[str, object]],
+    rows: Iterable[dict[str, object]], *, evidence=False,
 ) -> list[dict[str, object]]:
     targets: dict[str, dict[str, object]] = {}
     status_names = {
@@ -303,6 +363,13 @@ def parse_history_rows(
             ),
             "aliases": list(dict.fromkeys(alias for alias in aliases if alias)),
         }
+        if evidence and status == "unknown":
+            target["status_evidence"] = dict(length=len(status_text),
+                                             sha256=hashlib.sha256(status_text.encode()).hexdigest())
+        if evidence and row.get("source_id"):
+            target["source_id"] = _clean_page_text(row["source_id"])
+        if evidence and row.get("duration"):
+            target["duration"] = _clean_page_text(row["duration"])
         existing = targets.get(ordinal)
         if existing is not None and existing != target:
             raise TargetDiscoveryError(f"conflicting history page ordinal: {ordinal}")
@@ -310,14 +377,35 @@ def parse_history_rows(
     return sorted(targets.values(), key=lambda item: int(str(item["page_ordinal"])))
 
 
-def discover_history_targets(page: Page, strategy_name: str) -> list[dict[str, object]]:
+def open_strategy_list(page, *, quick=False, remaining=None):
+    url = "https://www.joinquant.com/algorithm/index/list"
+    page.goto(url, wait_until="load" if quick else "networkidle", **page_timeout(remaining))
+    ensure_authenticated(page)
+    if quick:
+        page.wait_for_selector("tr.algorithm_list a.file_name", state="attached", **page_timeout(remaining))
+        if remaining:
+            remaining()
+        if page.url != url:
+            raise TargetDiscoveryError("strategy list redirect")
+
+
+def discover_history_targets(page: Page, strategy_name: str, *, listed=False, location=None,
+                             quick=False, remaining=None, before=None) -> list[dict[str, object]]:
     selected = strategy_name.strip()
     if not selected:
         raise TargetDiscoveryError("strategy name is required")
-    page.goto(
-        "https://www.joinquant.com/algorithm/index/list", wait_until="networkidle"
-    )
-    ensure_authenticated(page)
+    if location and location.get("url"):
+        url = location["url"]
+        page.goto(url, wait_until="domcontentloaded", **page_timeout(remaining))
+        ensure_authenticated(page)
+        if page.url != url:
+            raise TargetDiscoveryError("history redirect")
+        return history_pages(page, remaining=remaining, before=before)
+    listing_url = "https://www.joinquant.com/algorithm/index/list"
+    if not listed or page.url!=listing_url:
+        open_strategy_list(page, quick=quick, remaining=remaining)
+    else:
+        ensure_authenticated(page)
     strategies = page.locator("tr.algorithm_list").evaluate_all(
         """
         elements => elements.map(row => {
@@ -335,31 +423,48 @@ def discover_history_targets(page: Page, strategy_name: str) -> list[dict[str, o
         raise TargetDiscoveryError("strategy page is missing or ambiguous")
     page.goto(
         urljoin("https://www.joinquant.com", str(matches[0]["history_url"])),
-        wait_until="networkidle",
+        wait_until="load" if quick else "networkidle", **page_timeout(remaining),
     )
     ensure_authenticated(page)
-    count_match = re.search(r"共有\s*(\d+)\s*个回测", page.locator("body").inner_text())
-    if count_match is None:
-        raise TargetDiscoveryError("history total count is missing")
-    expected_count = int(count_match.group(1))
-    page_urls = {
-        page.url,
-        *[
-            urljoin("https://www.joinquant.com", href)
-            for href in page.locator("ul#yw0 li.page a").evaluate_all(
-                "elements => elements.map(link => link.getAttribute('href') || '')"
-            )
-            if href
-        ],
-    }
+    if quick or location is not None:
+        if (urlsplit(page.url).netloc != "www.joinquant.com"
+                or urlsplit(page.url).path != "/algorithm/backtest/list"):
+            raise TargetDiscoveryError("unexpected history page")
+        if location is not None:
+            location["url"] = page.url
+    if quick:
+        page.wait_for_function(
+            r"""() => {
+                const total = document.body.innerText.match(/共有\s*(\d+)\s*个回测/);
+                return total && (+total[1] === 0 || !!document.querySelector("tr.backtest-tr"));
+            }""", **page_timeout(remaining))
+    return history_pages(page, remaining=remaining, before=before)
+
+
+def history_pages(page, *, remaining=None, before=None):
+    def count():
+        text = page.locator("body").inner_text(**page_timeout(remaining))
+        match = re.search(r"共有\s*(\d+)\s*个回测", text)
+        if not match:
+            raise TargetDiscoveryError("history total count is missing")
+        return int(match[1])
+
+    expected_count = count()
+    pending = [page.url]
+    visited = set()
+    history_path = urlsplit(page.url).path
     row_script = """
         elements => elements.map(row => {
           const cells = row.querySelectorAll('td');
+          const headers = Array.from(row.closest('table').rows[0].cells, h => h.textContent.trim());
+          const duration = headers.indexOf('回测用时') === headers.lastIndexOf('回测用时')
+              ? headers.indexOf('回测用时') : -1;
           const source = row.querySelector('.source-code');
           const name = row.querySelector('.backtest-name');
           const status = row.querySelector('.backtest-list__backtest-status');
           const created = row.querySelector('.backtest-list__td_create-time');
           return {
+            duration: cells[duration]?.textContent.trim() || '',
             page_ordinal: row.getAttribute('_idx') || '',
             name: name ? (name.getAttribute('title') || name.textContent || '').trim() : '',
             status_text: status ? (status.textContent || '').trim() : '',
@@ -372,12 +477,66 @@ def discover_history_targets(page: Page, strategy_name: str) -> list[dict[str, o
         })
         """
     all_rows: list[dict[str, object]] = []
-    for page_url in sorted(page_urls):
+    seen = set()
+    while pending:
+        page_url = pending.pop(0)
+        if page_url in visited:
+            continue
+        if len(visited) > expected_count + 1:
+            raise TargetDiscoveryError("unbounded history pagination")
+        visited.add(page_url)
         if page.url != page_url:
-            page.goto(page_url, wait_until="networkidle")
+            page.goto(page_url, wait_until="networkidle", **page_timeout(remaining))
             ensure_authenticated(page)
-        all_rows.extend(page.locator("tr.backtest-tr").evaluate_all(row_script))
-    targets = parse_history_rows(all_rows)
+        if count() != expected_count:
+            raise TargetDiscoveryError("history total changed")
+        rows = page.locator("tr.backtest-tr").evaluate_all(row_script)
+        if before is not None:
+            for i, original in enumerate(rows):
+                if (original["created_at"] in before or original["duration"] != "--"
+                        or "完成" not in original["status_text"]):
+                    continue
+                # Stay on this page. A newly finished row may not have its duration yet.
+                from playwright.sync_api import TimeoutError as PageTimeout
+                try:
+                    page.wait_for_function(
+                        """([i, original]) => {
+                            const row = document.querySelectorAll('tr.backtest-tr')[i];
+                            if (!row) return true;
+                            const [current] = (""" + row_script + """)([row]);
+                            return Object.keys(original).some(k => current[k] !== original[k]);
+                        }""", arg=[i, original], **page_timeout(remaining))
+                except PageTimeout as exc:
+                    raise TargetDiscoveryError("formal platform duration missing") from exc
+                remaining()
+                fresh = page.locator("tr.backtest-tr").evaluate_all(row_script)
+                if (count() != expected_count or page.url != page_url or len(fresh) != len(rows)
+                        or dict(fresh[i], duration="--") != original):
+                    raise TargetDiscoveryError("completed history row changed")
+                if fresh[i]["duration"] in ("", "--"):
+                    raise TargetDiscoveryError("formal platform duration missing")
+                rows = fresh
+        for row in parse_history_rows(rows, evidence=True):
+            if row["detail_url"] in seen:
+                raise TargetDiscoveryError("repeated history across pages")
+            seen.add(row["detail_url"])
+            all_rows.append(row)
+        if len(seen) >= expected_count:
+            break
+        for href in page.locator("ul#yw0 li.page:not(.selected):not(.active) a, ul#yw0 li.next a").evaluate_all(
+            "elements => elements.map(link => link.getAttribute('href') || '')"
+        ):
+            if not href or href.startswith("#"):
+                continue
+            url = urljoin(page.url, href)
+            parts = urlsplit(url)
+            if parts.scheme != "https" or parts.netloc != "www.joinquant.com" or parts.path != history_path:
+                raise TargetDiscoveryError("unexpected history pagination link")
+            if url not in visited and url not in pending:
+                pending.append(url)
+    if remaining:
+        remaining()
+    targets = all_rows
     if len(targets) != expected_count:
         raise TargetDiscoveryError(
             f"history target count mismatch: expected {expected_count}, got {len(targets)}"
@@ -487,23 +646,40 @@ _CY_AJAX_JS = r"""
 """
 
 
-def _performance_profile_evidence(page: Page) -> dict[str, object]:
+def _performance_profile_evidence(page: Page, code: str | None = None) -> dict[str, object]:
     tab = page.locator("a[href='#tab-profile']")
     surface_supported = tab.count() == 1
     payload = b""
-    if surface_supported:
-        page.wait_for_function(
-            """() => {
-                const element = document.querySelector("#profile-tab");
-                return element && element.style.cursor === "pointer";
-            }""",
-            timeout=60_000,
-        )
-        tab.click()
-        profile = page.locator("#profile pre")
-        if profile.count() == 1:
-            profile.wait_for(state="visible", timeout=60_000)
-            payload = profile.inner_text().encode("utf-8")
+    if code is not None:
+        from .archive import classify_performance_profile
+
+        if classify_performance_profile(code)["status"] == "missing_at_source":
+            return {
+                "performance_profile": payload,
+                "performance_profile_surface_supported": surface_supported,
+            }
+    if surface_supported or code is not None:
+        from playwright.sync_api import TimeoutError as PanelTimeout
+
+        try:
+            page.wait_for_function(
+                """() => {
+                    const element = document.querySelector("#profile-tab");
+                    return element && element.style.cursor === "pointer";
+                }""",
+                timeout=60_000,
+            )
+            surface_supported = True
+            tab.click()
+            profile = page.locator("#profile pre")
+            if code is not None or profile.count() == 1:
+                profile.wait_for(state="visible", timeout=60_000)
+                payload = profile.inner_text().encode("utf-8")
+        except PanelTimeout:
+            if code is None:
+                raise
+            # Classify missing surfaces separately from empty diagnostics.
+            surface_supported = True if surface_supported or tab.count() == 1 else None
     return {
         "performance_profile": payload,
         "performance_profile_surface_supported": surface_supported,
@@ -548,6 +724,15 @@ def official_summary_csv(payload: bytes) -> bytes:
     return payload
 
 
+def backtest_log_capped(response):
+    return isinstance(response, dict) and response.get("code") in (403, "403")
+
+
+def backtest_log_terminal(data):
+    return (isinstance(data, dict) and data.get("logArr") == []
+            and (data.get("max") is True or data.get("state") in (2, 3, "2", "3")))
+
+
 def fetch_backtest_browser_evidence(page: Page, target_url: str) -> dict[str, object]:
     code,source_response=read_backtest_source(page,target_url)
     log_id = str(page.locator("#export-log-button").get_attribute("backtestid") or "")
@@ -574,7 +759,9 @@ def fetch_backtest_browser_evidence(page: Page, target_url: str) -> dict[str, ob
                 raw_pages=raw_log_pages,
             )
         response = result.get("value")
-        if not isinstance(response, dict) or response.get("code") in {403, "403"}:
+        if not isinstance(response, dict):
+            raise FreeLogIncomplete("backtest log response is invalid")
+        if backtest_log_capped(response):
             raw_log_pages.append(
                 {
                     "offset": offset,
@@ -598,10 +785,7 @@ def fetch_backtest_browser_evidence(page: Page, target_url: str) -> dict[str, ob
             {"offset": offset + index, "text": str(line)}
             for index, line in enumerate(data["logArr"])
         ]
-        terminal = not rows and (
-            data.get("max") is True or data.get("state") in {2, 3, "2", "3"}
-        )
-        return {"rows": rows, "end": terminal}
+        return {"rows": rows, "end": backtest_log_terminal(data)}
 
     logs, log_status, normal_log_error = collect_backtest_logs(fetch_log_page)
     log_bytes = (
@@ -611,7 +795,7 @@ def fetch_backtest_browser_evidence(page: Page, target_url: str) -> dict[str, ob
         + ("\n" if logs else "")
     ).encode("utf-8")
 
-    performance = _performance_profile_evidence(page)
+    performance = _performance_profile_evidence(page, code)
 
     with TemporaryDirectory(prefix="joinquant-summary-") as directory:
         destination = Path(directory) / "official-summary.xls"

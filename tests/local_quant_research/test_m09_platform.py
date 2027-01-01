@@ -31,20 +31,40 @@ class Host:
         self.app = runpy.run_path(str(root/"m09_joinquant.py"), init_globals=self.api)
         import uuid
         key = "jq93"+uuid.uuid4().hex
-        self.files = {key+".jsonl":"",key+"live.jsonl":""}
+        compile_path = "jq93"+uuid.uuid4().hex+".jsonl"
+        self.files = {key+".jsonl":"",key+"live.jsonl":"",compile_path:""}
         def write(path,text,append):
             assert append
             self.files[path] += text
-        self.app["initialize"].__globals__.update(JQ_AUTO_AUDIT_PATH=key+".jsonl",
+        self.app["initialize"].__globals__.update(JQ_AUTO_AUDIT_PATH=key+".jsonl", JQ_COMPILE_LOG=compile_path,
             JQ_LIVE_LOG=key+"live.jsonl", JQ_LIVE_OWNER="offline", read_file=self.files.__getitem__,
             write_file=write)
-        self.app["initialize"].__globals__["update_events"] = lambda day: []  # legacy injected events
+        # Account/calendar component fixtures have neither a platform cash ledger
+        # nor native tables. Full decision checks use Platform and actual products.
+        env=self.app["initialize"].__globals__
+        def component_events(day):
+            # Component cases supply their own splits and dividends before prepare.
+            self.g.event_inputs=(env["DIVIDENDS"],env["SPLIT_ANNOUNCEMENTS"])
+            self.g.effective_splits=env["SPLITS"]
+            return []
+        env.update(decide_events=component_events,check_clock=lambda *args:None,
+                   verify_decision=lambda context:None,save_decision=lambda:None,
+                   recheck_conflict=lambda day,code:None,compare_equity=lambda *a:None)
         self.codes = self.app["m09"].SYMBOLS
         self.frame = pd.DataFrame([dict(time=d, code=s, open=10., close=10., pre_close=10.,
                                         paused=0, high_limit=11., low_limit=9.)
                                    for d in self.dates for s in self.codes])
         self.app["initialize"].__globals__["enable_profile"]=lambda:pytest.fail("simulation profiling")
+        self.start_experiment()
+
+    def start_experiment(self):
+        # A different scenario starts with fresh platform state. A restart keeps g.
+        env=self.app["initialize"].__globals__
+        vars(self.g).clear()
         self.app["initialize"](self.context)
+        self.g.event_inputs=(env["DIVIDENDS"],env["SPLIT_ANNOUNCEMENTS"])
+        self.g.equity_ready=None
+        self.g.table_seal=env["table_version"]()
 
     def prepare(self, start):
         day = max(d for d in self.g.calendar if d < start)
@@ -583,7 +603,7 @@ def test_archive_replay(repo_root, monkeypatch):
     from scripts.joinquant_sync.shared_log import replay
     raw = h.files[h.g.audit_path].encode()
     code = (repo_root/"joinquant/strategies/strategy-004/research/m09_joinquant.py").read_text(encoding="utf8")
-    writer = detect_attribution_writer(code.replace("jq93UNSET.jsonl",h.g.audit_path))
+    writer = detect_attribution_writer(code.replace("jq93UNSET.jsonl",h.g.audit_path).replace("jq93COMPILEUNSET.jsonl",h.app["initialize"].__globals__["JQ_COMPILE_LOG"]))
     tables = replay(raw, writer, "2025-12-29", day, dict(total_value=100.,cash=12.))
     assert len(tables["balances"]) == len(tables["results"]) == 2
     assert len(tables["orders"]) == len(h.orders)
@@ -618,7 +638,7 @@ def test_archive_limits(repo_root,monkeypatch):
     first.prepare("2025-12-30")
     api = first.callbacks["open"].__globals__
     source = (repo_root/"joinquant/strategies/strategy-004/research/m09_joinquant.py").read_text(encoding="utf8")
-    for name in ("JQ_AUTO_AUDIT_PATH","JQ_LIVE_LOG","JQ_LIVE_OWNER","JQ_ORIGINAL_START"):
+    for name in ("JQ_AUTO_AUDIT_PATH","JQ_COMPILE_LOG","JQ_LIVE_LOG","JQ_LIVE_OWNER","JQ_ORIGINAL_START"):
         import re
         source = re.sub("^"+name+" = .*",name+" = "+repr(api[name]),source,flags=re.M)
     writer = detect_simulation_attribution_writer([dict(code=source,add_time="2025-12-29")],
@@ -643,10 +663,17 @@ def test_archive_limits(repo_root,monkeypatch):
         shared_log.restore_daily("".join(json.dumps(x)+"\n" for x in bad).encode())
     old = h.files[h.g.audit_path]
     h.app["initialize"].__globals__["enable_profile"] = lambda: None
+    with pytest.raises(ValueError,match="重启权益来源不符"):
+        h.app["initialize"](h.context)
+    # Cold start with a fresh state must also refuse the occupied path.
+    path=h.g.audit_path
+    h.g=h.app["initialize"].__globals__["g"]=NS()
+    h.files["equity004.json"]=(repo_root/"joinquant/strategies/strategy-004/research/equity004.json").read_bytes()
     h.app["initialize"](h.context)
-    with pytest.raises(ValueError):
+    h.app["initialize"].__globals__["public_events"]=lambda day:[]
+    with pytest.raises(ValueError,match="log|boundary"):
         h.prepare("2025-12-30")
-    assert h.files[h.g.audit_path] == old
+    assert h.files[path] == old
 
 @pytest.mark.parametrize("live",[False,True])
 def test_replay_partial(repo_root,monkeypatch,tmp_path,live):
@@ -685,7 +712,7 @@ def archive_and_query(repo_root,tmp_path,h,raw,days,live=False,legacy=False,miss
     import json
     from scripts.joinquant_sync import shared_log, archive, sync_pipeline, query
     start,day=days[0],days[-1]
-    code=(repo_root/"joinquant/strategies/strategy-004/research/m09_joinquant.py").read_text(encoding="utf8").replace("jq93UNSET.jsonl",h.g.audit_path)
+    code=(repo_root/"joinquant/strategies/strategy-004/research/m09_joinquant.py").read_text(encoding="utf8").replace("jq93UNSET.jsonl",h.g.audit_path).replace("jq93COMPILEUNSET.jsonl",h.app["initialize"].__globals__["JQ_COMPILE_LOG"])
     if prepared:
         code=prepared["form"]["code"]
     target=dict(status="done",page_ordinal="1",detail_url="https://www.joinquant.com/algorithm/backtest/detail?backtestId=offline",date_range=start+" "+day,fence=dict(before_sha256="a"*64,after_sha256="a"*64),collection_fence=dict(collection_before_sha256="b"*64,collection_after_sha256="b"*64))
@@ -721,7 +748,7 @@ def archive_and_query(repo_root,tmp_path,h,raw,days,live=False,legacy=False,miss
     if live:
         import re
         api=h.callbacks["open"].__globals__
-        for name in ("JQ_AUTO_AUDIT_PATH","JQ_LIVE_LOG","JQ_LIVE_OWNER","JQ_ORIGINAL_START"):
+        for name in ("JQ_AUTO_AUDIT_PATH","JQ_COMPILE_LOG","JQ_LIVE_LOG","JQ_LIVE_OWNER","JQ_ORIGINAL_START"):
             code=re.sub("^"+name+" = .*",name+" = "+repr(api[name]),code,flags=re.M)
         versions=[dict(code=code,add_time=start,history_ordinal=1,source_backtest_id="offline")]
         writer=archive.detect_simulation_attribution_writer(versions,current_code=code,start_date=start,owner="offline")
@@ -797,19 +824,34 @@ def test_history_delivery(repo_root,monkeypatch,switch,expected,mode):
     from scripts.joinquant_sync.shared_log import restore_daily
     h=Host(repo_root,monkeypatch)
     h.context.run_params.type=mode
-    if mode=="unknown":
-        expected=0
+
     sent=[]
     api=h.callbacks["open"].__globals__
     api.update(BACKTEST_NOTIFY=switch,FeishuRelayTools=NS(report_signal_plan=lambda x:sent.append(x) or len(sent)>1))
+    if mode=="unknown":
+        with pytest.raises(ValueError, match="run type"):
+            h.prepare("2025-12-30")
+            h.call("2025-12-29","15:40")
+        assert not any(h.files.values())
+        return
     h.prepare("2025-12-30")
     h.call("2025-12-29","15:40")
+    key = "JQ_COMPILE_LOG" if mode=="simple_backtest" else "JQ_AUTO_AUDIT_PATH"
+    assert h.g.audit_path == api[key]
+    assert all(not data for path,data in h.files.items() if path != api[key])
     h.call("2025-12-30","open")
     h.orders[1].filled=0
     for time in ("15:30","15:40","15:40"):
         h.call("2025-12-30",time)
-    h.context.portfolio=NS(total_value=100.,cash=12.)
+    h.context.portfolio=NS(total_value=100.,cash=12.,starting_cash=1000.)
+    h.context.run_params=NS(type=mode,start_date="2025-12-29",end_date="2025-12-30",frequency="day")
     api["on_strategy_end"](h.context)
+    if mode=="simple_backtest":
+        import json
+        perf = json.loads(h.files[h.g.audit_path].splitlines()[-1])["performance"]
+        assert perf["seconds"] > 0 and perf["timings"]["day_write"][0] > 0
+        assert "compile-complete "+h.g.audit_path in h.logs
+        assert perf["settings"]["capital"] == "1000"
     records=[e["payload"] for e in restore_daily(h.files[h.g.audit_path].encode())["events"] if e["event"]=="notice"]
     assert len(sent)==expected+bool(expected)
     assert [e["content"]["text"] for e in records if e["status"] in ("failed","sent")]==[m["text"] for m in sent]
@@ -1173,3 +1215,22 @@ def test_live_cutoff(repo_root,monkeypatch,minute,known):
     h.dates=pd.DatetimeIndex(["2026-12-31","2027-01-04"])
     api["refresh_calendar"](h.g.book,"2026-12-31")
     assert h.g.next_day==known
+
+
+def test_partial_compile_identity(repo_root, monkeypatch):
+    import json
+    from scripts.joinquant_sync.shared_log import check_rows
+    h=Host(repo_root,monkeypatch)
+    h.context.run_params.type="simple_backtest"
+    h.prepare("2025-12-30")
+    api=h.callbacks["open"].__globals__
+    writer=dict(path=h.g.audit_path,shared={name:api[name] for name in
+        ("JQ_COMPILE_LOG","JQ_NATIVE_AUDIT","JQ_LIBRARY_SHA","JQ_LOG_RELEASE")})
+    head=h.files[h.g.audit_path].splitlines(keepends=True)[0].encode()
+    row=json.loads(head)
+    conflict=dict(row,token=row["audit_token"],audit_token="foreign")
+    with pytest.raises(ValueError,match="identity"):
+        check_rows((json.dumps(conflict)+"\n").encode(),writer,"2025-12-29",partial_compile=True)
+    assert check_rows(head,writer,"2025-12-29",partial_compile=True)=="2025-12-29"
+    with pytest.raises(ValueError):
+        check_rows(head,writer,"2025-12-29")

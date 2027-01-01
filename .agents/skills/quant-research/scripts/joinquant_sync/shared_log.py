@@ -16,7 +16,7 @@ DIRECT_EDITS = {
 }
 
 
-NATIVE_VERSIONS = ("M09/3", "M09/4", "M09/5")
+NATIVE_VERSIONS = ("M09/3", "M09/4", "M09/5", "cash/1")
 
 
 def sha(data):
@@ -106,7 +106,7 @@ def bind(writer, history, current, start, owner):
     }
 
 
-def check_rows(raw, writer, start):
+def check_rows(raw, writer, start, *, partial_compile=False):
     meta = writer.get("shared")
     if not meta:
         return start
@@ -119,8 +119,14 @@ def check_rows(raw, writer, start):
         prefix = b"".join(lines[:n])
         if len(prefix) != meta["JQ_FIXED_BYTES"] or sha(prefix) != meta["JQ_FIXED_SHA"]:
             raise ValueError("migrated prefix changed")
+    compile_path = meta.get("JQ_COMPILE_LOG")
+    compiling = not live and compile_path and writer["path"] == compile_path
     for i, line in enumerate(lines[n:]):
         row = json.loads(line)
+        if compiling and isinstance(row,dict):
+            token = compile_path[:-6]
+            if row.get("audit_token") != token or row.get("token",token) != token:
+                raise ValueError("compile log identity mismatch")
         if (
             not isinstance(row, dict)
             or row.get("library_sha256") != meta["JQ_LIBRARY_SHA"]
@@ -142,13 +148,26 @@ def check_rows(raw, writer, start):
                 ):
                     raise ValueError("missing first activation")
                 start = day
+    if partial_compile and (not compiling
+                            or any(json.loads(line).get("event")=="run_end" for line in lines)):
+        raise ValueError("invalid partial compile")
+    if not live and meta.get("JQ_COMPILE_LOG"):
+        expected = "simple_backtest" if writer["path"] == meta["JQ_COMPILE_LOG"] else "full_backtest"
+        boundaries = lines[:1] if partial_compile else (lines[0], lines[-1])
+        if any(json.loads(line).get("run_type") != expected for line in boundaries):
+            raise ValueError("wrong execution type")
     if meta.get("JQ_NATIVE_AUDIT") in NATIVE_VERSIONS:
         if json.loads(lines[0]).get("schema") != meta["JQ_NATIVE_AUDIT"]:
             raise ValueError("wrong native audit version")
         if live and json.loads(lines[0]).get("owner")!=writer.get("owner"):
             raise ValueError("simulation identity mismatch")
+        if partial_compile and len(lines)==1:
+            # Failure before the first daily batch has no ledger to reconstruct.
+            if json.loads(lines[0]).get("event") != "run_start":
+                raise ValueError("missing compile start")
+            return start
         try:
-            restore_daily(raw, active=live)
+            restore_daily(raw, active=live or partial_compile)
         except (TypeError, KeyError, IndexError, ZeroDivisionError) as exc:
             raise ValueError("invalid strategy data") from exc
     return start
@@ -205,11 +224,20 @@ def checked_rates(account, day, start):
 
 
 def restore_daily(raw, active=False):
+    # The command and research modules import this file under two package names.
+    from scripts.joinquant_sync.run_cache import restore
+    return restore(raw, active, _restore_daily)
+
+
+def _restore_daily(raw, active=False):
     rows = [json.loads(x) for x in raw.splitlines()]
     first, last = rows[0], rows[-1]
     running = active and last["event"] != "run_end"
     if first.get("schema") not in NATIVE_VERSIONS or (not running and last["event"] != "run_end") or not raw.endswith(b"\n"):
         raise ValueError("incomplete daily log")
+    if first["schema"] == "cash/1":
+        from .cash_log import restore
+        return restore(rows, running)
     cfg = json.loads(first["config_json"])
     codes = cfg["universe"]
     initial = cfg["parameters"]["Own"]

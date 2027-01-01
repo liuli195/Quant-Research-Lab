@@ -19,7 +19,11 @@ HTML = """<!doctype html><meta charset="utf-8">
 <input id="startTime"><input id="endTime"><input id="daily_backtest_capital_base_box">
 <input type="hidden" id="frequency"><div id="edit-pyVersion"><select><option value="3">Python3</option></select></div>
 <div class="run-time-popover-html">今日已运行时长：0.25分钟 免费可用时长：60分钟</div>
-<button id="algo-save-button">保存</button><a id="full-backtest-button"><div id="daily-new-backtest-button">运行回测</div></a>
+<button id="algo-save-button"><span class="button-label">
+<span>保 存</span><span hidden>保存中</span><span hidden>已保存</span>
+</span></button>
+<button id="compile-button">编译运行</button><div id="daily-errors-tab"></div>
+<div id="daily-logs-tab"></div><button hidden id="cancel-daily-backtest-button">取消</button><a id="full-backtest-button"><div id="daily-new-backtest-button">运行回测</div></a>
 <div id="jobs"></div><a id="download" download="sample.zip">下载</a></main>
 <script>
 const el=id=>document.getElementById(id);
@@ -47,8 +51,28 @@ function values(){
    capital:el("daily_backtest_capital_base_box").value,frequency:el("frequency").value,py_version:document.querySelector("#edit-pyVersion select").value}}
 }
 el("algo-save-button").onclick=async()=>{
-  await saveFixture(values());
-  el("algo-save-button").textContent="已保存";
+  const button=el("algo-save-button");
+  const labels=button.querySelectorAll(".button-label > span");
+  labels[0].hidden=true;
+  labels[1].hidden=false;
+  const r=await fetch("/algorithm/index/save",{method:"POST",body:JSON.stringify(values())});
+  const result=await r.json();
+  if(result.dialog) {
+    const popup=document.createElement("div");
+    popup.className="modal";popup.textContent="保存异常";document.body.append(popup);
+    if(!result.flash) await new Promise(resolve=>setTimeout(resolve,450));
+    popup.remove();
+  }
+  if(result.delay) await new Promise(resolve=>setTimeout(resolve,result.delay));
+  if(!result.stuck){
+    labels[1].hidden=true;
+    if(result.badLabel) labels[2].textContent="失败，之前已保存";
+    labels[2].hidden=false;
+  }
+};
+el("compile-button").onclick=()=>{
+  el("cancel-daily-backtest-button").hidden=false;
+  setTimeout(()=>{el("cancel-daily-backtest-button").hidden=true;},550);
 };
 el("full-backtest-button").onclick=async()=>{
   const id=await startFixture(values());
@@ -98,6 +122,19 @@ def fixture(state, fault, log, stats):
 
     def render(route):
         url = route.request.url
+        if url == ORIGIN + "/algorithm/index/save" and route.request.method == "POST":
+            stats["intercepted"] += 1
+            if fault == "save-reject":
+                route.fulfill(json=dict(code="10001",status="1"))
+                return
+            save(route.request.post_data_json)
+            if fault == "save-lost":
+                route.abort()
+                return
+            route.fulfill(json=dict(code="00000",status="0",delay=750 if fault=="save-lag" else 0,
+                                    stuck=fault=="save-stuck",dialog=fault in ("save-dialog","save-flash"),
+                                    flash=fault=="save-flash",badLabel=fault=="save-label"))
+            return
         if not (
             url == ORIGIN + EDITOR
             or url == ORIGIN + "/login"
@@ -126,12 +163,18 @@ def fixture(state, fault, log, stats):
         if DETAIL in url:
             jobs = [j for j in jobs if url == ORIGIN + DETAIL + j["id"]]
         body = HTML
+        if fault == "save-auto":
+            body += """<script>
+            el("daily_backtest_capital_base_box").addEventListener("input", () => {
+              queueMicrotask(()=>fetch("/algorithm/index/save",{method:"POST",body:JSON.stringify(values())}));
+            },{once:true});
+            </script>"""
         if fault == "account":
             body = body.replace(ACCOUNT, "other")
         if fault == "simulation":
             body = body.replace('data-kind="backtest"', 'data-kind="simulation"')
         if fault == "quota":
-            body = body.replace("0.25分钟", "59.9分钟")
+            body = body.replace("0.25分钟", "60分钟")
         if fault == "no-quota":
             body = body.replace("免费可用时长", "未知")
         if fault == "fee":
@@ -161,7 +204,6 @@ def fixture(state, fault, log, stats):
             context.route("**/*", render)
             page = context.new_page()
             page.set_default_timeout(1800)
-            page.expose_function("saveFixture", save)
             page.expose_function("startFixture", start)
             page.goto(ORIGIN + ("/login" if fault == "login" else EDITOR))
             yield page

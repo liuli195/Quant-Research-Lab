@@ -965,3 +965,75 @@ def test_summary_rejects_encrypted_or_oversized(offset, value):
     data[index:index + width] = value.to_bytes(width, "little")
     with pytest.raises(TargetDiscoveryError):
         official_summary_csv(bytes(data))
+
+
+def test_backtest_profile_switch():
+    from scripts.joinquant_sync.browser import _performance_profile_evidence
+
+    class Panel:
+        ready = False
+        clicked = False
+
+        def locator(self, name):
+            return self
+
+        def count(self):
+            return int(self.ready or self.present)
+
+        def wait_for_function(self, script, timeout):
+            self.ready = True
+
+        def click(self):
+            assert self.ready
+            self.clicked = True
+
+        def wait_for(self, state, timeout):
+            assert self.clicked and state == "visible"
+            self.loaded = True
+
+        def inner_text(self):
+            assert self.loaded
+            return "Timer unit: 1"
+
+    panel = Panel()
+    panel.present = True
+    assert not _performance_profile_evidence(panel, "pass")["performance_profile"]
+    assert not panel.ready and not panel.clicked
+    panel.present = False
+    assert _performance_profile_evidence(panel, "enable_profile()")["performance_profile"] == b"Timer unit: 1"
+
+
+@pytest.mark.parametrize("exists", [False, True])
+def test_optional_profile_timeout(exists):
+    from playwright.sync_api import TimeoutError as PanelTimeout
+    from scripts.joinquant_sync.archive import classify_performance_profile
+    from scripts.joinquant_sync.browser import _performance_profile_evidence
+
+    class TimeoutPage:
+        def locator(self, name):
+            return self
+
+        def count(self):
+            return int(exists)
+
+        def wait_for_function(self, *args, **kwargs):
+            if not exists:
+                raise PanelTimeout("missing tab")
+
+        def click(self):
+            pass
+
+        def wait_for(self, **kwargs):
+            raise PanelTimeout("missing body")
+
+    code = "enable_profile()"
+    info = _performance_profile_evidence(TimeoutPage(), code)
+    result = classify_performance_profile(
+        code, payload=info["performance_profile"],
+        surface_supported=info["performance_profile_surface_supported"],
+    )
+    from scripts.joinquant_sync.archive import evaluate_gate
+
+    assert info["performance_profile_surface_supported"] is (True if exists else None)
+    assert result["status"] == "failed"
+    assert evaluate_gate({"performance_profile": result})["status"] == "fail"

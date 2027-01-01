@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import time
+COMMAND_START = time.time()
+
 import argparse
 import hashlib
 import json
 import os
-import time
 import sys
 
 from pathlib import Path
@@ -76,7 +78,11 @@ def build_parser() -> argparse.ArgumentParser:
     for operation in ("cleanup-preview","cleanup-execute"):
         item=commands.add_parser(operation)
         item.add_argument("--object",required=True)
+        item.add_argument("--execution",type=Path)
+        item.add_argument("--export",help="exact archive_sync export path")
+        item.add_argument("--action",choices=("trash","restore","purge","clean"))
         if operation=="cleanup-execute":
+            item.add_argument("--exclusive",action="store_true")
             item.add_argument("--confirm",required=True)
     auth = commands.add_parser("auth")
     auth.add_argument("--profile")
@@ -157,6 +163,7 @@ def _run_auth(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    started = COMMAND_START if __name__ == "__main__" else time.time()
     parser = build_parser()
     try:
         args = parser.parse_args(argv)
@@ -170,6 +177,7 @@ def main(argv: list[str] | None = None) -> int:
         return backup.run(args)
     if args.command == "backtest":
         from joinquant_sync.trial import run
+        args.started = started
         return run(args, lambda: _profile_path(None))
     if args.command == "offline":
         from joinquant_sync.rehearsal import execute
@@ -245,7 +253,7 @@ def main(argv: list[str] | None = None) -> int:
                     args.strategy,
                     args.target,
                     attribution_path=args.attribution_path,
-                    **({"execution":args.execution} if args.execution else {}),
+                    **({"execution":args.execution, "slot_profile":_profile_path(None)} if args.execution else {}),
                 )
         except AuthRequired:
             print(json.dumps({"status": "auth_required"}))

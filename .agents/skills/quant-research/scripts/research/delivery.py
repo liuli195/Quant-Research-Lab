@@ -416,6 +416,8 @@ def _build(source, out, config, snapshot, proof):
         refs = list(references(original["code"])) + list(references(original["datasets"]))
         if proof and "history" in proof:
             refs.append(original["research_response"])
+            if original["gate"]["exceptions"] == ["performance_profile:missing_at_source"]:
+                refs.append(dict(original["code"]["params"], path="params.json"))
         for item in refs:
             path = safe(source, item["path"])
             if sha(path) != item["sha256"]:

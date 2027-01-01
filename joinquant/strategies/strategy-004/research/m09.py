@@ -656,10 +656,331 @@ def cash_need(book, prices, needed):
     return total
 
 
+class LinearDomain:
+    """Necessary inequalities on a Cartesian product of local alternatives.
+
+    Columns are independent decisions. Each option is a list of vertices
+    bounding its attainable resource vectors. A row must sum to >= 0.
+    """
+    # Integer certificates use 1/100000 yuan. Round contributions up
+    # and consumption down, including an extra unit for the conversion.
+    # Signed row coefficients multiply nonnegative integer lot counts.
+    @staticmethod
+    def outward(x):
+        n,d = (x,1) if type(x)==int else float(x).as_integer_ratio()
+        return n*100000//d+1
+
+    def __init__(self, balances):
+        self.balances = [None if v==float("inf") else self.outward(v) for v in balances]
+
+    @staticmethod
+    def project(rows, columns):
+        # Nonnegative combinations eliminating a shared continuous variable.
+        result = list(rows)
+        for col in columns:
+            for a in rows:
+                x = dot(a,col)
+                if x <= 0:
+                    continue
+                for b in rows:
+                    y = dot(b,col)
+                    if y < 0:
+                        row = tuple(u*(-y/x)+v for u,v in zip(a,b))
+                        if row not in result:
+                            result.append(row)
+        return result
+
+    @staticmethod
+    def tighten(upper, constraints, epsilon, proof=None, cache=None):
+        # Integer domain propagation for dot(row, lots) <= limit.
+        exact = []
+        for row,limit in constraints:
+            key = tuple(row)
+            if cache is not None and key in cache:
+                coef = cache[key]
+            else:
+                coef = [-LinearDomain.outward(-a) if a else 0 for a in row]
+                if cache is not None:
+                    cache[key] = coef
+            exact.append((coef,LinearDomain.outward(limit+epsilon)))
+        lower = [0]*len(upper)
+        changed = True
+        while changed:
+            changed = False
+            for k,(row,limit) in enumerate(exact):
+                slack = limit-sum(a*(lower[i] if a>0 else upper[i])
+                                          for i,a in enumerate(row))
+                if slack < 0:
+                    if proof is not None:
+                        proof.append(("conflict",k,tuple(lower),tuple(upper)))
+                    return False
+                for i,a in enumerate(row):
+                    if not a or lower[i]==upper[i]:
+                        continue
+                    distance = slack//abs(a)
+                    if distance < upper[i]-lower[i]:
+                        if a>0:
+                            upper[i] = lower[i]+distance
+                        else:
+                            lower[i] = upper[i]-distance
+                        changed = True
+                        if proof is not None:
+                            proof.append(("bound",k,i,lower[i],upper[i]))
+        return True
+
+    def feasible(self, domains, proof=None):
+        # Repeated support filtering. A deleted option has no possible
+        # completion even if all other variables independently do their best.
+        if all(len(group)==1 for group in domains):
+            for k,values in enumerate(zip(*(group[0] for group in domains))):
+                balance = self.balances[k]
+                if balance is not None and balance+sum(values)<0:
+                    if proof is not None:
+                        proof.append((k,-1,-1,balance+sum(values)))
+                    return False
+            return True
+        live = [list(range(len(options))) for options in domains]
+        changed = True
+        while changed:
+            changed = False
+            for k,balance in enumerate(self.balances):
+                if balance is None:
+                    continue
+                maxima = [max(options[i][k] for i in ids)
+                          for ids,options in zip(live,domains)]
+                total = balance+sum(maxima)
+                if total < 0:
+                    if proof is not None:
+                        proof.append((k,-1,-1,total))
+                    return False
+                for j,ids in enumerate(live):
+                    if len(ids)>1:
+                        for i in ids[:]:
+                            slack = total-maxima[j]+domains[j][i][k]
+                            if slack < 0:
+                                ids.remove(i)
+                                changed = True
+                                if proof is not None:
+                                    proof.append((k,j,i,slack))
+        return True
+
+
+class TradeResources:
+    """Shared relaxation for budget and sale intervals. Amounts at raw prices."""
+    def __init__(self, b, bars):
+        self.b = b
+        self.slices = {}
+        self.integer_rules = {}
+        self.pattern_checks = 0
+        self.trace = None
+        self.limits = []
+        cfg = b.cfg
+        self.bars = bars
+        self.prices = [row[0] for row in bars]
+        self.units = [p*q for p,q in zip(self.prices,cfg.lots)]
+        self.debt = [sum(x[1]+x[4] for x in b.loans if x[0]==i) for i in range(cfg.n)]
+        self.release = [sum(min(x[1],self.prices[i]*x[2]) for x in b.loans if x[0]==i)
+                        for i in range(cfg.n)]
+        self.rate = [min([min(x[1],self.prices[i]*x[2])/(x[1]+x[4])
+                         for x in b.loans if x[0]==i and x[1]+x[4]>0] or [0.])
+                     for i in range(cfg.n)]
+        self.cash = sum(b.cash)
+        self.limit = max(0.,min(cfg.FacilityLimit,b.ceiling)-b.debt()-sum(b.locked)-b.reserved)
+        self.margin = b.capacity(self.prices,margin_only=True)*cfg.Margin
+        self.bill = float(b.arrears())
+        self.finance = [x["finance"] for x in cfg.items]
+        # Financing one yuan changes wallet, facility, and remaining margin.
+        self.columns = [(1.,-1.,(1-h)/(1+cfg.Slippage)-cfg.Margin)
+                        for h in cfg.haircuts]
+        rows = [(1.,0.,0.),(0.,1.,0.),(0.,0.,1.)]
+        derived = LinearDomain.project(rows,[v for v,ok in zip(self.columns,self.finance) if ok])
+        self.rows = [r for r in derived if r[0] and (r[1] or r[2])]
+        self.gains = [[max(0.,dot(r,v)) if ok else 0.
+                       for v,ok in zip(self.columns,self.finance)] for r in self.rows]
+        # Every purchase prefix consumes principal and the current leg's
+        # slippage and proportional fees. Project its row against cash.
+        prefix = [0.]*cfg.n
+        self.prefixes = []
+        for i in purchase_order(b):
+            if not self.finance[i]:
+                continue
+            prefix[i] = 1.+cfg.Slippage/(1+cfg.Slippage)+cfg.Commission+extra_rate(i,False,cfg)
+            self.prefixes.append(([x*unit*(1+cfg.Slippage) for x,unit in zip(prefix,self.units)],self.limit))
+            row = LinearDomain.project(rows[:2], [(1.,-prefix[i],0.)])[-1]
+            self.rows.append(row)
+            self.gains.append([max(0.,row[0]-a) if ok else 0.
+                               for a,ok in zip(prefix,self.finance)])
+            prefix[i] = 1.
+        # Bound roundoff before quantization, including cancellation.
+        # Charge 256 elementary binary64 operations per instrument/loan,
+        # with 64x allowance for projected coefficients (margin <=10).
+        # Scale by gross flows, not the much smaller net cash result.
+        ops = 256*(cfg.n+len(b.loans)+1)
+        error = ops*2.**-52
+        gross = (1.+abs(self.cash)+sum(p*q for p,q in zip(self.prices,b.quantity()))
+                 +abs(self.margin)+self.limit+sum(self.debt)+sum(map(abs,b.paid))
+                 +sum(map(abs,b.due))+sum(map(abs,b.interest))+cfg.n*cfg.Minimum)
+        self.buffer = .00001+64.*gross*error/(1.-error)
+        self.max_draw = []
+        for i,unit in enumerate(self.units):
+            value = unit*(1+cfg.Slippage)
+            allowed = min(self.limit,b.available_for(i))
+            self.max_draw.append(affordable_lots(value,allowed+self.buffer,float("inf"),
+                                                  i,cfg,True,unit*cfg.Slippage)*value
+                                 if self.finance[i] else 0.)
+        self.ordinary = b.cash[0]+sum(p*q*h for p,q,h in zip(self.prices,b.pos[0],cfg.haircuts))
+
+    def compatible(self, interval, group):
+        low,high,memo = interval
+        if group not in memo:
+            self.pattern_checks += 1
+            b = self.b
+            sales = []
+            for j,unit in enumerate(self.units):
+                left = 0 if restriction(self.bars[j],low[j]) else low[j]
+                right = 0 if restriction(self.bars[j],high[j]) else high[j]
+                required = max(0,-right)*unit
+                maximum = max(0,-left)*unit
+                ordinary = b.pos[0][j]*self.prices[j]
+                for o in (ORDINARY,CREDIT):
+                    if (j,o) in group:
+                        required += unit
+                        maximum += b.pos[o][j]*self.prices[j]
+                sales.append([required,maximum,ordinary])
+            steps = [] if self.trace is not None else None
+            memo[group] = self.possible(low,high,sales,steps)
+            if not memo[group] and self.trace is not None:
+                self.trace.append(("pattern",low,high,group,steps))
+        return memo[group]
+
+    def accepts(self, orders):
+        if not self.limits:
+            return True
+        lots = [0]*self.b.cfg.n
+        for order in orders:
+            if order["method"]=="finance":
+                j = order["j"]
+                lots[j] += order["qty"]//self.b.cfg.lots[j]
+        return all(sum(a*x for a,x in zip(row,lots))<=cap for row,cap in self.limits)
+
+    def possible(self, low, high, sales=None, proof=None, single=False):
+        # Amount variables per security: sale x, purchase y, financing f.
+        # y - x = net target, 0 <= f <= (1+slip)y. A lower purchase
+        # dominates larger purchases in the projected funding rows.
+        b,cfg = self.b,self.b.cfg
+        slip = cfg.Slippage
+        buy,sell = 1+slip,1-slip
+        levels,integral = [],[]
+        upper = []
+        minimum = []
+        outstanding = maximum_bill = self.bill
+        for j,unit in enumerate(self.units):
+            p = self.prices[j]
+            h = cfg.haircuts[j]
+            left = 0 if restriction(self.bars[j],low[j]) else low[j]*unit
+            right = 0 if restriction(self.bars[j],high[j]) else high[j]*unit
+            if sales is None:
+                bottom = max(0.,-right)
+                top = max(0.,-left)
+                if self.finance[j] and not self.bars[j][2] and self.bars[j][4]<p<self.bars[j][3]:
+                    top = p*(b.pos[0][j]+b.pos[1][j])
+                ordinary = p*b.pos[0][j]
+            else:
+                bottom,top,ordinary = sales[j]
+            debt = self.debt[j]+outstanding
+            bill = maximum_bill
+            credit = max(0.,bottom-ordinary)*sell
+            maximum_bill = max(0.,bill-max(0.,credit-charge(j,credit,True,cfg)))
+            outstanding = max(0.,outstanding-top*sell)
+            # A local resource envelope depends only on this security
+            # and the incoming bill range, not the other branching choices.
+            key = j,bottom,top,ordinary,left,debt,bill
+            cap = self.max_draw[j]
+            minimum.append(max(0,int(round((bottom+left)/unit))))
+            upper.append(int((min(cap/buy, max(0.,top+right))+self.buffer)/unit))
+            if key in self.slices:
+                levels.append(self.slices[key][0])
+                integral.append(self.slices[key][1])
+                continue
+            # Split at the two ledger kinks: buy starts and credit
+            # proceeds exceed outstanding principal plus interest.
+            cuts = [bottom,top]
+            if bottom < ordinary < top:
+                cuts.append(ordinary)
+            if bottom < -left < top:
+                cuts.append(-left)
+            if debt and bottom < ordinary+debt/sell < top:
+                cuts.append(ordinary+debt/sell)
+            edge = cap/buy-left
+            if bottom < edge < top:
+                cuts.append(edge)
+            cuts.sort()
+            options = []
+            for a,z in zip(cuts,cuts[1:]):
+                if a==z and bottom!=top:
+                    continue
+                # Fees and repayments are nondecreasing within a leg.
+                fee = charge(j,a*sell,True,cfg) if a else 0.
+                cost = charge(j,(a+left)*buy,False,cfg) if a+left>self.buffer else 0.
+                net = max(0.,(a-ordinary)*sell-fee)
+                principal_paid = min(self.debt[j],max(0.,net-bill))
+                remaining = max(0.,p*b.pos[1][j]-max(0.,a-ordinary))
+                loss = max(principal_paid*self.rate[j],self.release[j]-
+                           min(remaining,self.debt[j]-principal_paid))
+                bounds = []
+                for x in (a,z):
+                    y = max(0.,left+x)
+                    # Upper envelope of proceeds after servicing this debt.
+                    proceeds = max(min(ordinary,x)*sell,x*sell-fee-debt) if debt else x*sell-fee
+                    cash = proceeds-y*buy-cost
+                    margin = x*sell-fee-y*buy-cost+h*(y-x)-(1-h)*loss
+                    initial = proceeds if self.finance[j] else cash
+                    row = [initial,cash,cash+min(cap,y*buy),margin]
+                    for (u,v,w),gain in zip(self.rows,self.gains):
+                        row.append(u*cash+w*margin+gain[j]*min(cap,y*buy))
+                    bounds.append(row)
+                options.append(tuple(max(x,y) for x,y in zip(*bounds)))
+            integral.append([tuple(LinearDomain.outward(v) for v in option) for option in options])
+            self.slices[key] = options,integral[-1]
+            levels.append(options)
+        # No financing requires only the two wallet checks. A positive
+        # financing leg must also satisfy both borrowing limits.
+        eps = self.buffer
+        free = self.cash+eps
+        cash = free+sum(max(row[1] for row in group) for group in levels)
+        if cash>=0:
+            return True
+        balances = [free,float('inf'),free,float('inf')]
+        for u,v,w in self.rows:
+            balances.append(u*free+v*self.limit+w*(self.margin+self.ordinary+eps)
+                            if not w or (self.margin and cfg.Margin>=1.) else float('inf'))
+        if not LinearDomain(balances).feasible(integral,proof):
+            return False
+        rules = [([-unit*buy for unit in self.units],cash)]+self.prefixes+self.limits
+        if self.margin:
+            room = self.margin+self.ordinary+sum(max(row[3] for row in group) for group in levels)
+            rules.append(([-col[2]*unit*buy for col,unit in zip(self.columns,self.units)],room))
+        if not LinearDomain.tighten(upper,rules,eps,proof,self.integer_rules):
+            return False
+        if single:
+            # One order per purchase allows either zero or the whole
+            # quantity on credit. Keep both alternatives until disproved.
+            boxes = [[0]*len(upper)]
+            for j,(a,z) in enumerate(zip(minimum,upper)):
+                if a and z>=a:
+                    boxes += [box[:j]+[z]+box[j+1:] for box in boxes]
+            for box in boxes:
+                fixed = [a if z else 0 for a,z in zip(minimum,box)]
+                shifted = [(row,limit-sum(x*y for x,y in zip(row,fixed))) for row,limit in rules]
+                if LinearDomain.tighten([z-a for a,z in zip(fixed,box)],shifted,eps,proof,self.integer_rules):
+                    return True
+            return False
+        return True
+
+
+
 def plan_sales_for_cash(account, book, bars, needed, orders, model):
     """Search integer boxes of additional sales. Only a settled plan can win."""
-    from heapq import heappop, heappush
-    from math import ceil
     cfg = book.cfg
     prices = [row[0] for row in bars]
     required = cash_need(book, prices, needed)
@@ -685,25 +1006,16 @@ def plan_sales_for_cash(account, book, bars, needed, orders, model):
     possible = [(j,o) for j,(p,_,paused,high,low) in enumerate(bars)
                 if not paused and low < p < high and cfg.items[j]["finance"]
                 for o in (ORDINARY,CREDIT) if book.pos[o][j] >= cfg.lots[j]]
-    units = [p*q for p,q in zip(prices,cfg.lots)]
-    nominal = dot(needed, prices)
-    cash = sum(book.cash)
-    gap = required-cash
-    facility = min(book.ceiling,cfg.FacilityLimit)-book.debt()-sum(book.locked)-book.reserved
-    slip = cfg.Slippage
-    bill = float(account.arrears())
-    debts = [sum(x[1]+x[4] for x in book.loans if x[0]==j) for j in range(cfg.n)]
-    original = {(x["j"],x["owner"]):x["amount"] for x in orders}
+    resources = model.resources if model is not None else TradeResources(account,bars)
     buys = {j for j,q in enumerate(needed) if q}
+    debts = resources.debt
+    units = resources.units
+    slip = cfg.Slippage
     best = None
-
-    def proceeds(key, value):
-        j,o = key
-        prior = original.get(key,0.)
-        amount = value*(1-slip)
-        fee = charge(j,amount+prior,True,cfg)
-        return amount-fee+(charge(j,prior,True,cfg) if prior else 0.)
-
+    net_lots = [(needed[j]-sum(mandatory.get((j,o),0) for o in (0,1)))/cfg.lots[j]
+                for j in range(cfg.n)]
+    base = [[prices[j]*sum(mandatory.get((j,o),0) for o in (0,1))]*2+
+            [prices[j]*mandatory.get((j,0),0)] for j in range(cfg.n)]
     def settle(group, counts):
         legs = mandatory.copy()
         quantities = needed[:]
@@ -722,180 +1034,48 @@ def plan_sales_for_cash(account, book, bars, needed, orders, model):
                 return None
             trial.fill(leg)
             result.append(leg)
-        if purchases(trial,prices,quantities,result):
+        if purchases(trial,prices,quantities,result) and resources.accepts(result):
             return result
 
-    # For a credit-only portfolio discount d on a newly financed purchase
-    # saves d/(1+slippage) per borrowed yuan compared with buying for cash.
-    # At each discount threshold r, bound that saving by r*borrowing plus
-    # the excess on every potentially higher-discount purchase.
-    discounts = [1-h for h in cfg.haircuts]
-    rates = [d/(1+slip) if cfg.items[j]["finance"] else 0.
-             for j,d in enumerate(discounts)]
-    room = book.capacity(prices,margin_only=True)*cfg.Margin
-    loss = sum(p*q*d for p,q,d in zip(prices,needed,discounts))
-    # A sale in the ordinary wallet cannot fund the credit wallet. To
-    # reach a lower haircut the wallet first buys the cash-only lots,
-    # then the eligible lots in purchase order (including replacements).
-    # Either this prefix fits, or less than one more lot is left.
-    if (room != 0 and cfg.Margin >= 1 and nominal > cash and
-            (book.cash[ORDINARY] or any(o == ORDINARY for j,o in possible))):
-        h = min(cfg.haircuts[j] for j,q in enumerate(cash_only) if q)
-        residual = book.cash[ORDINARY]
-        prefix = set()
-        for j in purchase_order(book):
-            if cfg.haircuts[j] < h:
-                break
-            prefix.add(j)
-            value = units[j]*(1+slip)
-            residual = max(residual,value+charge(j,value,False,cfg))
-        # Outside the prefix assume even the entire holding could be
-        # sold. A lower haircut or leftover cash can benefit only this
-        # residual: extra unused cash raises borrowing by the same amount.
-        improvement = book.cash[ORDINARY]
-        for j,o in possible:
-            if o == ORDINARY:
-                value = prices[j]*book.pos[o][j]
-                improvement += max(0.,cfg.haircuts[j]-h)*value
-                if j not in prefix:
-                    residual += value
-        improvement += (h-min(cfg.haircuts))*residual
-        if (cfg.Margin-max(rates))*(nominal*(1+slip)-cash) > room-loss+improvement+.001:
-            return None
+    # For a fixed target each additional sale also adds the same
+    # replacement notional. Opposite slippage cancels in the sum.
+    exact_units = [decimal(p)*int(q) for p,q in zip(prices,cfg.lots)]
+    tolerance = decimal(resources.buffer)*2+Decimal("0.01")
+    def notional(group,counts):
+        return sum(exact_units[j]*int(q) for (j,o),q in zip(group,counts))
 
-    def bounds(group):
-        # Each row bounds margin required after financing the final purchase.
-        # Paying debt locks principal for the day. Never credit its reuse.
-        if room == 0 or cfg.Margin < 1 or nominal <= cash:
-            return []
-        # Ordinary cash and new loans can each spare the discount on a
-        # purchase, but never both on the same lot. Price their combined
-        # relief at r, then add the possible excess once per security.
-        # Surplus cash costs at least as much in funding as it can save.
-        mixed = bool(book.cash[ORDINARY] or any(o == ORDINARY for j,o in group))
-        relief = discounts if mixed else rates
-        result = []
-        for r in set(relief) | {0.}:
-            limit = room-loss+r*book.cash[ORDINARY]+sum(
-                p*q*(1+slip)*max(0.,rate-r) for p,q,rate in zip(prices,needed,relief))
-            coeff = [(1+slip)*max(0.,relief[j]-r)+(0. if o == CREDIT else max(0.,r-discounts[j]))
-                     for j,o in group]
-            result.append((cfg.Margin-r,limit,coeff,r if mixed else 1.))
-        if mixed:
-            result.append((cfg.Margin-max(rates),room-loss+improvement,[0.]*len(group),0.))
-        return result
-
-    offsets = [sum(discounts[j]*min(x[1],prices[j]*x[2])
-                   for x in book.loans if x[0]==j) for j in range(cfg.n)]
-
-    # Sale proceeds pay the bill before same-security loans. Raising any
-    # sale can only increase total payments. Recompute their lower bound
-    # at the low corner when a bill can redirect a mandatory sale.
-    prior_debt = [sum(x[1]+x[4] for x in account.loans if x[0]==j) for j in range(cfg.n)]
-    prior_net = [0.]*cfg.n
-    for order in orders:
-        if order["owner"] == CREDIT:
-            prior_net[order["j"]] = max(0.,order["amount"]-order["fee"])
-
-    def payments(group, amounts):
-        net = prior_net[:]
-        for key,x in zip(group,amounts):
-            if key[1] == CREDIT:
-                net[key[0]] += max(0.,proceeds(key,x))
-        due = bill
-        total = 0.
-        for amount,debt in zip(net,prior_debt):
-            total += min(amount,due+debt)
-            due = max(0.,due-amount)
-        return total
-
-    previously_paid = payments([],[])
-
-    def unsplit_possible(group, lower, widths, funding):
-        # With just one order per buy, each security must be entirely
-        # financed or entirely cash. Check all subset intervals, never
-        # assuming that cash can be split between accounts.
-        upper = lower[:]
-        for (j,o),width in zip(group,widths):
-            upper[j] += width
-        intervals = [(0.,0.)]
-        for j,value in enumerate(upper):
-            if value and cfg.items[j]["finance"]:
-                intervals += [(a+lower[j],b+value) for a,b in intervals
-                              if (a+lower[j])*(1+slip) <= facility+.001]
-        return any(b*(1+slip) >= funding-.001 for a,b in intervals)
-
-    # At least one additional sale must produce spendable cash.
-    # Relax bill allocation once across all sales, not once per leg.
-    unbilled = sum(max(0.,x-d) for x,d in zip(prior_net,prior_debt))
-    redirected = max(0.,unbilled-(sum(prior_net)-previously_paid))
-    minimum = {}
-    for key in possible:
-        j,o = key
-        balance = max(0.,prior_debt[j]-prior_net[j]) if o == CREDIT else 0.
-        value = units[j]*(book.pos[o][j]//cfg.lots[j])
-        minimum[key] = balance if value+.001 >= balance else float("inf")
-
-    def search(group, count):
+    def search(group,count):
         nonlocal best
-        required_payment = 0.
-        if gap > redirected+.001:
-            required_payment = max(0.,min(minimum[k] for k in group)-bill)
-            if required_payment+nominal*(1+slip)-cash > facility+.001:
-                return
         values = [units[j] for j,o in group]
-        owed = [debts[j] if o else 0. for j,o in group]
-        rows = bounds(group)
-        stack = [([1]*len(group), [book.pos[o][j]//cfg.lots[j] for j,o in group])]
+        from heapq import heappop, heappush
+        stack = [(sum(values),[1]*len(group),[book.pos[o][j]//cfg.lots[j] for j,o in group])]
         while stack:
-            lo,hi = stack.pop()
-            # A redirected payment of the outstanding bill can release at
-            # most that bill elsewhere. Allow it in both optimistic bounds.
-            release = [max(0.,proceeds(k,v*h)-d) for k,v,h,d in zip(group,values,hi,owed)]
-            spare = sum(release)+bill-gap
-            if spare < -.001:
+            total,lo,hi = heappop(stack)
+            worse = best and notional(group,lo)>best[2]+tolerance
+            if worse and count==best[0][0]:
+                if resources.trace is not None:
+                    resources.trace.append(("turnover",net_lots,group,lo,hi,notional(group,lo),best[2]))
                 continue
-            for i,(v,d) in enumerate(zip(values,owed)):
-                if release[i] > spare+.001:
-                    lo[i] = max(lo[i],ceil((release[i]-spare+d-.001)/(v*(1-slip))))
-            if any(a>b for a,b in zip(lo,hi)):
+            sales = [row[:] for row in base]
+            for (j,o),l,r,v in zip(group,lo,hi,values):
+                sales[j][0] += l*v
+                sales[j][1] += r*v
+                if o==ORDINARY:
+                    sales[j][2] += r*v
+            single = best and (count==best[0][0] or
+                                (count+1==best[0][0] and worse))
+            proof = [] if resources.trace is not None else None
+            if not resources.possible(net_lots,net_lots,sales,proof,single=single):
+                if resources.trace is not None:
+                    resources.trace.append(("box",net_lots,group,lo,hi,single,proof))
                 continue
-            amounts = [v*l for v,l in zip(values,lo)]
-            total = sum(amounts)
-            paid = max(required_payment,payments(group,amounts)-previously_paid)
-            costs = 2*slip*total
-            costs += sum(x*(1-slip)-proceeds(k,x) for k,x in zip(group,amounts))
-            # One minimum fee per distinct purchase, even when all buys
-            # of a security can be combined into a single order.
-            purchases_at_low = [p*q for p,q in zip(prices,needed)]
-            for (j,o),x in zip(group,amounts):
-                purchases_at_low[j] += x
-            costs += sum(charge(j,x*(1+slip),False,cfg)
-                         for j,x in enumerate(purchases_at_low) if x)
-            funding = nominal*(1+slip)-cash+paid+costs
-            if funding > facility+.001:
-                continue
-            minimum_turnover = max(total,(gap+paid)/(1-slip))
-            if best and count == best[0][0] and minimum_turnover > best[2]+.01:
-                continue
-            if (best and (count == best[0][0] or
-                          (count+1 == best[0][0] and minimum_turnover > best[2]+.01))
-                    and not unsplit_possible(group,purchases_at_low,
-                                             [v*(h-l) for v,h,l in zip(values,hi,lo)],funding)):
-                continue
-            # Repaid loans lose the discount relief on their financed lots.
-            offset = sum(offsets[k[0]] for k,x,d in zip(group,amounts,owed)
-                         if d and proceeds(k,x) >= d+bill+.001)
-            if any(factor*funding+fraction*(costs+slip*nominal)+offset > limit+sum(
-                    c*v*h for c,v,h in zip(coeff,values,hi))+.001
-                   for factor,limit,coeff,fraction in rows):
-                continue
-            if lo != hi:
-                i = max(range(len(group)), key=lambda k: (hi[k]-lo[k])*values[k])
+            if lo!=hi:
+                i = max(range(len(group)),key=lambda k:(hi[k]-lo[k])*values[k])
                 mid = (lo[i]+hi[i])//2
                 upper,lower = lo[:],hi[:]
                 upper[i],lower[i] = mid+1,mid
-                stack.extend([(upper,hi),(lo,lower)])
+                heappush(stack,(sum(x*v for x,v in zip(upper,values)),upper,hi))
+                heappush(stack,(total,lo,lower))
                 continue
             result = settle(group,lo)
             if result:
@@ -903,22 +1083,37 @@ def plan_sales_for_cash(account, book, bars, needed, orders, model):
                          round(sum(x["fee"] for x in result),2),
                          tuple((x["symbol"],x["owner"],abs(x["qty"])) for x in result))
                 if best is None or score < best[0]:
-                    best = score,result,total
-
-    # Adding a sale cannot lower the minimum number of distinct orders.
-    queue = [(0,0.,(),0)]
-    while queue:
-        count,paid,group,start = heappop(queue)
-        if best and count > best[0][0]:
+                    best = score,result,notional(group,lo)
+    # Use only patterns inherited from surviving joint intervals.
+    patterns = getattr(model,"active",None)
+    def rank(group):
+        return (len(set(mandatory).union(group))+len(buys.union(i for i,_ in group)),
+                sum(debts[j] for j,o in group if o),group)
+    from heapq import heappop, heappush
+    interval = patterns if patterns is not None else (net_lots,net_lots,{})
+    # Adding a leg can only increase or preserve the number of orders.
+    # Generate children from this account's tradable residuals only.
+    # Adjacent tiers with identical order incidence share both the open
+    # frontier and its ordered prefix. A cutoff leaves later groups pending
+    # for siblings that may have a different incumbent.
+    shape = ("frontier",tuple(possible),tuple(sorted(mandatory)),tuple(sorted(buys)))
+    prefix,frontier = interval[2].setdefault(shape,([],[(rank(()),0)]))
+    index = 0
+    while index<len(prefix) or frontier:
+        key = prefix[index] if index<len(prefix) else frontier[0][0]
+        count,_,group = key
+        if best and count>best[0][0]:
+            if resources.trace is not None:
+                resources.trace.append(("orders",net_lots,group,count,best[0]))
             break
-        if group:
+        if index==len(prefix):
+            _,start = heappop(frontier)
+            prefix.append(key)
+            for i in range(start,len(possible)):
+                heappush(frontier,(rank(group+(possible[i],)),i+1))
+        index += 1
+        if group and resources.compatible(interval,group):
             search(group,count)
-        for idx in range(start,len(possible)):
-            j,o = possible[idx]
-            child = group+((j,o),)
-            size = len(set(mandatory).union(child))+len(buys.union(i for i,_ in child))
-            if not best or size <= best[0][0]:
-                heappush(queue,(size,paid+(debts[j] if o else 0.),child,idx+1))
     return best[1] if best else None
 
 
@@ -942,7 +1137,7 @@ def lot_change(amount, weight, price, held, lot):
 class TargetModel:
     """Common budget intervals and integer sales, with one settlement policy."""
 
-    def __init__(self, account, bars, limit):
+    def __init__(self, account, bars, limit, limits=(), evidence=None):
         self.book, self.bars = account, bars
         self.prices = [r[0] for r in bars]
         self.cfg = cfg = account.cfg
@@ -950,18 +1145,15 @@ class TargetModel:
         self.held = account.quantity()
         self.units = [p*l for p,l in zip(self.prices,cfg.lots)]
         self.scale = [Fraction(str(w))/Fraction(str(p)) for w,p in zip(account.weights,self.prices)]
-        self.debts = [sum(x[1]+x[4] for x in account.loans if x[0]==i) for i in range(cfg.n)]
-        self.facility = max(0.,min(account.ceiling,cfg.FacilityLimit)-account.debt()
-                            -sum(account.locked)-account.reserved)
+        self.resources = TradeResources(account,bars)
+        self.evidence = evidence
+        self.resources.trace = [] if evidence is not None else None
+        self.resources.limits = list(limits)
+        for row,cap in self.resources.limits:
+            if len(row)!=cfg.n or any(type(x)!=int or x<0 for x in tuple(row)+(cap,)):
+                raise ValueError("expected nonnegative integer exposure rule")
         self.ratios = [(v.numerator,v.denominator,int(h),int(q))
                        for v,h,q in zip(self.scale,self.held,cfg.lots)]
-        # A credit purchase must still leave nonnegative margin. Bound
-        # the relief of each legacy loan by its value before any sale.
-        self.room = account.capacity(self.prices,margin_only=True)*cfg.Margin
-        self.relief = [sum(min(x[1],self.prices[i]*x[2]) for x in account.loans if x[0]==i)
-                       for i in range(cfg.n)]
-        self.relief_rate = [min([min(x[1],self.prices[i]*x[2])/(x[1]+x[4])
-                                 for x in account.loans if x[0]==i] or [0.]) for i in range(cfg.n)]
         self.audit = dict(ranges=0, settlements=0, tiers=0, excluded={})
 
     def target(self, b, side=0):
@@ -1008,133 +1200,62 @@ class TargetModel:
             chosen = float((lo+hi)/2)
         return chosen
 
-    def margin_short(self, changes):
-        # Relax wallet restrictions. All ordinary holdings can move to
-        # credit at par. For each yuan financed, price discount relief
-        # at r and allow any excess once on the eligible final position.
-        book,cfg = self.book,self.cfg
-        discounts = [1-h for h in cfg.haircuts]
-        room = self.room+book.cash[0]+sum(p*q*h for p,q,h in zip(self.prices,book.pos[0],cfg.haircuts))
-        if self.room == 0 or cfg.Margin < max(discounts):
-            return False
-        # Without a net credit sale, only ordinary holdings and cash
-        # can pay for non-financeable buys. At least one loan block
-        # must therefore be cleared if the following deficit is positive.
-        short = sum(max(0.,v) for i,v in enumerate(changes) if not cfg.items[i]["finance"])
-        short -= sum(book.cash)+dot(book.pos[0],self.prices)
-        bill = float(book.arrears())
-        for r in sorted(set(discounts)):
-            premium = float("inf")
-            factor = cfg.Margin-r
-            need = -sum(book.cash)
-            burden = 0.
-            for i,(change,d) in enumerate(zip(changes,discounts)):
-                ordinary = self.prices[i]*book.pos[0][i]
-                held = self.prices[i]*self.held[i]
-                # A credit sale with no net cash can only increase the
-                # amount to buy back. Its funding cost covers its relief.
-                buy = max(0.,change)
-                extra = max(0.,d-r) if cfg.items[i]["finance"] else 0.
-                cost = max(change,-ordinary)
-                sale = max(0.,-change-ordinary)*(1-cfg.Slippage)
-                pay = max(0.,sale-charge(i,sale,True,cfg)-bill)
-                loss = max(self.relief_rate[i]*pay,self.relief[i]-min(held+change,self.debts[i]-pay))
-                retain = factor*cost-extra*(buy+ordinary)+d*(change+loss)
-                # To release cash from credit, all same-symbol loans
-                # must be paid. This forfeits the old loan relief.
-                clear = factor*(change+self.debts[i])+d*(change+self.relief[i])-extra*(held+change)
-                if held-ordinary+.001 >= self.debts[i]:
-                    premium = min(premium,max(0.,clear-retain))
-                burden += min(retain,clear)
-                need += min(cost,change+self.debts[i])
-            if short > .001:
-                burden += premium
-            if need > .001 and burden > room+factor*sum(book.cash)+.001:
-                return True
-        return False
-
-    def excluded(self, lots):
-        # Smallest executable buys and largest mandatory sales for the entire box.
-        book,cfg = self.book,self.cfg
-        slip = cfg.Slippage
-        ratio = (1-slip)/(1+slip)
-        free = sum(book.cash)
-        sources = []
-        changes = []
-        owed = float(book.arrears())
-        for i,k in enumerate(lots):
-            p,_,paused,high,low = self.bars[i]
-            if restriction(self.bars[i],k):
-                k = 0
-            changes.append(k*self.units[i])
-            sell = self.units[i]*(1-slip)
-            buy = self.units[i]*(1+slip)
-            qty = max(0,-k)*cfg.lots[i]
-            if not cfg.items[i]["finance"]:
-                value = buy*k
-                free -= value+charge(i,value,False,cfg) if k>0 else sell*k
-                owed = max(0.,owed-qty*p*(1-slip))
-                continue
-            # Assign as much mandatory volume as possible to the unrestricted wallet.
-            ordinary = min(qty,book.pos[ORDINARY][i])*p*(1-slip)
-            credit = qty*p*(1-slip)-ordinary
-            n = max(0,k)
-            debt = self.debts[i]+owed
-            sources.append((i,ordinary,credit,n,buy,sell,debt))
-            owed = max(0.,owed-book.pos[CREDIT][i]*p*(1-slip))
-        # Sum the linear envelopes before imposing indivisible buybacks.
-        spare = free + ratio*self.facility
-        for i,o,c,n,b,a,d in sources:
-            spare += o+max(0.,c-d)-a*n
-        if spare < -.001:
-            return "funding"
-        available = free
-        for i,o,c,n,b,a,d in sources:
-            f = int((min(self.facility,book.available_for(i))+.001)/b)
-            v = o+a*(f-n)
-            def net(amount):
-                return amount if amount<=0 else max(0.,amount-charge(i,amount,True,cfg))
-            upper = min(net(v),book.pos[ORDINARY][i]*self.prices[i]*(1-slip))
-            if max(0.,d-c)<=spare+.001:
-                upper = max(upper,net(v+c)-d)
-            available += upper
-        if available < -.001:
-            return "cash"
-        return "margin" if self.margin_short(changes) else None
-
     def solve(self, plan):
         # Partition on an actual target jump. Higher subtrees have strictly
         # greater sum(net_lots); both sides survive unless proven dominated.
         full = self.target(self.limit)
-        stack = [(self.target(Fraction(0)),full)]
+        # Test the unrestricted plan once for the user-facing fee warning,
+        # even when the resource proof can already reject the entire range.
+        warning = {}
+        if min(full)>=0:
+            # A buy-only shortfall can be diagnosed on the opening wallet.
+            # With sales, only the actual settlement path establishes cash.
+            attempt(self.book,self.bars,None,diagnostics=warning,targets=full,direct_only=True)
+        stack = [(self.target(Fraction(0)),full,None)]
         while stack:
-            low,high = stack.pop()
+            low,high,patterns = stack.pop()
             self.audit["ranges"] += 1
-            reason = self.excluded(low)
+            certificate = [] if self.evidence is not None else None
+            reason = None if self.resources.possible(low,high,proof=certificate) else "resources"
+            if reason and self.evidence is not None:
+                self.evidence.append((low,high,certificate))
             if reason:
                 counts = self.audit["excluded"]
                 counts[reason] = counts.get(reason,0)+1
                 continue
             if low!=high:
+                # Branch patterns before the individual tiers. The empty
+                # pattern represents the direct settlement, without churn.
+                if patterns is None and sum(high)-sum(low)<=max(2,self.cfg.n*2):
+                    patterns = (low,high,{})
                 i = max(range(self.cfg.n),key=lambda j:(high[j]-low[j])*self.units[j])
                 first = (low[i]+high[i]+1)//2
                 jump = self.edge(i,first if first>0 else first-1)
-                stack.append((low,self.target(jump,-1 if first>0 else 0)))
-                stack.append((self.target(jump,0 if first>0 else 1),high))
+                stack.append((low,self.target(jump,-1 if first>0 else 0),patterns))
+                stack.append((self.target(jump,0 if first>0 else 1),high,patterns))
                 continue
+            self.active = patterns
             self.audit["tiers"] += 1
             orders,blocked,ok = attempt(self.book,self.bars,None,diagnostics=plan if high==full else None,
                                         model=self,targets=high)
             if ok:
                 self.audit["restrictions"] = [[i,restriction(self.bars[i],high[i])] for i in blocked]
-                plan.update(orders=orders,blocked=blocked,budget=self.describe(high),solution=self.audit)
+                if high!=full and warning:
+                    # Legacy buy-only notice concerns credit capacity before
+                    # inventory limits. Test that relaxation after settlement,
+                    # never use it to reject or rank an executable trade.
+                    capacity = [(0.,cap,self.book.pos[ORDINARY][i]*self.prices[i])
+                                for i,cap in enumerate(self.resources.max_draw)]
+                    if self.resources.possible(full,full,capacity):
+                        plan.update(warning)
+                plan.update(orders=orders,blocked=blocked,budget=self.describe(high),solution=dict(self.audit))
                 return
             counts = self.audit["excluded"]
             counts["unfunded_lots"] = counts.get("unfunded_lots",0)+1
         raise ValueError("no valid zero-budget settlement")
 
 
-def attempt(account, bars, amount, liquidate=False, topup=False, diagnostics=None, model=None, targets=None):
+def attempt(account, bars, amount, liquidate=False, topup=False, diagnostics=None, model=None, targets=None, direct_only=False):
     book = deepcopy(account)
     orders, blocked = [], []
     prices = [r[0] for r in bars]
@@ -1152,12 +1273,12 @@ def attempt(account, bars, amount, liquidate=False, topup=False, diagnostics=Non
             sell(book, j, -change, price, orders, liquidate, blocked)
         elif change:
             needed[j] = change
-    if not topup and not liquidate:
+    if not topup and not liquidate and not direct_only:
         converted = plan_sales_for_cash(account,book,bars,needed,orders,model)
         if converted:
             return converted, blocked, True
     feasible = purchases(book, prices, needed, orders, diagnostics)
-    return orders, blocked, feasible
+    return orders, blocked, feasible and (model is None or model.resources.accepts(orders))
 
 
 def due_sales(book, bars, result):

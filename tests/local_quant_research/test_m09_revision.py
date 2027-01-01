@@ -312,8 +312,11 @@ def test_catalog(allocation,repo_root,monkeypatch):
         import uuid
         api["JQ_AUTO_AUDIT_PATH"] = "jq93"+uuid.uuid4().hex+".jsonl"
         host.files[api["JQ_AUTO_AUDIT_PATH"]] = ""
-        host.context.run_params.type = "backtest"
-        host.app["initialize"](host.context)
+        # Each synthetic universe has its own actions below, outside the frozen six.
+        api.update(load_equity=lambda context:None, public_events=lambda day:[],
+                   apply_events=lambda day,rows,staging:None)
+        host.context.run_params.type = "full_backtest"
+        host.start_experiment()
         assert host.g.cfg.data == selected
         assert host.g.book.cfg is host.g.cfg and host.g.index.cfg is host.g.cfg
         if name in values:
@@ -475,7 +478,7 @@ def test_split_flow(allocation,repo_root,monkeypatch,price,threshold,action):
     rows = json.loads(out.read_bytes())["daily"]
     host = Host(repo_root,monkeypatch)
     host.callbacks["open"].__globals__["SCENARIO"] = json.loads(case.read_bytes())
-    host.app["initialize"](host.context)
+    host.start_experiment()
     host.frame = frame.rename(columns={"date":"time","security":"code"})
     host.g.calendar = sorted(set(frame.date))
     host.frame.time = pd.to_datetime(host.frame.time)
@@ -516,7 +519,7 @@ def test_unpublished_first_split(allocation,repo_root,monkeypatch):
     frame=pd.read_csv(root/"prices.csv").rename(columns={"date":"time","security":"code"})
     host=Host(repo_root,monkeypatch)
     host.callbacks["open"].__globals__["SCENARIO"]=json.loads(case.read_bytes())
-    host.app["initialize"](host.context)
+    host.start_experiment()
     host.frame=frame
     host.g.calendar=sorted(set(frame.time))
     host.frame.time=pd.to_datetime(frame.time)
@@ -649,11 +652,15 @@ def test_same_session_inputs(allocation,repo_root,monkeypatch,tier,request):
         balance = research["bundle"]["balances"][-1]
         balance[key] = round(balance[key], 2)
     research["raw"]=json.dumps(research["bundle"]).encode()
-    target.update(name="004-offline",aliases=["offline"])
+    research["bundle"]["params"]["name"]="【测试】004-offline"
+    research["raw"]=json.dumps(research["bundle"]).encode()
+    target.update(name="【测试】004-offline",aliases=["offline"])
     target["detail_url"]=target["detail_url"].replace("=offline","="+prepared["token"][4:36])
     browser.update(normal_log=b'{"offset":0,"text":"line"}\n',normal_log_rows=1,
                    normal_log_raw_pages=[dict(cursor=0,response=dict(data=dict(logArr=["line"])))])
-    browser.update(performance_profile_surface_supported=True,performance_profile=b"Timer unit: 1 s\nTotal time: 1 s\nLine #")
+    # This deployment has profiling disabled, so the browser has no profile payload.
+    assert "enable_profile(" not in browser["code"]
+    browser.update(performance_profile_surface_supported=True,performance_profile=b"")
     if tier==2:
         research["bundle"]["orders"][0]["price"]+=.1
         research["raw"]=json.dumps(research["bundle"]).encode()
@@ -712,6 +719,7 @@ def test_same_session_inputs(allocation,repo_root,monkeypatch,tier,request):
         archive_target(fake,offline,browser["code"])
     result=pipeline.sync_selected_backtest(None,root,target["name"],proof["receipt"],execution=path)
     target.update(detail_url=receipt.split("=")[0]+"="+"c"*32,aliases=["c"*32])
+    assert result["status"]=="committed", [(k,v["status"],v.get("evidence")) for k,v in result["manifest"]["datasets"].items() if v["status"]!="complete"]
     saved_manifest = (folder/"manifest.json").read_bytes()
     wrong_time = json.loads(saved_manifest)
     wrong_time["source"]["created_at"] = "2026-12-30 05:42:50"
@@ -728,9 +736,76 @@ def test_same_session_inputs(allocation,repo_root,monkeypatch,tier,request):
     (folder/"manifest.json").write_bytes(saved_manifest)
     repeat = pipeline.sync_selected_backtest(None,root,target["name"],"1",execution=path)
     assert repeat["status"]=="unchanged"
-    aliases = json.loads((folder/"manifest.json").read_bytes())["source"]["aliases"]
-    assert {"b"*32, "c"*32} <= {v["remote_id"] for v in aliases}
+    assert (folder/"manifest.json").read_bytes() == saved_manifest
+    assert "c"*32 in (root/".local"/"joinquant-sync"/"observations"/folder.name/"aliases.jsonl").read_text()
+    links=root/".local"/"joinquant-sync"/"observations"/folder.name/"aliases.jsonl"
+    observed=links.read_bytes()
+    assert pipeline.sync_selected_backtest(None,root,target["name"],proof["receipt"],execution=path)["status"]=="unchanged"
+    assert links.read_bytes()==observed
+    # The previous receipt must still resolve after another run becomes row one.
+    newer = dict(target, created_at="2026-12-31 05:42:49", aliases=["e"*32],
+                 detail_url=receipt.split("=")[0]+"="+"e"*32)
+    target.update(page_ordinal="2")
+    monkeypatch.setattr(pipeline,"discover_history_targets",lambda *a:[dict(newer),dict(target)])
+    with pytest.raises(pipeline.IntegrityError):
+        pipeline.sync_selected_backtest(None,root,target["name"],"1",execution=path)
+    assert pipeline.sync_selected_backtest(None,root,target["name"],proof["receipt"],execution=path)["status"]=="unchanged"
+    assert (folder/"manifest.json").read_bytes() == saved_manifest
     assert result["strategy_id"]=="strategy-004" and result["backtest_id"]==folder.name
+    # A retired observation must still protect this execution, even when today's
+    # detail is already frozen in the original manifest and adds no new aliases.
+    target.update(detail_url=receipt.split("=")[0]+"="+"b"*32,aliases=["b"*32])
+    newer.update(detail_url=receipt.split("=")[0]+"="+"c"*32,aliases=["c"*32])
+    with pytest.raises(pipeline.IntegrityError,match="alias"):
+        pipeline.sync_selected_backtest(None,root,target["name"],proof["receipt"],execution=path)
+    assert links.read_bytes()==observed and (folder/"manifest.json").read_bytes()==saved_manifest
+    target.update(detail_url=receipt.split("=")[0]+"="+"c"*32,aliases=["c"*32])
+    newer.update(detail_url=receipt.split("=")[0]+"="+"e"*32,aliases=["e"*32])
+    # Resume a pending run locally. A missing creation receipt cannot release the slot.
+    with monkeypatch.context() as patch:
+        patch.setenv("LOCALAPPDATA",str(root/"device"))
+        key=trial.fingerprint([proof["history"]["account"],"strategy-004"])
+        slot=root/"device"/"QuantResearchLab"/"joinquant-fixed"/key
+        slot.mkdir(parents=True)
+        previous=dict(target,created_at="2026-12-29 05:42:49",aliases=["d"*32],
+                      detail_url=receipt.split("=")[0]+"="+"d"*32)
+        state=dict(name=obj.name,anchor=proof,pending=obj.token,history=[previous])
+        (slot/"state.json").write_text(json.dumps(state))
+        obj.save("binding.json",dict(name=obj.name,fixed=key,identity=trial.fingerprint([obj.token,obj.name])))
+        obj.save("submitted-history.json",[previous,dict(target,page_ordinal="1")])
+        owner=dict(token=obj.token,slot=key,path=obj.path,space="b"*64,file=dict(ino=2,dev=1,ctime=1,size=0))
+        obj.save("ownership.json",owner)
+        plan.with_name("submit-intent.json").write_text(json.dumps(dict(strategy=obj.name,
+            binding=obj.submission_binding(),slot=key,owner=trial.fingerprint(owner),before=[previous],count=1)))
+        (slot/(obj.token+".submit.json")).write_bytes(plan.with_name("submit-intent.json").read_bytes())
+        (slot/(obj.token+".receipt.json")).write_bytes(plan.with_name("receipt.json").read_bytes())
+        finish=("backtest","finish","--run","matching","--target",obj.name,"--repository",root)
+        assert command(root,*finish,status=2)["stopped"]=="finish"
+        assert json.loads((slot/"state.json").read_bytes())["pending"]==obj.token
+        obj.save("creation-intent.json",dict(token=obj.token,path=obj.path,space=owner["space"]))
+        conflict=dict(state,known_ids=["b"*32])
+        (slot/"state.json").write_text(json.dumps(conflict))
+        assert command(root,*finish,status=2)["reason"]=="receipt_mismatch"
+        assert not plan.with_name("archived.json").exists()
+        state.update(current_ids=["f"*32])
+        (slot/"state.json").write_text(json.dumps(state))
+        legacy=folder.parent/"500"/"manifest.json"
+        legacy.parent.mkdir()
+        legacy.write_text(json.dumps(dict(source=dict(url=receipt.split("=")[0]+"="+"c"*32,aliases=[]))))
+        if tier == 1:
+            with pytest.raises(pipeline.IntegrityError,match="alias"):
+                pipeline.sync_selected_backtest(None,root,target["name"],proof["receipt"],execution=path)
+            assert command(root,*finish,status=2)["reason"]=="receipt_mismatch"
+            assert json.loads((slot/"state.json").read_bytes())["pending"]==obj.token
+            assert not plan.with_name("archived.json").exists()
+        legacy.unlink()
+        assert command(root,*finish)["archived"]
+        assert "f"*32 in links.read_text()
+        newer.update(detail_url=receipt.split("=")[0]+"="+"f"*32,aliases=["f"*32])
+        with pytest.raises(pipeline.IntegrityError,match="alias"):
+            pipeline.sync_selected_backtest(None,root,target["name"],proof["receipt"],execution=path)
+        assert json.loads((slot/"state.json").read_bytes())["pending"] is None
+        assert json.loads((slot/(obj.token+".json")).read_bytes())["archive"]["rows"]["results"]==2
     command(root,"verify","--object",folder)
     import gzip
     doc=json.loads((folder/"manifest.json").read_bytes())

@@ -204,3 +204,26 @@ def test_delayed_backup(repo_root,tmp_path,monkeypatch,capsys):
     assert jq_sync.main(["backup-verify","--object",str(local)])==0
     rows=json.loads(capsys.readouterr().out)["rows"]
     assert rows["results"]==3 and rows["audit_results"]==1
+
+def test_retained_export_backup(tmp_path,repo_root,monkeypatch):
+    """Use the same disposable main and restore as the ordinary raw-log test."""
+    import gzip
+    from joinquant_sync import backup, space
+    local,git,remote=offline_remote(tmp_path,repo_root,monkeypatch)
+    source="jq_auto_exports/archive_sync_"+"a"*32+".json"
+    raw=b'{"metadata":{"generated_at":"test"}}'
+    owner=dict(path=source,sha256=backup.digest(raw))
+    copy=local/space.export_copy(source)
+    copy.parent.mkdir()
+    copy.write_bytes(gzip.compress(raw,mtime=0))
+    with pytest.raises(ValueError,match="missing regular objects"):
+        backup.verify(local,export=owner)
+    dest=remote/backup.relative(local)/space.export_copy(source)
+    dest.parent.mkdir()
+    shutil.copyfile(copy,dest)
+    git("add","-f",dest.relative_to(remote).as_posix())
+    git("commit","-m","backup retained export")
+    assert backup.verify(local,export=owner)["status"]=="verified"
+    copy.write_bytes(gzip.compress(raw,mtime=1))
+    with pytest.raises(ValueError,match="export mismatch"):
+        backup.verify(local,export=owner)

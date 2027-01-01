@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from playwright.sync_api import Page
 
-from . import shared_log
+from . import shared_log, fixed
 from .archive import (
     AttributionIncomplete,
     IntegrityError,
@@ -44,6 +44,8 @@ from .archive import (
 from .browser import (
     FreeLogIncomplete,
     TargetDiscoveryError,
+    backtest_log_capped,
+    backtest_log_terminal,
     discover_all_simulations,
     discover_history_targets,
     discover_active_simulations,
@@ -178,7 +180,22 @@ def _read_strategy_index(index_path: Path) -> list[dict[str, str]]:
         return list(csv.DictReader(stream))
 
 
-def _strategy_id(index_path: Path, name: str, url: str) -> str:
+def _require_legacy_identity(existing, target):
+    stored = existing["source"]
+    if stored.get("created_at"):
+        matched = (stored["created_at"] == target.get("created_at")
+                   and stored.get("date_range") == target.get("date_range"))
+    else:
+        known = {a["remote_id"] for a in stored.get("aliases", [])}
+        known.add(stored["url"].split("=")[-1])
+        # Older history entries may provide just the original detail URL.
+        matched = (bool(known.intersection(target["aliases"])) if target.get("aliases")
+                   else bool(stored["url"]) and target.get("detail_url") == stored["url"])
+    if stored.get("history_binding") or not matched:
+        raise IntegrityError("conflicting legacy archive identity")
+
+
+def _strategy_id(index_path: Path, name: str, url: str, *, preview=False, expected=None) -> str:
     index_path.parent.mkdir(parents=True, exist_ok=True)
     with object_lock(index_path.parent):
         rows = _read_strategy_index(index_path)
@@ -216,6 +233,10 @@ def _strategy_id(index_path: Path, name: str, url: str) -> str:
                     "updated_at": _now(),
                 }
             )
+        if preview:
+            return strategy_id
+        if expected is not None and strategy_id!=expected:
+            raise IntegrityError("strategy index changed")
         for row in rows:
             if row.get("strategy_id") == strategy_id:
                 row["updated_at"] = _now()
@@ -1774,26 +1795,200 @@ def sync_selected_backtest(
     *,
     attribution_path: str = "",
     execution: Path | None = None,
+    slot_profile: Path | None = None,
+    initial_experiment: bool = False,
+    research=None,
+    remaining=None,
 ) -> dict[str, object]:
-    strategy = fetch_strategy_default_code(page, strategy_name)
-    targets = discover_history_targets(page, strategy_name)
+    from contextlib import ExitStack
+
+    owners = None
+    proof = None
+    with ExitStack() as locks:
+        if execution:
+            from scripts.research.delivery import read
+
+            proof = read(execution)
+            account = proof.get("history", {}).get("account")
+            if slot_profile and account:
+                slot = fixed.slot_path(slot_profile, account, proof["baseline"]["project_id"])
+                locks.enter_context(object_lock(slot))
+                owners = fixed.LinkOwners(slot)
+            locks.enter_context(object_lock(fixed.observations_root(repository)))
+        if initial_experiment and (not owners or not proof.get("experiment")
+                or (slot/(proof["token"]+".sync.json")).exists()):
+            raise IntegrityError("initial synchronization already recorded or unauthorized")
+        retained = []
+        options = {}
+        if initial_experiment and proof["history"].get("first_page"):
+            if fixed.read(slot/(proof["token"]+".collected.json")) != fixed.fingerprint(proof):
+                raise IntegrityError("collection proof changed")
+            options.update(first=execution.parent, research_session=research, remaining=remaining)
+        result = _sync_backtest(page,repository,strategy_name,target_selector,attribution_path,
+                                proof,owners,retained,**options)
+        if owners:
+            owners.save()
+            if retained and result["status"] in ("committed", "unchanged"):
+                from .space import keep_export
+                folder = repository / "joinquant/strategies" / result["strategy_id"] / "backtests" / str(result["backtest_id"])
+                destination = slot
+                if proof.get("experiment") and not initial_experiment:
+                    # A later read has its own original exports, never extend a sealed cleanup set.
+                    destination = slot/"resync"/proof["token"]
+                    folder = destination
+                for sample in retained:
+                    keep_export(destination, folder, proof, sample["export_owner"],
+                                sample["raw"], sample["attribution"])
+                if initial_experiment:
+                    fixed.evidence(slot/(proof["token"]+".sync.json"), dict(
+                        proof=fixed.fingerprint(proof), folder=str(folder),
+                        owned_exports=[sample["export_owner"]["path"] for sample in retained]))
+        return result
+
+
+def select_execution(rows, proof, strategy_name, target_selector, owners, prior_ids,
+                     selected_ids, *, initial=False):
+    """Resolve rotating history links before using the frozen label and ordinal."""
+    history = proof["history"]
+    matches = [
+        row
+        for row in rows
+        if row["created_at"] == history["created_at"]
+        and row["date_range"] == history["date_range"]
+    ]
+    if len(matches) != 1 or matches[0]["status"] != "done":
+        raise IntegrityError("ambiguous or missing execution history")
+    current = matches[0]
+    prior_ids.update(history.get("prior_ids", []))
+    for other in rows:
+        if other is not current:
+            prior_ids.update(other["aliases"])
+    selected_ids.update(current["aliases"])
+    selected_ids.update(history.get("observed_ids", []))
+    selected_ids.add(proof["receipt"].split("=")[-1])
+    if owners:
+        owners.observe(rows)
+        owners.claim(current, selected_ids)
+    if prior_ids.intersection(selected_ids):
+        raise IntegrityError("conflicting history aliases")
+    if (
+        any(
+            r is not current
+            and (
+                r["detail_url"] == proof["receipt"]
+                or initial
+                and r["page_ordinal"] == target_selector
+            )
+            for r in rows
+        )
+        or current["name"] not in (strategy_name, proof["target"])
+        or target_selector
+        not in (
+            proof["receipt"],
+            current["detail_url"],
+            current["page_ordinal"],
+        )
+        and initial
+    ):
+        raise IntegrityError("wrong history selection")
+    # Freeze the original label and ordinal only after resolving the observed row.
+    # Full source, account, audit and result checks below remain mandatory.
+    return dict(current, name=proof["target"], page_ordinal=proof["ordinal"])
+
+
+def experiment_log_status(browser):
+    """A request failure and a complete zero-row log can have the same bytes."""
+    status = browser.get("normal_log_status")
+    pages = browser.get("normal_log_raw_pages") or []
+    rows = browser.get("normal_log_rows")
+    if (browser.get("normal_log_error") or not pages or type(rows) is not int
+            or rows != len(browser["normal_log"].splitlines())):
+        raise IntegrityError("incomplete normal log evidence")
+    last = pages[-1]
+    response = last.get("response")
+    terminal = (status == "complete" and isinstance(response, dict) and not last.get("blocked_free")
+                and not backtest_log_capped(response) and backtest_log_terminal(response.get("data")))
+    capped = (status == "capped_free" and last.get("blocked_free") is True
+              and rows >= 1000 and backtest_log_capped(response))
+    if last.get("offset") != rows or not (terminal or capped):
+        raise IntegrityError("incomplete normal log pagination")
+    return status, rows
+
+
+def first_sample(folder, proof, browser):
+    from .space import check_export
+    from scripts.research.deployment import history_identity
+    import base64
+
+    saved = fixed.read(folder/"first-page.json")
+    origin = fixed.read(folder/"collect-intent.json")["origin"]
+    capture = fixed.read(folder/"research.json")
+    owner = capture["export_owner"]
+    raw = (folder/"facts.json").read_bytes()
+    audit = (folder/"audit.jsonl").read_bytes()
+    check_export(proof, owner, raw, audit)
+    bundle = json.loads(raw)
+    if (fixed.fingerprint(saved) != proof["history"]["first_page"]
+            or origin["page"] != proof["history"]["first_page"]
+            or saved["token"] != proof["token"] or origin["token"] != proof["token"]
+            or saved["identity"] != history_identity(proof["history"])
+            or origin["history"] != saved["identity"]
+            or saved["url"].split("=")[-1] != origin["id"]
+            or origin["id"] not in proof["history"]["observed_ids"]
+            or bundle["metadata"]["backtest_id"] != origin["id"]
+            or capture["export"] != owner["path"]
+            or capture["attribution"] != proof["token"]+".jsonl"):
+        raise IntegrityError("collection evidence changed")
+    data = saved["data"]
+    for key in ("normal_log","official_summary","performance_profile"):
+        if key in data:
+            data[key] = base64.b64decode(data[key], validate=True)
+    if (experiment_log_status(data) != experiment_log_status(browser)
+            or saved["digest"] != _backtest_browser_fingerprint(data)
+            or saved["digest"] != _backtest_browser_fingerprint(browser)):
+        raise IntegrityError("backtest browser evidence changed during synchronization")
+    return dict(bundle=bundle, raw=raw, attribution=audit, export_owner=owner)
+
+
+def _sync_backtest(page, repository, strategy_name, target_selector, attribution_path, proof, owners,
+                   retained, *, first=None, research_session=None, remaining=None):
+    execution = proof is not None
+    strategy = None if execution else fetch_strategy_default_code(page, strategy_name)
+    history_options = dict(quick=True, remaining=remaining) if first else {}
+    targets = discover_history_targets(page, strategy_name, **history_options)
     if execution:
         from scripts.research.deployment import archive_target, require_history
-        from scripts.research.delivery import read
-        proof = read(execution)
-        if len(targets) != 1 or targets[0]["page_ordinal"] != "1":
-            raise IntegrityError("ambiguous isolated trial")
-        if target_selector == proof["receipt"]:
-            target_selector = proof["ordinal"]
-    if target_selector.isdigit():
-        matches = [item for item in targets if item["page_ordinal"] == target_selector]
-    else:
-        matches = [item for item in targets if item["detail_url"] == target_selector]
-    if len(matches) != 1:
-        raise TargetDiscoveryError(
-            "explicit history target did not resolve exactly once"
-        )
-    target = matches[0]
+
+    prior_ids = set()
+    selected_ids = set()
+
+    def select(rows, *, initial=False):
+        if execution and "history" in proof:
+            return select_execution(rows, proof, strategy_name, target_selector, owners,
+                                    prior_ids, selected_ids, initial=initial)
+        if execution:
+            if (
+                len(rows) != 1
+                or rows[0]["page_ordinal"] != "1"
+                or target_selector not in (proof["receipt"], proof["ordinal"])
+            ):
+                raise IntegrityError("ambiguous legacy trial")
+            return rows[0]
+        selector = target_selector if initial else target["page_ordinal"]
+        key = "page_ordinal" if selector.isdigit() else "detail_url"
+        matches = [row for row in rows if row[key] == selector]
+        if len(matches) != 1:
+            raise TargetDiscoveryError(
+                "explicit history target did not resolve exactly once"
+            )
+        selected=matches[0]
+        # Ordinary archives use the ordinal as their directory. It must be
+        # unique even when a detail URL identifies one of two colliding rows.
+        if sum(r["page_ordinal"]==selected["page_ordinal"] for r in rows)!=1:
+            raise IntegrityError("non-unique legacy archive ordinal")
+        return selected
+
+    target = select(targets, initial=True)
     before = _target_fingerprint(target)
     index_path = repository / "joinquant" / "strategies" / "strategy_index.csv"
     browser = fetch_backtest_browser_evidence(page, str(target["detail_url"]))
@@ -1812,14 +2007,29 @@ def sync_selected_backtest(
         object_dir = index_path.parent/strategy_id/"backtests"/local_id
         if object_dir.resolve()!=object_dir.absolute():
             raise IntegrityError("unsafe deployment destination")
+        if "history" in proof:
+            prior_ids.update(fixed.other_aliases(repository,object_dir))
+            if prior_ids.intersection(selected_ids):
+                raise IntegrityError("conflicting project aliases")
+            if (not (object_dir/"manifest.json").exists()
+                    and fixed.observation_path(repository,object_dir).exists()):
+                raise IntegrityError("observations without original archive")
     else:
-        strategy_id = _strategy_id(index_path, strategy_name, str(strategy["edit_url"]))
+        strategy_id = _strategy_id(index_path, strategy_name, str(strategy["edit_url"]), preview=True)
         strategy_dir = repository / "joinquant" / "strategies" / strategy_id
-        _write_strategy(strategy_dir, strategy)
         object_dir = strategy_dir / "backtests" / str(target["page_ordinal"])
     existing: dict[str, object] | None = None
     if (object_dir / "manifest.json").is_file():
         existing, contract_current = _load_existing_for_sync(object_dir)
+        if not execution:
+            _require_legacy_identity(existing, target)
+        if execution and "history" in proof:
+            recorded = fixed.recorded_aliases(repository,object_dir,existing["source"])
+            selected_ids.update(recorded)
+            if owners:
+                owners.claim(target, recorded)
+            if selected_ids.intersection(prior_ids):
+                raise IntegrityError("conflicting archive aliases")
         if execution and (existing["source"].get("history_binding") != proof.get("history_binding")
                           or ("history" not in proof and existing["source"]["url"]!=proof["receipt"])
                           or existing["object"]["local_id"]!=local_id):
@@ -1832,8 +2042,6 @@ def sync_selected_backtest(
                 verify_archived(proof, proof["scenario"], existing, object_dir)
             except (OSError, ValueError, KeyError, TypeError) as error:
                 raise IntegrityError("conflicting existing project archive") from error
-        if contract_current:
-            existing = _ensure_queryable_attribution(object_dir, existing)
         source = existing.get("source")
         if isinstance(source, dict):
             target["aliases"] = list(
@@ -1862,44 +2070,45 @@ def sync_selected_backtest(
             "requested attribution path does not match target code"
         )
     restore_options = {}
+    export_options = {"retain_export": True} if execution else {}
     if existing and selected_attribution_path:
         from .cleanup import recovery
         restore_url = existing["source"]["url"] if execution else target["detail_url"]
+        keys = dict(slot=owners.path.parent,token=proof["token"]) if owners else {}
         restore = recovery(object_dir,selected_attribution_path,str(restore_url),
-                           hashlib.sha256(str(browser["code"]).encode()).hexdigest())
+                           hashlib.sha256(str(browser["code"]).encode()).hexdigest(), **keys)
         if restore:
             restore_options["recover"] = restore
-    research_before = fetch_research_backtest(
-        page,
-        str((target.get("aliases") or [""])[0]),
-        attribution_path=selected_attribution_path,
-        **restore_options,
-    )
+    if first:
+        research_before = first_sample(first, proof, browser)
+        if research_session:
+            export_options["research"] = research_session
+    else:
+        research_before = fetch_research_backtest(
+            page, str((target.get("aliases") or [""])[0]),
+            attribution_path=selected_attribution_path, **restore_options, **export_options)
     def refresh():
-        rows = discover_history_targets(page, strategy_name)
-        matches = [row for row in rows if row["page_ordinal"] == target["page_ordinal"]]
-        if len(matches) != 1 or (execution and len(rows) != 1):
-            raise IntegrityError("ambiguous history during synchronization")
+        rows = discover_history_targets(page, strategy_name, **history_options)
+        current = select(rows)
         if execution:
             try:
-                require_history(proof, matches[0])
+                require_history(proof, current)
             except ValueError as error:
                 raise IntegrityError("history identity drift") from error
-        return matches[0]
+        return current
 
     refreshed = refresh()
     if refreshed is None or _target_fingerprint(refreshed) != before:
         raise IntegrityError("history target changed during synchronization")
-    refreshed_browser = fetch_backtest_browser_evidence(
-        page, str(refreshed["detail_url"])
-    )
-    if browser_before_fingerprint != _backtest_browser_fingerprint(refreshed_browser):
-        raise IntegrityError("backtest browser evidence changed during synchronization")
+    if not first:
+        refreshed_browser = fetch_backtest_browser_evidence(page, str(refreshed["detail_url"]))
+        if browser_before_fingerprint != _backtest_browser_fingerprint(refreshed_browser):
+            raise IntegrityError("backtest browser evidence changed during synchronization")
     research_after = fetch_research_backtest(
         page,
         str((refreshed.get("aliases") or [""])[0]),
         attribution_path=selected_attribution_path,
-        **restore_options,
+        **restore_options, **export_options,
     )
     if _research_remote_fingerprint(research_before) != _research_remote_fingerprint(
         research_after
@@ -1911,19 +2120,27 @@ def sync_selected_backtest(
     final = refresh()
     if final is None or _target_fingerprint(final) != before:
         raise IntegrityError("history target changed after research synchronization")
-    final_browser = fetch_backtest_browser_evidence(page, str(final["detail_url"]))
-    if _backtest_browser_fingerprint(
-        refreshed_browser
-    ) != _backtest_browser_fingerprint(final_browser):
-        raise IntegrityError(
-            "backtest browser evidence changed after research synchronization"
-        )
-    browser = final_browser
+    if first:
+        a, b = research_before["export_owner"], research_after["export_owner"]
+        if (a["path"] == b["path"] or a["space"] != b["space"]
+                or (a["dev"],a["ino"]) == (b["dev"],b["ino"])
+                or research_after["bundle"]["metadata"]["backtest_id"] != refreshed["aliases"][0]):
+            raise IntegrityError("independent export identity missing")
+    else:
+        browser = fetch_backtest_browser_evidence(page, str(final["detail_url"]))
+        if _backtest_browser_fingerprint(refreshed_browser) != _backtest_browser_fingerprint(browser):
+            raise IntegrityError("backtest browser evidence changed after research synchronization")
     research = research_after
     if execution and "history" in proof:
         actual = dict(bundle=research["bundle"], attribution=research["attribution"])
         if _research_remote_fingerprint(actual) != proof["history"]["facts"]:
             raise IntegrityError("trial result changed")
+        if proof.get("experiment") and not all(
+                sample.get("export_owner") for sample in (research_before, research_after)):
+            raise IntegrityError("missing export owner")
+        samples = (research_after,) if first else (research_before, research_after)
+        retained.extend(sample for sample in samples
+                        if sample.get("export_owner"))
     remote_fingerprint = _canonical_sha256(
         {
             "target": _target_fingerprint(final),
@@ -1944,18 +2161,28 @@ def sync_selected_backtest(
         ),
         "collection_after_sha256": _canonical_sha256(
             {
-                "browser": _backtest_browser_fingerprint(final_browser),
+                "browser": _backtest_browser_fingerprint(browser),
                 "research": _research_remote_fingerprint(research_after),
             }
         ),
     }
 
+    if not execution:
+        if existing and not existing["source"].get("created_at") and existing.get("fence")!=target["fence"]:
+            raise IntegrityError("legacy archive fingerprint changed")
+        if existing and contract_current:
+            existing = _ensure_queryable_attribution(object_dir, existing)
+        _strategy_id(index_path,strategy_name,str(strategy["edit_url"]),expected=strategy_id)
+        _write_strategy(strategy_dir, strategy)
     if restore_options:
         if (not existing or target["status"]!="done" or existing["fence"]!=target["fence"]
                 or existing["collection_fence"]!=target["collection_fence"]
                 or not _backtest_identity_matches(object_dir,existing,target,str(browser["code"]))
                 or verify_existing_manifest(object_dir)!=existing):
             raise IntegrityError("cleaned archive or source changed")
+        if execution and "history" in proof:
+            fixed.append_aliases(repository,object_dir,proof["history_binding"],
+                                 selected_ids-recorded,_now())
         return dict(status="unchanged",strategy_id=strategy_id,backtest_id=object_dir.name,
                     manifest=existing)
     staging_root = repository / ".local" / "joinquant-sync"
@@ -1966,6 +2193,8 @@ def sync_selected_backtest(
         manifest, staged = _build_backtest_batch(
             Path(directory), target, browser, research, attribution
         )
+        if not execution and target.get("created_at"):
+            manifest["source"].update(created_at=target["created_at"],date_range=target["date_range"])
         if execution:
             if "history" in proof:
                 history = proof["history"]
@@ -1973,7 +2202,8 @@ def sync_selected_backtest(
                 source.update(created_at=history["created_at"], date_range=history["date_range"],
                               history_binding=proof["history_binding"])
                 ids = [entry["remote_id"] for entry in source["aliases"]]
-                ids.extend([proof["receipt"].split("=")[-1], *refreshed["aliases"], *final["aliases"]])
+                ids.extend([proof["receipt"].split("=")[-1], *refreshed["aliases"], *final["aliases"],
+                            *history.get("observed_ids", [])])
                 source["aliases"] = [dict(remote_id=value) for value in dict.fromkeys(ids)]
             manifest["source"]["page_ordinal"]=target["page_ordinal"]
             manifest["object"]["local_id"]=local_id
@@ -1990,15 +2220,11 @@ def sync_selected_backtest(
             and _backtest_archive_current(object_dir, existing)
         ):
             if execution and "history" in proof:
-                aliases = existing["source"]["aliases"]
-                additions = [item for item in manifest["source"]["aliases"] if item not in aliases]
-                if additions:
-                    # Publish only the extended alias list. Keep every original file and source URL.
-                    existing["source"]["aliases"] = aliases + additions
-                    commit_manifest(object_dir, existing, [])
-            _update_backtest_params_pointer(object_dir, existing)
-            _cleanup_unreferenced_backtest_files(object_dir, existing)
+                fixed.append_aliases(repository,object_dir,proof["history_binding"],
+                                     selected_ids-recorded,_now())
             if not execution:
+                _update_backtest_params_pointer(object_dir, existing)
+                _cleanup_unreferenced_backtest_files(object_dir, existing)
                 _update_strategy_latest(
                     index_path,
                     strategy_id,
@@ -2011,6 +2237,8 @@ def sync_selected_backtest(
                 "backtest_id": object_dir.name,
                 "manifest": existing,
             }
+        if execution and existing:
+            raise IntegrityError("refusing to replace a frozen execution")
         partial = manifest["gate"]["status"] != "pass"
         commit_manifest(
             object_dir,

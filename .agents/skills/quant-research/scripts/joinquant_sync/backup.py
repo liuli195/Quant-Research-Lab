@@ -122,8 +122,9 @@ def _restore(root, rel, paths):
             cwd=root,env=env,capture_output=True,timeout=300,check=True)
         return result.stdout.decode().strip()
 
-    git("clone","--no-local","--no-checkout","--depth=1","--filter=blob:none",
-        "--single-branch","--branch","main",REMOTE,"copy")
+    if not (root/"copy").exists():
+        git("clone","--no-local","--no-checkout","--depth=1",
+            "--single-branch","--branch","main",REMOTE,"copy")
     commit = git("-C","copy","rev-parse","refs/remotes/origin/main")
     names = [rel+"/"+name for name in paths]
     entries = git("-C","copy","ls-tree","-r","-z",commit,"--",rel).rstrip("\0").split("\0")
@@ -136,16 +137,42 @@ def _restore(root, rel, paths):
     return commit, root/"copy"/rel
 
 
-def verify(folder):
+def main_commit():
+    env = {k:v for k,v in os.environ.items() if not k.upper().startswith("GIT_")}
+    env.update(GIT_TERMINAL_PROMPT="0", GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+    result = subprocess.run(["git", "ls-remote", "--exit-code", REMOTE, "refs/heads/main"],
+                            check=True, capture_output=True, timeout=60, env=env)
+    value, ref = result.stdout.decode().split()
+    if ref != "refs/heads/main" or not re.fullmatch("[0-9a-f]{40}", value):
+        raise ValueError("unconfirmed main")
+    return value
+
+
+def verify(folder, *, export=None, exports=None):
     local, _, paths = inspect(folder)
+    from .space import export_copy
+    extras = [(export_copy(item["path"]), item) for item in ([export] if export else exports or ())]
+    paths.extend(name for name, _ in extras)
     with tempfile.TemporaryDirectory(prefix="jq-backup-") as tmp:
         commit, restored = _restore(Path(tmp),local["object"],paths)
         remote, _, _ = inspect(restored)
         if local!=remote or any((restored/p).stat().st_size!=(folder/p).stat().st_size for p in paths):
             raise ValueError("remote content mismatch")
+        for extra, item in extras:
+            if ((folder/extra).resolve() != (folder/extra).absolute()
+                    or (restored/extra).read_bytes() != (folder/extra).read_bytes()
+                    or digest(gzip.decompress((restored/extra).read_bytes())) != item["sha256"]):
+                raise ValueError("remote export mismatch")
         if inspect(folder)[0]!=local:
             raise ValueError("local archive changed")
-        return dict(remote,repository=REMOTE,commit=commit,status="verified")
+        result = dict(remote,repository=REMOTE,commit=commit,status="verified")
+        if exports is not None:
+            result["files"] = {p: dict(size=(restored/p).stat().st_size,
+                                      sha256=digest((restored/p).read_bytes())) for p in paths}
+            if any(digest((folder/p).read_bytes()) != record["sha256"]
+                   for p, record in result["files"].items()):
+                raise ValueError("backup bytes changed")
+        return result
 
 
 def run(args):

@@ -79,6 +79,10 @@ def _render(source, scenario, token, *, legacy):
         raise ValueError("scenario drift")
     config = {"PLATFORM_CAPITAL":int(spec["settings"]["capital"]),"SCENARIO":scenario, "JQ_AUTO_AUDIT_PATH":token+".jsonl",
               "NOTIFY":False, "BACKTEST_NOTIFY":"off"}
+    if any(re.search(r"(?m)^JQ_COMPILE_LOG\s*=", module) for module in spec["modules"].values()):
+        config["JQ_COMPILE_LOG"] = "jq93"+digest("compile:"+token)[:32]+".jsonl"
+    if any(re.search(r"(?m)^JQ_SOURCE_SHA\s*=", module) for module in spec["modules"].values()):
+        config["JQ_SOURCE_SHA"] = digest(source)
     parts, defined, assigned = ([] if legacy else ["from builtins import any, all, sum, divmod"]), set(), set()
     modules = spec["modules"]
     for name in spec["order"]:

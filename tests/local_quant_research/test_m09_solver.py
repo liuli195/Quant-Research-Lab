@@ -13,6 +13,7 @@ def opening(repo_root, monkeypatch, prices, weights, cash, cap, **settings):
     cfg = m.Settings({"parameters": dict(Commission=0, Slippage=0, Minimum=0,
                                          Bank=0, **settings)})
     day = "2025-12-31"
+    host.g.prepared = "prior"
     host.g.previous_day, host.g.next_day = "prior", day
     host.g.weekly, host.g.cfg = weights, cfg
     host.g.book = m.Accounts(cfg=cfg, limits={"broker": cap},
@@ -330,7 +331,7 @@ def test_local_shortfall(repo_root,monkeypatch,action,recover):
     # Replay the same external execution reports through the platform.
     api = host.callbacks["open"].__globals__
     api["SCENARIO"] = scenario
-    host.app["initialize"](host.context)
+    host.start_experiment()
     host.prepare(dates[1])
     interrupted = False
     pending = []

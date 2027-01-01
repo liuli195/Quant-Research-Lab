@@ -52,18 +52,30 @@ class ResearchFiles:
 
 
 @contextmanager
-def connect(profile):
+def connect(profile, account=None):
     with open_authenticated_context(profile,headless=True) as context:
-        yield ResearchFiles(_research_frame(context.pages[0]))
+        page = context.pages[0]
+        if account is not None:
+            from .trial import Trial
+            from .space import ExclusiveFiles
+            Trial.account(None, page, account, hashed=True)
+            yield ExclusiveFiles(_research_frame(page))
+        else:
+            yield ResearchFiles(_research_frame(page))
+
+
+def require_backup(proof):
+    if (proof["status"] != "verified" or proof["repository"] != backup.REMOTE
+            or not re.fullmatch("[0-9a-f]{40}", proof["commit"])):
+        raise ValueError("unverified backup")
 
 
 def _validate(plan, proof):
+    require_backup(proof)
     snapshot=plan["snapshot"]
     if (plan["backup"]!=proof or not snapshot["account"] or not snapshot["version"]
             or snapshot["size"]!=proof["bytes"] or snapshot["sha256"]!=proof["sha256"]
             or not proof["url"] or snapshot["references"]!=[proof["url"]]
-            or proof["status"]!="verified" or proof["repository"]!=backup.REMOTE
-            or not re.fullmatch("[0-9a-f]{40}",proof["commit"])
             or plan["confirm"]!=checksum(dict(backup=proof,snapshot=snapshot))):
         raise ValueError("unsafe or changed ownership")
 
@@ -77,7 +89,11 @@ def _receipt(path):
     return result
 
 
-def recovery(folder,source,url,code):
+def recovery(folder,source,url,code,*,slot=None,token=None):
+    if slot and token:
+        from .space import recover, root
+        if (root(slot,token)/"log").exists():
+            return recover(folder,slot,token,source,url,code)
     intent,receipt=paths(folder)
     if not receipt.exists():
         if intent.exists():
@@ -144,9 +160,17 @@ def run(args,profile):
     try:
         folder=Path(args.object).resolve()
         backup.relative(folder)
-        with connect(profile) as store:
-            result=handle(folder,store,getattr(args,"confirm",None))
+        if args.execution:
+            from . import space
+            result=space.run(args,profile,folder)
+        elif args.export or args.action or getattr(args,"exclusive",False):
+            raise ValueError("execution required")
+        else:
+            with connect(profile) as store:
+                result=handle(folder,store,getattr(args,"confirm",None))
     except Exception as exc:
         result=dict(status="blocked",reason=type(exc).__name__)
+        if args.execution and type(exc) is ValueError:
+            result["detail"]=str(exc).splitlines()[0][:120] if str(exc) else "invalid evidence"
     print(json.dumps(result,sort_keys=True))
     return int(result.get("status")=="blocked")
