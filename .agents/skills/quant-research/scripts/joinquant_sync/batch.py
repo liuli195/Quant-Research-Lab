@@ -41,6 +41,8 @@ class Window(ExitStack):
         self.store = self.root = None
         self.previous = previous
         self.purged = {}
+        self.isolated = {}
+        self.completed = {}
         self.resumed = {}
         self.receipts = {}
         self.stats["runs"]={}
@@ -149,8 +151,12 @@ class Window(ExitStack):
                 self.execute = self.enter_context(self.kernel())
                 self.store.batch = self
             self.binding = fixed.fingerprint([account,self.store.account,sorted(self.names)])
-            self.segments = [p["capacity"] for p in self.previous if p.get("capacity",{}).get("purged")
-                             and p["capacity"]["binding"]==self.binding]
+            self.segments = []
+            for attempt in self.previous:
+                part = attempt.get("capacity", {})
+                # Before the first purge the existing move-only recovery needs no offset.
+                if part.get("purged") or (self.segments and part.get("isolated")):
+                    self.segments.append(part)
             self.before = self.measure()
         if cleanup.workspace(self.store.frame)!=self.store.account:
             raise ValueError("workspace changed")
@@ -201,6 +207,8 @@ class Window(ExitStack):
         resumed = {name:stamp for name,stamp in self.resumed.items() if name in self.purged}
         if resumed:
             measured["resumed"] = resumed
+        if self.isolated:
+            measured["isolated"] = dict(self.isolated)
         self.stats["capacity"]=measured
         return measured
 
@@ -208,12 +216,18 @@ class Window(ExitStack):
         if error is not None:
             self.stats.setdefault("operation_error",type(error).__name__)
             self.stats.setdefault("timeout","timeout" in (type(error).__name__+str(error)).lower())
-        if kind and self.purged and "capacity" not in self.stats:
+        if kind and (self.purged or self.isolated) and "capacity" not in self.stats:
             try:
                 self.segment()
             except Exception:
                 self.stats["measurement_failed"]=True
         return super().__exit__(kind,error,tb)
+
+    def check_resume(self):
+        if not self.segments and not self.completed:
+            return
+        if not segments_ok(self.segments,self.binding,self.completed,self.receipts,self.resumed):
+            raise ValueError("unconfirmed prior cleanup measurements")
 
     def finish(self,results):
         if self.store is None:
@@ -224,7 +238,7 @@ class Window(ExitStack):
         self.stats["stage"]="final capacity"
         last = self.segment()
         evidence = dict(segments=self.segments+[last],expected={f["source"]:f["allocated"] for f in files})
-        if any(part.get("resumed") for part in evidence["segments"]):
+        if self.segments:
             evidence["receipts"] = self.receipts
         for rel in self.selected:
             results[rel].update(capacity=evidence,confirmed=capacity_ok(evidence))
@@ -237,7 +251,7 @@ def segment_ok(evidence, receipts=None, incoming=None, outgoing=None):
             or before["neighbors"] != after["neighbors"]):
         return False
     released = before["allocated"]-after["allocated"]
-    if not incoming and not outgoing:
+    if not receipts and not incoming and not outgoing:
         return released >= sum(purged.values())
     # A move adds one trash descriptor. Charge it here and require its exact
     # removal in the next measured segment, never across the idle interval.
@@ -261,17 +275,23 @@ def segment_ok(evidence, receipts=None, incoming=None, outgoing=None):
             and before["count"]-after["count"] == count)
 
 
-def capacity_ok(evidence):
-    segments = evidence["segments"]
+def segments_ok(segments, binding, expected, records, isolated=None):
     observed = {}
-    if not segments or not segments[-1].get("binding") or segments[0].get("resumed"):
+    if not segments or not binding or segments[0].get("resumed"):
         return False
-    records = evidence.get("receipts", {})
     for i,part in enumerate(segments):
         incoming = part.get("resumed")
-        outgoing = segments[i+1].get("resumed") if i+1 < len(segments) else None
-        if (not segment_ok(part, records, incoming, outgoing) or part["binding"]!=segments[-1]["binding"]
-                or observed.keys() & part["purged"].keys()):
+        outgoing = segments[i+1].get("resumed") if i+1 < len(segments) else isolated
+        if (part["binding"]!=binding or observed.keys() & part["purged"].keys()
+                or ("isolated" in part and part["isolated"] != outgoing)
+                or not segment_ok(part, records, incoming, outgoing)):
             return False
         observed.update(part["purged"])
-    return bool(observed and observed==evidence["expected"] and segments[-1]["after"].get("remaining")==0)
+    return bool(observed and observed==expected)
+
+
+def capacity_ok(evidence):
+    segments = evidence["segments"]
+    return bool(segments and segments[-1]["after"].get("remaining")==0
+                and segments_ok(segments,segments[-1].get("binding"),evidence["expected"],
+                                evidence.get("receipts", {})))

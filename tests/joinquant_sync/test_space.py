@@ -792,7 +792,8 @@ def test_resync_preserves_first_export_set(completed, monkeypatch):
 
 
 @pytest.mark.parametrize("change", ["none","changed","duplicate","occupied","second backup","rotate","conflict","old","reference","cross","timeout","lost lock","slow","partial","blank","fresh","disk","queue","queue-use","broken","pagination",
-                                     "resume-first","resume-info","resume-missing","unused","unused-duplicate","unused-blank","unused-changed","account-late",
+                                     "resume-first","resume-info","resume-missing","resume-no-segment","resume-no-both",
+                                     "resume-binding","resume-neighbor","resume-byte","resume-block","resume-three","resume-purge-byte","unused","unused-duplicate","unused-blank","unused-changed","account-late",
                                      "account-missing","account-blank","account-wrong","account-many",
                                      "account-redirect","account-expired"])
 def test_same_slot_batch_before_first_move(completed, monkeypatch, change):
@@ -816,7 +817,7 @@ def test_same_slot_batch_before_first_move(completed, monkeypatch, change):
         neighbors="fixed", allocated=sum(4096 for v in files.values() if v["location"]!="missing"),
         remaining=sum(v["location"]!="missing" for v in files.values())))
     resumed = change.startswith("resume-")
-    stop = 1 if change=="resume-first" else 3
+    stop = {"resume-first":1, "resume-three":2, "resume-purge-byte":2}.get(change,3)
     if resumed:
         def measure(window):
             entries = [v[k] for v in files.values() for k in ("file","info") if k in v]
@@ -967,7 +968,10 @@ def test_same_slot_batch_before_first_move(completed, monkeypatch, change):
         with pytest.raises(archive.ObjectLocked), archive.object_lock(c.slot):
             pass
         if action!="inspect":
-            assert len(restores)==(1 if resumed and len(changes)<stop else 2)
+            if change=="resume-three":
+                assert len(restores)==(1 if len(changes)<2 else 2 if len(changes)==2 else 3)
+            else:
+                assert len(restores)==(1 if resumed and len(changes)<stop else 2)
             changes.append(action)
             assert files[path]==expected
             files[path]=(dict(location="trash",file=dict(expected["file"],ctime=3),
@@ -1002,25 +1006,54 @@ def test_same_slot_batch_before_first_move(completed, monkeypatch, change):
         old = space.transition
         def interrupt(*args):
             result = old(*args)
-            if len(changes)==stop and result["status"]=="isolated":
-                raise RuntimeError("interrupted after move")
+            if len(changes)==stop and result["status"]==("purged" if stop==2 else "isolated"):
+                raise RuntimeError("interrupted after operation")
             return result
         monkeypatch.setattr(space,"transition",interrupt)
         assert jq_sync.main(args)==2 and changes==["trash","purge","trash"][:stop]
         path = pending.directory(profile)/"result-9.json"
-        original = fixed.read(path)["attempts"][0].get("capacity")
-        monkeypatch.setattr(space,"transition",old)
-        if change=="resume-missing":
-            journal = space.root(c.slot,token)/Path(values[token]["exports"][0]).name
-            (journal/"trash-receipt.json").rename(journal/"held.json")
+        interrupted = fixed.read(path)
+        original = interrupted["attempts"][0]["capacity"]
+        if change=="resume-info":
+            # Existing interrupted attempts predate the explicit isolation stamp.
+            original.pop("isolated")
+            fixed.atomic_save(path, interrupted)
+        if change=="resume-three":
+            stop=3
             assert jq_sync.main(args)==2 and changes==["trash","purge","trash"]
+            second = fixed.read(path)["attempts"][1]
+            assert second["capacity"]["purged"]=={}
+            assert second["capacity"]["after"]["allocated"]-second["capacity"]["before"]["allocated"]==4096
+        monkeypatch.setattr(space,"transition",old)
+        if change not in ("resume-info","resume-first","resume-three"):
+            report = fixed.read(path)
+            segment = report["attempts"][0]["capacity"]
+            if change in ("resume-missing","resume-no-both"):
+                journal = space.root(c.slot,token)/Path(values[token]["exports"][0]).name
+                (journal/"trash-receipt.json").rename(journal/"held.json")
+            if change in ("resume-no-segment","resume-no-both"):
+                del report["attempts"][0]["capacity"]
+            elif change=="resume-binding":
+                segment["binding"]="changed"
+            elif change=="resume-neighbor":
+                segment["after"]["neighbors"]="changed"
+            elif change in ("resume-byte","resume-purge-byte","resume-block"):
+                segment["after"]["allocated" if change=="resume-block" else "bytes"]+=1
+            fixed.atomic_save(path,report)
+            assert jq_sync.main(args)==2 and changes==["trash","purge","trash"][:stop]
             return
         assert jq_sync.main(args)==0
         assert changes==["trash","purge"]*3
         assert jq_sync.main(args)==0 and len(changes)==6
         report = fixed.read(path)
+        if change=="resume-three":
+            parts = next(iter(report["runs"].values()))["capacity"]["segments"]
+            assert len(parts)==3 and parts[:2]==[original,second["capacity"]]
+            assert parts[0]["before"]["allocated"]-parts[0]["after"]["allocated"]==90112
+            return
         if stop==1:
-            assert original is None and "resumed" not in report["metrics"]["capacity"]
+            assert original["purged"]=={} and original["isolated"]
+            assert "resumed" not in report["metrics"]["capacity"]
             return
         assert (original["before"]["allocated"],original["after"]["allocated"])==(65531904,65445888)
         assert report["attempts"][0]["capacity"]==original

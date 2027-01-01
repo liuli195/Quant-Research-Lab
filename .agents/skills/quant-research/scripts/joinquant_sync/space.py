@@ -370,8 +370,12 @@ def validate(plan, item):
 def change(store,item,stage,current,destination):
     after = store.request(item["source"], stage, current)
     check_item(item, after, destination)
-    if stage=="purge" and hasattr(store,"batch"):
-        store.batch.purged[item["source"]]=current["file"]["allocated"]
+    if hasattr(store,"batch"):
+        if stage=="trash":
+            store.batch.isolated[item["source"]] = fixed.fingerprint(after)
+        elif stage=="purge":
+            store.batch.isolated.pop(item["source"],None)
+            store.batch.purged[item["source"]]=current["file"]["allocated"]
     return after
 
 
@@ -739,10 +743,16 @@ def clean_run(profile, folder, proof, exports, commit, *, authority, until=None,
                 if (current != moved["after"] or not current["info"].get("allocated")
                         or not current["info"].get("size")):
                     raise ValueError("trash item replaced")
-                batch.resumed[item["source"]] = fixed.fingerprint(current)
+                batch.receipts[item["source"]] = isolation_details(current)
+                batch.resumed[item["source"]] = batch.receipts[item["source"]]["stamp"]
             if (journal/"purge-receipt.json").exists():
-                verified_stage(journal, item, "trash")
+                moved = verified_stage(journal, item, "trash")
                 done = verified_stage(journal, item, "purge")
+                if done["plan"]["before"] != moved["after"]:
+                    raise ValueError("isolation receipt mismatch")
+                if batch:
+                    batch.completed[item["source"]] = done["allocated_before"]
+                    batch.receipts[item["source"]] = isolation_details(moved["after"])
                 if current != done["after"]:
                     raise ValueError("removed name reused")
                 completed[item["source"]] = done
@@ -806,6 +816,8 @@ def clean_run(profile, folder, proof, exports, commit, *, authority, until=None,
         def execute():
             store.slot, store.proof, store.window = slot, proof, window
             store.authority, store.until = authority, until
+            if batch and pending:
+                batch.check_resume()
             for args, confirm in pending:
                 _, _, journal, item, _, _ = args
                 store.source = item["source"]
@@ -821,6 +833,12 @@ def clean_run(profile, folder, proof, exports, commit, *, authority, until=None,
         return execute if grouped else execute()
 
 
+def isolation_details(isolated):
+    info = isolated["info"]
+    return dict(size=isolated["file"]["size"], stamp=fixed.fingerprint(isolated),
+                info_size=info.get("size"), info_allocated=info.get("allocated"))
+
+
 def summary(items, verified, commit, observe=None, *, batched=False, details=None):
     results = []
     for journal, item, _ in items:
@@ -831,10 +849,7 @@ def summary(items, verified, commit, observe=None, *, batched=False, details=Non
         if observe and observe(item) != receipt["after"]:
             raise ValueError("unconfirmed removal")
         if details is not None:
-            isolated = move_receipt["after"]
-            info = isolated["info"]
-            details[item["source"]] = dict(size=isolated["file"]["size"], stamp=fixed.fingerprint(isolated),
-                                            info_size=info.get("size"), info_allocated=info.get("allocated"))
+            details[item["source"]] = isolation_details(move_receipt["after"])
         if batched:
             results.append(dict(source=item["source"],status=receipt["status"],
                                 allocated=receipt["allocated_before"],capacity_scope="batch"))
