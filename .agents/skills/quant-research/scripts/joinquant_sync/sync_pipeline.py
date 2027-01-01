@@ -1798,6 +1798,7 @@ def sync_selected_backtest(
     slot_profile: Path | None = None,
     initial_experiment: bool = False,
     research=None,
+    remaining=None,
 ) -> dict[str, object]:
     from contextlib import ExitStack
 
@@ -1822,7 +1823,7 @@ def sync_selected_backtest(
         if initial_experiment and proof["history"].get("first_page"):
             if fixed.read(slot/(proof["token"]+".collected.json")) != fixed.fingerprint(proof):
                 raise IntegrityError("collection proof changed")
-            options.update(first=execution.parent, research_session=research)
+            options.update(first=execution.parent, research_session=research, remaining=remaining)
         result = _sync_backtest(page,repository,strategy_name,target_selector,attribution_path,
                                 proof,owners,retained,**options)
         if owners:
@@ -1950,10 +1951,10 @@ def first_sample(folder, proof, browser):
 
 
 def _sync_backtest(page, repository, strategy_name, target_selector, attribution_path, proof, owners,
-                   retained, *, first=None, research_session=None):
+                   retained, *, first=None, research_session=None, remaining=None):
     execution = proof is not None
     strategy = None if execution else fetch_strategy_default_code(page, strategy_name)
-    history_options = dict(quick=True) if first else {}
+    history_options = dict(quick=True, remaining=remaining) if first else {}
     targets = discover_history_targets(page, strategy_name, **history_options)
     if execution:
         from scripts.research.deployment import archive_target, require_history

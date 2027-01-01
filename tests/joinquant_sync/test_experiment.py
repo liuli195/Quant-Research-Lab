@@ -290,22 +290,26 @@ def test_platform_limit_before_collection(tmp_path, monkeypatch):
             "--study","compare","--project",str(home/"deployment.json"),"--scenario",
             str(tmp_path/"selection.json"),"--target","【测试】sample","--new-position","--live"]
     assert jq_sync.main(args) == 2
-    assert seen == ["status"]
-    assert fixed.read(out/"timing.json")["platform_seconds"] == 51
-    assert jq_sync.main(args) == 2 and seen == ["status"]
+    assert seen == ["status","status"]
+    stopped = fixed.read(out/"timing.json")
+    assert stopped["platform_seconds"] == 51
+    assert stopped["first_failure"]["reason"]=="formal run exceeded 50 seconds"
+    assert jq_sync.main(args) == 2 and seen == ["status"]*3
+    assert fixed.read(out/"timing.json")["first_failure"]==stopped["first_failure"]
+    seen.clear()
     # A different timed-out attempt with an outstanding formal request may only query it.
     timing = fixed.read(out/"timing.json")
     del timing["platform_seconds"], timing["limit_failure"]
     timing["start"] -= 181
     fixed.atomic_save(out/"timing.json", timing)
     assert jq_sync.main(args)==2
-    assert seen==["status","status"]
+    assert seen==["status"]
     expired = fixed.read(out/"timing.json")
     assert expired["limit_failure"]["reason"]=="experiment exceeded 180 seconds"
     # A completed row whose collection timed out still permits only an original-run check.
     expired["platform_seconds"] = 25
     fixed.atomic_save(out/"timing.json", expired)
-    assert jq_sync.main(args)==2 and seen==["status"]*3
+    assert jq_sync.main(args)==2 and seen==["status"]*2
     after = fixed.read(out/"timing.json")
     assert after["first_failure"]==expired["first_failure"] and after["limit_failure"]==expired["limit_failure"]
     assert after["platform_seconds"]==25 and not (out/"collect-intent.json").exists()
@@ -729,8 +733,9 @@ STATUS_CASES = ("transient", "persistent", "no-receipt", "wrong-row", "failed", 
 
 
 @pytest.mark.parametrize("failure",[True, False, "archive", "drift", "expired", "click", "empty",
-                                    "cap-null", "cap-403", "transient-archive", "duration-drift", "identity-drift", "anchor", "anchor-changed",
-                                    "anchor-missing", "anchor-duplicate", "anchor-empty", "anchor-lost", *STATUS_CASES])
+                                    "cap-null", "cap-403", "transient-archive", "over-source", "duration-drift", "identity-drift", "anchor", "anchor-changed",
+                                    "anchor-missing", "anchor-duplicate", "anchor-empty", "anchor-lost", "anchor-time-list", "anchor-time-history",
+                                    *STATUS_CASES])
 def test_existing_preview_and_approval(tmp_path, monkeypatch, capsys, failure):
     import jq_sync
     from contextlib import nullcontext
@@ -892,6 +897,16 @@ def test_existing_preview_and_approval(tmp_path, monkeypatch, capsys, failure):
     monkeypatch.setattr(trial.run_stage,"build_record",lambda *a:checks.append(1) or dict(status="完成",seconds=2))
     now = trial.time.time()
     monkeypatch.setattr(trial.time,"time",lambda:now+200)
+    if str(failure).startswith("anchor-time"):
+        navigation.clear()
+        page.reset_mock()
+        remaining = trial.Trial.remaining
+        monkeypatch.setattr(trial.Trial, "remaining", lambda job: min(0.25, remaining(job)))
+        def late(*a,**kw):
+            if failure=="anchor-time-list" or "共有" in a[0]:
+                monkeypatch.setattr(trial.time,"time",lambda:now+390)
+        page.wait_for_selector.side_effect=late
+        page.wait_for_function.side_effect=late
     rc=jq_sync.main([*args,"--approve",key])
     output = [json.loads(x) for x in capsys.readouterr().out.splitlines()]
     if anchored:
@@ -910,6 +925,13 @@ def test_existing_preview_and_approval(tmp_path, monkeypatch, capsys, failure):
             assert editor_visits==["load"]*10
             assert sum("readEffectiveBacktestParams()" in call.args[0]
                        and "ide-container" in call.args[0] for call in page.wait_for_function.call_args_list)==10
+        elif failure.startswith("anchor-time"):
+            assert rc==2 and "exceeded 180" in output[-1]["reason"],output[-1]
+            assert not sources and not reads and not lifecycle
+            assert sum("/backtest/list?" in url for url,_ in navigation)==int(failure=="anchor-time-history")
+            for call in [*page.goto.call_args_list,*page.wait_for_selector.call_args_list,
+                         *page.wait_for_function.call_args_list]:
+                assert 0 < call.kwargs["timeout"] <= 250
         elif failure=="anchor-lost":
             assert rc==2 and "simulation inventory" in output[-1]["reason"] and not lifecycle
             assert not (out/"upload.json").exists()
@@ -924,7 +946,7 @@ def test_existing_preview_and_approval(tmp_path, monkeypatch, capsys, failure):
         checks.clear()
         lifecycle.clear()
         page.locator.return_value.evaluate_all.return_value=[]
-        direct = failure=="transient-archive"
+        direct = failure in ("transient-archive","over-source")
         submissions = []
         def submit(page, account, guard, expected, persist, **kw):
             if failure=="expired":
@@ -996,7 +1018,7 @@ def test_existing_preview_and_approval(tmp_path, monkeypatch, capsys, failure):
                 return browser.parse_history_rows([dict(name=name,page_ordinal=ordinal,created_at="today",
                     date_range=dates["start_date"]+" "+dates["end_date"],
                     detail_id=format(len(polls),"032x") if direct else "d"*32,
-                    status_text=label,duration="00分04秒" if direct else "00分51秒")], evidence=True)
+                    status_text=label,duration="00分04秒" if failure=="transient-archive" else "00分51秒")], evidence=True)
             if failure=="identity-drift":
                 return [dict(name=name,page_ordinal="1",created_at="today" if len(polls)==1 else "other",
                              date_range=dates["start_date"]+" "+dates["end_date"],status="done",
@@ -1010,7 +1032,15 @@ def test_existing_preview_and_approval(tmp_path, monkeypatch, capsys, failure):
                          aliases=[format(len(polls),"032x")],
                          detail_url=trial.BASE+"/algorithm/backtest/detail?backtestId="+format(len(polls),"032x"))]
         monkeypatch.setattr(trial,"discover_history_targets",history)
-        monkeypatch.setattr(trial,"read_backtest_source",lambda *a:(plan["form"]["code"],None))
+        source_reads = []
+        def current_source(*a):
+            source_reads.append(1)
+            if failure=="over-source":
+                assert lifecycle[-1]=="stop"
+                assert fixed.read(out/"timing.json")["first_failure"]["reason"]=="formal run exceeded 50 seconds"
+                return "wrong",None
+            return plan["form"]["code"],None
+        monkeypatch.setattr(trial,"read_backtest_source",current_source)
         def sleep(seconds):
             if direct:
                 assert len(polls)==1 and fixed.read(out/"target.json")["status"]=="unknown"
@@ -1026,7 +1056,10 @@ def test_existing_preview_and_approval(tmp_path, monkeypatch, capsys, failure):
                         "late-unknown":"exceeded 180"}.get(failure, "trial failed or unknown")
             assert expected in output, output.splitlines()[-1]
             immediate = failure in ("failed","cancelled","no-receipt")
-            assert len(polls)==(1 if immediate or failure=="late-unknown" else 2)
+            if failure=="transient":
+                assert len(polls)==3 and source_reads==[1] and '"timeout_check": "status"' in output
+            else:
+                assert len(polls)==(1 if immediate or failure=="late-unknown" else 2)
             assert waits==([] if immediate else [3])
             assert "synthetic-private" not in output
             events = [json.loads(line) for line in output.splitlines() if json.loads(line).get("status")=="unknown"]
@@ -1036,7 +1069,8 @@ def test_existing_preview_and_approval(tmp_path, monkeypatch, capsys, failure):
                 assert "detail_url" not in events[0] and "aliases" not in events[0]
             latest = fixed.read(out/"timing.json")
             assert latest["first_failure"]==metrics["first_failure"]
-            assert [step["stage"] for step in latest["commands"][-1]["steps"]]==["status"]*len(polls)
+            stages = [step["stage"] for step in latest["commands"][-1]["steps"]]
+            assert stages==["status"]*(len(polls)-int(failure=="transient"))
             assert not (out/"collect-intent.json").exists()
             return
         if failure:
@@ -1081,7 +1115,14 @@ def test_existing_preview_and_approval(tmp_path, monkeypatch, capsys, failure):
                 raise ValueError("reached archive")
             monkeypatch.setattr(pipeline,"_build_backtest_batch",halt)
             assert jq_sync.main(reviewed if direct else args)==2
-            error = json.loads(capsys.readouterr().out.splitlines()[-1])
+            output = capsys.readouterr().out.splitlines()
+            error = json.loads(output[-1])
+            if failure=="over-source":
+                assert source_reads==submissions==[1] and len(polls)==3 and not samples and not pages
+                assert error["reason"]=="formal run exceeded 50 seconds"
+                assert any(json.loads(line).get("timeout_check")=="unconfirmed" for line in output)
+                assert not (out/"collect-intent.json").exists() and not (out/"execution.json").exists()
+                return
             if failure=="identity-drift":
                 assert "receipt_mismatch" in error["reason"] and not pages and not samples,error
                 assert fixed.read(out/"target.json")["created_at"]=="today"
@@ -1103,6 +1144,7 @@ def test_existing_preview_and_approval(tmp_path, monkeypatch, capsys, failure):
                 # Initial status, collection, independent post-export check (no prior anchor).
                 assert len(lists)==3 and len(polls)==8
                 assert all(options.get("quick") for options in polls[-3:])
+                assert all(callable(options.get("remaining")) for options in polls)
             if direct:
                 latest = fixed.read(out/"timing.json")
                 assert submissions==[1] and waits==[3] and latest["platform_seconds"]==4
@@ -1118,7 +1160,8 @@ def test_existing_preview_and_approval(tmp_path, monkeypatch, capsys, failure):
             return
         assert jq_sync.main(args)==2
         assert "formal run exceeded" in capsys.readouterr().out
-        assert len(lists)==1 and len(polls)==3
+        assert len(lists)==3 and len(polls)==4 and source_reads==[1]
+        assert submissions==[1]
         assert not (out/"collect-intent.json").exists()
         return
     assert rc==2 and "compile error" in output[-1]["reason"], output[-1]

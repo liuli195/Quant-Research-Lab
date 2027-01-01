@@ -128,6 +128,7 @@ def sync(job, profile, proof, repo, folder, slot):
                 if proof["history"].get("first_page"):
                     from .experiment import research
                     options["research"] = research(job, context.pages[0])
+                    options["remaining"] = job.remaining
                 result = sync_selected_backtest(context.pages[0], repo, proof["target"],
                     proof["receipt"], execution=job.out/"execution.json", slot_profile=profile, initial_experiment=True, **options)
             if result["status"] not in ("committed","unchanged"):

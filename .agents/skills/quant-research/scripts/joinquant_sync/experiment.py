@@ -8,6 +8,8 @@ from pathlib import Path
 from . import fixed, backtest_editor as editor
 from .rehearsal import fingerprint, read
 
+FORMAL_LIMIT = 50
+
 
 def options(parser):
     parser.add_argument("--target", required=True)
@@ -187,13 +189,10 @@ def execute(job, args, profile):
         raise ValueError("experiment timing missing; verify original run")
     clock = Timing(job, args)
     job.clock = clock
+    entering = True
     try:
-        try:
-            clock.check()
-        except TimeoutError:
-            if clock.data["token"] and clock.data.get("platform_seconds", 0) <= 50:
-                inspect_outstanding(job, args, profile)
-            raise
+        clock.check()
+        entering = False
         result = run(job, args, profile)
         clock.check()
         clock.command["reason"] = "stopped" if result else "returned"
@@ -208,6 +207,20 @@ def execute(job, args, profile):
             pass
         clock.command["reason"] = str(exc).splitlines()[0][:160] if str(exc) else type(exc).__name__
         clock.data.setdefault("first_failure", dict(at=time.time(), reason=clock.command["reason"]))
+        if (clock.data["token"] and "limit_failure" in clock.data
+                and (entering or clock.data.get("platform_seconds", 0) > FORMAL_LIMIT)):
+            # run() has closed its session and released the slot. Persist the stop
+            # before using the standalone status path, which never collects.
+            clock.save()
+            try:
+                inspect_outstanding(job, args, profile)
+            except Exception as error:
+                job.log(timeout_check="unconfirmed", error=type(error).__name__)
+            finally:
+                try:
+                    clock.check()
+                except TimeoutError:
+                    pass
         raise
     finally:
         clock.command["end"] = time.time()
@@ -485,8 +498,8 @@ def advance(job, args, profile):
             seconds = h*3600 + m*60 + s
             job.clock.data.update(platform_seconds=seconds, created_at=row["created_at"])
             job.log(platform_seconds=seconds, created_at=row["created_at"])
-            if seconds > 50:
-                job.clock.fail("formal run exceeded 50 seconds")
+            if seconds > FORMAL_LIMIT:
+                job.clock.fail(f"formal run exceeded {FORMAL_LIMIT} seconds")
         stage(job, args, profile, "collect")
     proof = read(job.out / "execution.json")
     if (not seal.is_file() or read(seal) != fingerprint(proof) or proof["token"] != plan["token"]

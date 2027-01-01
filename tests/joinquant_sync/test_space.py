@@ -990,6 +990,7 @@ def test_same_slot_batch_before_first_move(completed, monkeypatch, change):
         if change=="account-late":
             assert len(credit_checks)==1 and len(headers)==1+len(files)*3
             assert page.wait_for_function.call_count==1
+            assert page.goto.call_args.kwargs["timeout"]==30000
             assert 0 < page.wait_for_function.call_args.kwargs["timeout"] <= 1000
         assert lists==["read"]
         metrics=fixed.read(pending.directory(profile)/"result-9.json")["metrics"]

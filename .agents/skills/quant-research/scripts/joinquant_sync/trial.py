@@ -16,6 +16,7 @@ from .archive import object_lock, detect_attribution_writer
 from .browser import (
     open_authenticated_context,
     open_strategy_list,
+    page_timeout,
     ensure_authenticated,
     TargetDiscoveryError,
     discover_history_targets,
@@ -284,8 +285,9 @@ class Trial:
             page.set_default_timeout(12000)
             if op=="status" and self.session and getattr(self.session,"history",None):
                 try:
-                    targets = discover_history_targets(page,self.name,location=self.session.history)
-                except TargetDiscoveryError:
+                    targets = discover_history_targets(page,self.name,location=self.session.history,
+                                                       remaining=self.remaining)
+                except (TargetDiscoveryError, TimeoutError):
                     raise
                 except Exception as exc:
                     self.log(poll_stopped=type(exc).__name__)
@@ -455,12 +457,11 @@ class Trial:
         print(json.dumps(fields, ensure_ascii=False), flush=True)
 
     def account(self, page, expected, *, hashed=False, quick=False):
-        page.goto(
-            BASE + "/view/user/floor?type=creditsdesc", wait_until="domcontentloaded"
-        )
+        remaining = self.remaining if getattr(self, "session", None) else None
+        url = BASE + "/view/user/floor?type=creditsdesc"
+        page.goto(url, wait_until="domcontentloaded", **page_timeout(remaining))
         ensure_authenticated(page)
-        if getattr(self, "session", None) and not hashed:
-            url = BASE + "/view/user/floor?type=creditsdesc"
+        if remaining and not hashed:
             if page.url != url:
                 raise ValueError("account_not_verified")
             page.wait_for_function(
@@ -472,8 +473,8 @@ class Trial:
             if page.url != url:
                 raise ValueError("account_not_verified")
         elif not quick:
-            page.wait_for_load_state("networkidle")
-        text = page.locator("body").inner_text()
+            page.wait_for_load_state("networkidle", **page_timeout(remaining))
+        text = page.locator("body").inner_text(**page_timeout(remaining))
 
         names = [line.strip() for line in text.splitlines()]
         if expected not in ([fingerprint(n) for n in names] if hashed else names):
@@ -482,7 +483,8 @@ class Trial:
         return int(points[1]) if points else None
 
     def listing(self, page):
-        open_strategy_list(page, quick=bool(self.session and not self.args.new_position))
+        remaining = self.remaining if getattr(self, "session", None) else None
+        open_strategy_list(page, quick=bool(remaining and not self.args.new_position), remaining=remaining)
         rows = page.locator("tr.algorithm_list").evaluate_all("""els=>els.map(row=>{
             const titles = [...row.closest('table').querySelectorAll('thead th,thead td')]
                 .map(cell => cell.innerText.trim());
@@ -516,7 +518,7 @@ class Trial:
     def history_options(self, listing):
         options = dict(listed=True) if listing is not None else {}
         if self.session:
-            options["quick"] = True
+            options.update(quick=True, remaining=self.remaining)
             if self.args.operation == "status":
                 options.update(location=self.session.history)
         return options
@@ -788,10 +790,12 @@ class Trial:
         return self.apply_operation(page,op,editor.read_form(page))
 
     def open_editor(self,page,row):
-        page.goto(row["url"], wait_until="load" if self.session else "networkidle")
+        page.goto(row["url"], wait_until="load" if self.session else "networkidle",
+                  **page_timeout(self.remaining if self.session else None))
         if self.session:
             ensure_authenticated(page)
             editor.wait_for_form(page, self.remaining)
+            self.remaining()
         self.guard(page)
         editor.dismiss_quota_notice(page)
 

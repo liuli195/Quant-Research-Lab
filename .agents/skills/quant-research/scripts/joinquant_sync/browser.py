@@ -247,11 +247,19 @@ def discover_active_simulations(page: Page, *, quick=False, inventory=None, acco
     return [item for item in rows if item["status"] == "active"]
 
 
+def page_timeout(remaining, cap=12):
+    if remaining is None:
+        return {}
+    milliseconds = int(min(cap, remaining()) * 1000)
+    if milliseconds < 1:
+        raise TimeoutError("page deadline reached")
+    return dict(timeout=milliseconds)
+
+
 def discover_all_simulations(page: Page, *, quick=False, account=None,
                              remaining=None) -> list[dict[str, object]]:
     url = "https://www.joinquant.com/algorithm/trade/list"
-    options = dict(timeout=min(30000, int(remaining()*1000))) if quick else {}
-    page.goto(url, wait_until="load" if quick else "networkidle", **options)
+    page.goto(url, wait_until="load" if quick else "networkidle", **page_timeout(remaining, 30 if quick else 12))
     ensure_authenticated(page)
     if quick:
         from .offline_page import fingerprint
@@ -266,7 +274,7 @@ def discover_all_simulations(page: Page, *, quick=False, account=None,
                 """selector => {
                     const nodes = document.querySelectorAll(selector);
                     return nodes.length > 1 || (nodes.length === 1 && !!nodes[0].textContent.trim());
-                }""", arg=selector, timeout=min(1000, int(remaining()*1000)))
+                }""", arg=selector, **page_timeout(remaining, 1))
             names = header.all_text_contents()
         remaining()
         if (page.url != url or len(names) != 1 or not names[0].strip()
@@ -369,31 +377,33 @@ def parse_history_rows(
     return sorted(targets.values(), key=lambda item: int(str(item["page_ordinal"])))
 
 
-def open_strategy_list(page, *, quick=False):
+def open_strategy_list(page, *, quick=False, remaining=None):
     url = "https://www.joinquant.com/algorithm/index/list"
-    page.goto(url, wait_until="load" if quick else "networkidle")
+    page.goto(url, wait_until="load" if quick else "networkidle", **page_timeout(remaining))
     ensure_authenticated(page)
     if quick:
-        page.wait_for_selector("tr.algorithm_list a.file_name", state="attached")
+        page.wait_for_selector("tr.algorithm_list a.file_name", state="attached", **page_timeout(remaining))
+        if remaining:
+            remaining()
         if page.url != url:
             raise TargetDiscoveryError("strategy list redirect")
 
 
 def discover_history_targets(page: Page, strategy_name: str, *, listed=False, location=None,
-                             quick=False) -> list[dict[str, object]]:
+                             quick=False, remaining=None) -> list[dict[str, object]]:
     selected = strategy_name.strip()
     if not selected:
         raise TargetDiscoveryError("strategy name is required")
     if location and location.get("url"):
         url = location["url"]
-        page.goto(url, wait_until="domcontentloaded")
+        page.goto(url, wait_until="domcontentloaded", **page_timeout(remaining))
         ensure_authenticated(page)
         if page.url != url:
             raise TargetDiscoveryError("history redirect")
-        return history_pages(page)
+        return history_pages(page, remaining=remaining)
     listing_url = "https://www.joinquant.com/algorithm/index/list"
     if not listed or page.url!=listing_url:
-        open_strategy_list(page, quick=quick)
+        open_strategy_list(page, quick=quick, remaining=remaining)
     else:
         ensure_authenticated(page)
     strategies = page.locator("tr.algorithm_list").evaluate_all(
@@ -413,7 +423,7 @@ def discover_history_targets(page: Page, strategy_name: str, *, listed=False, lo
         raise TargetDiscoveryError("strategy page is missing or ambiguous")
     page.goto(
         urljoin("https://www.joinquant.com", str(matches[0]["history_url"])),
-        wait_until="load" if quick else "networkidle",
+        wait_until="load" if quick else "networkidle", **page_timeout(remaining),
     )
     ensure_authenticated(page)
     if quick or location is not None:
@@ -427,12 +437,12 @@ def discover_history_targets(page: Page, strategy_name: str, *, listed=False, lo
             r"""() => {
                 const total = document.body.innerText.match(/共有\s*(\d+)\s*个回测/);
                 return total && (+total[1] === 0 || !!document.querySelector("tr.backtest-tr"));
-            }""")
-    return history_pages(page)
+            }""", **page_timeout(remaining))
+    return history_pages(page, remaining=remaining)
 
 
-def history_pages(page):
-    count_match = re.search(r"共有\s*(\d+)\s*个回测", page.locator("body").inner_text())
+def history_pages(page, *, remaining=None):
+    count_match = re.search(r"共有\s*(\d+)\s*个回测", page.locator("body").inner_text(**page_timeout(remaining)))
     if count_match is None:
         raise TargetDiscoveryError("history total count is missing")
     expected_count = int(count_match.group(1))
@@ -472,9 +482,9 @@ def history_pages(page):
             raise TargetDiscoveryError("unbounded history pagination")
         visited.add(page_url)
         if page.url != page_url:
-            page.goto(page_url, wait_until="networkidle")
+            page.goto(page_url, wait_until="networkidle", **page_timeout(remaining))
             ensure_authenticated(page)
-        total = re.search(r"共有\s*(\d+)\s*个回测", page.locator("body").inner_text())
+        total = re.search(r"共有\s*(\d+)\s*个回测", page.locator("body").inner_text(**page_timeout(remaining)))
         if not total or int(total[1]) != expected_count:
             raise TargetDiscoveryError("history total changed")
         rows = page.locator("tr.backtest-tr").evaluate_all(row_script)
@@ -496,6 +506,8 @@ def history_pages(page):
                 raise TargetDiscoveryError("unexpected history pagination link")
             if url not in visited and url not in pending:
                 pending.append(url)
+    if remaining:
+        remaining()
     targets = all_rows
     if len(targets) != expected_count:
         raise TargetDiscoveryError(
