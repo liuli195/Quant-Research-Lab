@@ -216,9 +216,26 @@ def discover_active_simulations(page: Page, *, quick=False, inventory=None) -> l
         current = {row["page_space_id"]:(row["name"],row["status"]) for row in rows}
         candidates = page.locator(
             'tr[_status], tr[data-backtestspaceid], tr:has(td[_backtestid]), '
-            'tr:has(a[href*="/algorithm/live/index"])')
+            'tr:has(a[href*="/algorithm/live/index"])').evaluate_all(
+            """
+            elements => elements.map(row => {
+              const names = row.querySelectorAll('td.name a');
+              const vacant = row.matches('tr.over-time[_status="nulltrade"]')
+                && names.length === 1 && !names[0].hasAttribute('href')
+                && !row.querySelector('td[_backtestid], a[href*="/algorithm/live/index"]');
+              return {
+                page_space_id: (row.getAttribute('data-backtestspaceid') || '').trim(),
+                empty_label: vacant ? names[0].textContent.trim() : '',
+              };
+            })
+            """
+        )
+        spaces = [row["page_space_id"] for row in candidates]
+        occupied = {row["page_space_id"] for row in candidates
+                    if row.get("empty_label") != "您尚未使用的模拟位"}
         if (page.url != "https://www.joinquant.com/algorithm/trade/list"
-                or not current or len(rows) != candidates.count()
+                or not current or not all(spaces) or len(set(spaces)) != len(spaces)
+                or occupied != current.keys()
                 or page.locator('li.page:not(.selected):not(.active) a, li.next a, li.previous a, '
                                 'a[rel="next"], a[rel="prev"], a[href*="/algorithm/trade/list?"][href*="page="]').count()
                 or (quick and current != inventory)):

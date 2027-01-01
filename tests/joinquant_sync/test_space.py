@@ -791,7 +791,8 @@ def test_resync_preserves_first_export_set(completed, monkeypatch):
     assert len(list((c.slot/"resync"/c.token).rglob("owner.json")))==2
 
 
-@pytest.mark.parametrize("change", ["none","changed","duplicate","occupied","second backup","rotate","conflict","old","reference","cross","timeout","lost lock","slow","partial","blank","fresh","disk","queue","queue-use","broken","pagination"])
+@pytest.mark.parametrize("change", ["none","changed","duplicate","occupied","second backup","rotate","conflict","old","reference","cross","timeout","lost lock","slow","partial","blank","fresh","disk","queue","queue-use","broken","pagination",
+                                     "unused","unused-duplicate","unused-blank","unused-changed"])
 def test_same_slot_batch_before_first_move(completed, monkeypatch, change):
     from unittest.mock import Mock
     from joinquant_sync import batch, pending, trial, space, archive
@@ -871,10 +872,16 @@ def test_same_slot_batch_before_first_move(completed, monkeypatch, change):
     lists = []
     monkeypatch.setattr(trial.Trial,"listing",lambda *a:lists.append("read") or [])
     monkeypatch.setattr(fixed,"editor_row",lambda *a:None)
-    if change in ("partial","blank","fresh","broken","pagination"):
+    if change in ("partial","blank","fresh","broken","pagination") or change.startswith("unused"):
         def simulations(script):
             rows = [dict(name="other",page_space_id=str(i),status="2",
                          detail_url="/algorithm/live/index?backtestId="+str(i)) for i in (1,2)]
+            if change.startswith("unused"):
+                for row in rows:
+                    row["status"]="1"
+                space_id = {"unused-duplicate":"1","unused-blank":""}.get(change,"3")
+                label = "" if change=="unused-changed" and reads else "您尚未使用的模拟位"
+                rows.append(dict(name="",page_space_id=space_id,status="nulltrade",detail_url="",empty_label=label))
             if change=="blank":
                 return []
             return rows[:1] if reads and change=="partial" else rows
@@ -883,9 +890,8 @@ def test_same_slot_batch_before_first_move(completed, monkeypatch, change):
             element.evaluate_all.side_effect = simulations
             if "li.next" in selector:
                 element.count.return_value = int(change=="pagination" and bool(reads))
-            else:
-                missing = change=="broken" and reads and "data-backtestspaceid" in selector
-                element.count.return_value = len(simulations("")) + int(bool(missing))
+            elif change=="broken" and reads and "data-backtestspaceid" in selector:
+                element.evaluate_all.side_effect = lambda script: simulations(script)+[dict(page_space_id="3")]
             return element
         page.locator.side_effect = locate
         page.goto.side_effect = lambda url,**kw:setattr(page,"url",url)
@@ -959,7 +965,7 @@ def test_same_slot_batch_before_first_move(completed, monkeypatch, change):
         store.request=request
     args=["backtest","cleanup-pending","--pr","9","--resume"]
     rc = jq_sync.main(args)
-    if change in ("none","old","rotate","fresh"):
+    if change in ("none","old","rotate","fresh","unused"):
         assert rc==0
         assert lists==["read"]
         metrics=fixed.read(pending.directory(profile)/"result-9.json")["metrics"]
