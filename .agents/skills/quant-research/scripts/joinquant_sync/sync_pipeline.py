@@ -1953,7 +1953,8 @@ def _sync_backtest(page, repository, strategy_name, target_selector, attribution
                    retained, *, first=None, research_session=None):
     execution = proof is not None
     strategy = None if execution else fetch_strategy_default_code(page, strategy_name)
-    targets = discover_history_targets(page, strategy_name)
+    history_options = dict(quick=True) if first else {}
+    targets = discover_history_targets(page, strategy_name, **history_options)
     if execution:
         from scripts.research.deployment import archive_target, require_history
 
@@ -2086,7 +2087,7 @@ def _sync_backtest(page, repository, strategy_name, target_selector, attribution
             page, str((target.get("aliases") or [""])[0]),
             attribution_path=selected_attribution_path, **restore_options, **export_options)
     def refresh():
-        rows = discover_history_targets(page, strategy_name)
+        rows = discover_history_targets(page, strategy_name, **history_options)
         current = select(rows)
         if execution:
             try:

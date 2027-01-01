@@ -209,11 +209,11 @@ def parse_simulation_rows(
 
 
 def discover_active_simulations(page: Page, *, quick=False, inventory=None, account=None,
-                                remaining=None) -> list[dict[str, object]]:
+                                remaining=None, allow_empty=False) -> list[dict[str, object]]:
     rows = discover_all_simulations(page, quick=quick, account=account, remaining=remaining)
     if inventory is not None:
-        # Only destructive batch cleanup requires a complete initial reference.
-        # A blank page cannot establish that the account has no simulations.
+        # An empty experiment baseline stays on the full path. Never accept it for
+        # destructive cleanup or when rechecking a previously populated inventory.
         current = {row["page_space_id"]:(row["name"],row["status"]) for row in rows}
         candidates = page.locator(
             'tr[_status], tr[data-backtestspaceid], tr:has(td[_backtestid]), '
@@ -235,7 +235,8 @@ def discover_active_simulations(page: Page, *, quick=False, inventory=None, acco
         occupied = {row["page_space_id"] for row in candidates
                     if row.get("empty_label") != "您尚未使用的模拟位"}
         if (page.url != "https://www.joinquant.com/algorithm/trade/list"
-                or not current or not all(spaces) or len(set(spaces)) != len(spaces)
+                or (not current and (quick or not allow_empty))
+                or not all(spaces) or len(set(spaces)) != len(spaces)
                 or occupied != current.keys()
                 or page.locator('li.page:not(.selected):not(.active) a, li.next a, li.previous a, '
                                 'a[rel="next"], a[rel="prev"], a[href*="/algorithm/trade/list?"][href*="page="]').count()
@@ -368,7 +369,18 @@ def parse_history_rows(
     return sorted(targets.values(), key=lambda item: int(str(item["page_ordinal"])))
 
 
-def discover_history_targets(page: Page, strategy_name: str, *, listed=False, location=None) -> list[dict[str, object]]:
+def open_strategy_list(page, *, quick=False):
+    url = "https://www.joinquant.com/algorithm/index/list"
+    page.goto(url, wait_until="load" if quick else "networkidle")
+    ensure_authenticated(page)
+    if quick:
+        page.wait_for_selector("tr.algorithm_list a.file_name", state="attached")
+        if page.url != url:
+            raise TargetDiscoveryError("strategy list redirect")
+
+
+def discover_history_targets(page: Page, strategy_name: str, *, listed=False, location=None,
+                             quick=False) -> list[dict[str, object]]:
     selected = strategy_name.strip()
     if not selected:
         raise TargetDiscoveryError("strategy name is required")
@@ -381,8 +393,9 @@ def discover_history_targets(page: Page, strategy_name: str, *, listed=False, lo
         return history_pages(page)
     listing_url = "https://www.joinquant.com/algorithm/index/list"
     if not listed or page.url!=listing_url:
-        page.goto(listing_url, wait_until="networkidle")
-    ensure_authenticated(page)
+        open_strategy_list(page, quick=quick)
+    else:
+        ensure_authenticated(page)
     strategies = page.locator("tr.algorithm_list").evaluate_all(
         """
         elements => elements.map(row => {
@@ -400,14 +413,21 @@ def discover_history_targets(page: Page, strategy_name: str, *, listed=False, lo
         raise TargetDiscoveryError("strategy page is missing or ambiguous")
     page.goto(
         urljoin("https://www.joinquant.com", str(matches[0]["history_url"])),
-        wait_until="networkidle",
+        wait_until="load" if quick else "networkidle",
     )
     ensure_authenticated(page)
-    if location is not None:
+    if quick or location is not None:
         if (urlsplit(page.url).netloc != "www.joinquant.com"
                 or urlsplit(page.url).path != "/algorithm/backtest/list"):
             raise TargetDiscoveryError("unexpected history page")
-        location["url"] = page.url
+        if location is not None:
+            location["url"] = page.url
+    if quick:
+        page.wait_for_function(
+            r"""() => {
+                const total = document.body.innerText.match(/共有\s*(\d+)\s*个回测/);
+                return total && (+total[1] === 0 || !!document.querySelector("tr.backtest-tr"));
+            }""")
     return history_pages(page)
 
 

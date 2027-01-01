@@ -72,6 +72,19 @@ def dismiss_quota_notice(page):
         page.locator(".modal:visible").wait_for(state="hidden")
 
 
+def wait_for_form(page, remaining):
+    # A loaded document alone does not establish that the editor and its settings are ready.
+    page.wait_for_function(
+        "() => {\n" + CONTROLS.read_text("utf8") + """
+            if (!Object.values(readEffectiveBacktestParams()).every(Boolean)
+                || !document.querySelector("#algo-save-button")?.textContent.trim()
+                || !document.querySelector("#daily-new-backtest-button")) return false;
+            if (document.getElementById("ide-container"))
+                return !!window.ace && !!window.ace.edit("ide-container").getValue().trim();
+            return !!document.getElementById("code")?.value.trim();
+        }""", timeout=click_budget(remaining, 12))
+
+
 def stable_editor(page):
     label = "".join(page.locator("#algo-save-button").inner_text().split())
     if label not in ("保存", "已保存") or page.locator(".modal:visible").count():

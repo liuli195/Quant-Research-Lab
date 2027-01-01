@@ -300,7 +300,15 @@ def test_platform_limit_before_collection(tmp_path, monkeypatch):
     fixed.atomic_save(out/"timing.json", timing)
     assert jq_sync.main(args)==2
     assert seen==["status","status"]
-    assert fixed.read(out/"timing.json")["limit_failure"]["reason"]=="experiment exceeded 180 seconds"
+    expired = fixed.read(out/"timing.json")
+    assert expired["limit_failure"]["reason"]=="experiment exceeded 180 seconds"
+    # A completed row whose collection timed out still permits only an original-run check.
+    expired["platform_seconds"] = 25
+    fixed.atomic_save(out/"timing.json", expired)
+    assert jq_sync.main(args)==2 and seen==["status"]*3
+    after = fixed.read(out/"timing.json")
+    assert after["first_failure"]==expired["first_failure"] and after["limit_failure"]==expired["limit_failure"]
+    assert after["platform_seconds"]==25 and not (out/"collect-intent.json").exists()
 
 
 def test_local_receipt_before_release(tmp_path, monkeypatch, capsys):
@@ -721,7 +729,8 @@ STATUS_CASES = ("transient", "persistent", "no-receipt", "wrong-row", "failed", 
 
 
 @pytest.mark.parametrize("failure",[True, False, "archive", "drift", "expired", "click", "empty",
-                                    "cap-null", "cap-403", "transient-archive", *STATUS_CASES])
+                                    "cap-null", "cap-403", "transient-archive", "duration-drift", "identity-drift", "anchor", "anchor-changed",
+                                    "anchor-missing", "anchor-duplicate", "anchor-empty", "anchor-lost", *STATUS_CASES])
 def test_existing_preview_and_approval(tmp_path, monkeypatch, capsys, failure):
     import jq_sync
     from contextlib import nullcontext
@@ -751,11 +760,14 @@ def test_existing_preview_and_approval(tmp_path, monkeypatch, capsys, failure):
     page.context.new_page.return_value = page
     page.locator.return_value.count.return_value = 0
     monkeypatch.setattr(trial,"open_authenticated_context",lambda *a,**kw:nullcontext(SimpleNamespace(pages=[page])))
-    monkeypatch.setattr(trial.Trial,"account",lambda *a,**kw:10)
-    monkeypatch.setattr(trial,"discover_active_simulations",lambda p:[])
+    anchored = str(failure).startswith("anchor")
     lists = []
     row = dict(name=name, counts=["0","0"],url=trial.BASE+"/algorithm/index/edit?algorithmId="+"a"*32+"&backtest=0")
-    monkeypatch.setattr(trial.Trial,"listing",lambda *a:lists.append(1) or [row])
+    if not anchored:
+        page.goto.side_effect = lambda url,**kw:setattr(page,"url",url)
+        monkeypatch.setattr(trial.Trial,"account",lambda *a,**kw:10)
+        monkeypatch.setattr(trial,"discover_active_simulations",lambda p,**kw:[])
+        monkeypatch.setattr(trial.Trial,"listing",lambda *a:lists.append(1) or [row])
     monkeypatch.setattr(trial.Trial,"guard",lambda *a:None)
     monkeypatch.setattr(trial.editor,"stable_editor",lambda *a:None)
     monkeypatch.setattr(trial.editor,"dismiss_quota_notice",lambda *a:None)
@@ -768,6 +780,72 @@ def test_existing_preview_and_approval(tmp_path, monkeypatch, capsys, failure):
             "--study","compare","--project",str(home/"deployment.json"),"--scenario",
             str(tmp_path/"selection.json"),"--target",name,"--live","--basis","prior",
             "--compile-minutes","0.1","--estimate-minutes","1"]
+    if anchored:
+        from scripts.research import deployment
+        prior = deployment.identity(plan["baseline"],plan["scenario"],"prior",plan["study"])
+        doc.update(deployment.archived_form(plan["source"],plan["scenario"],prior))
+        code = doc["code"]
+        digest = deployment.digest(code.strip())
+        receipt = trial.BASE+"/algorithm/backtest/detail?backtestId="+"b"*32
+        dates = doc["settings"]
+        anchor = {k:plan[k] for k in ("source","scenario","study","baseline")}
+        old = dict(name="before rename", page_ordinal="1", created_at="prior",status="done",
+                   date_range=dates["start_date"]+" "+dates["end_date"],detail_url=receipt,aliases=["b"*32])
+        anchor.update(token=prior,run="prior",ordinal="1",target=old["name"],offline=False,
+                      receipt=receipt,receipt_binding=fixed.fingerprint([receipt,prior,digest]),
+                      executed_sha256=digest, history=dict(deployment.history_identity(old),
+                      account=fixed.fingerprint("offline"),audit="a"*64,facts="b"*64))
+        anchor["history_binding"] = deployment.history_signature(anchor)
+        history = [old]+[dict(old,name=name,page_ordinal=str(i),created_at=str(i),
+                             detail_url=receipt[:-32]+format(i,"032x"),aliases=[format(i,"032x")])
+                         for i in range(2,12)]
+        fixed.atomic_save(slot/"state.json",dict(name=name,pending=None,history=history,anchor=anchor,
+                          previous=anchor,known_ids=[],defaults=dates))
+        row.update(counts=["0","11"],url=row["url"][:-1]+"11")
+        reads, sources = [], []
+        def prior_history(*a,**kw):
+            reads.append(1)
+            rows = [dict(r,source_id=f"src{len(reads)}-{i}") for i,r in enumerate(history)]
+            if failure=="anchor-missing":
+                rows[0].pop("source_id")
+            if failure=="anchor-duplicate":
+                rows[1]["source_id"]=rows[0]["source_id"]
+            return rows
+        def source(script,arg):
+            sources.append(arg["url"].split("=")[-1])
+            altered = failure=="anchor-changed" and len(reads)==2
+            return dict(ok=True,value=dict(data=dict(source=code+"# altered" if altered else code)))
+        navigation = []
+        def visit(url,**kw):
+            page.url = url
+            navigation.append((url,kw.get("wait_until")))
+        def locate(selector):
+            el = Mock()
+            el.count.return_value = 0
+            el.evaluate_all.return_value = []
+            if selector=="body":
+                el.inner_text.return_value = "offline\n可用积分：10\n共有11个回测"
+            if selector=="tr.algorithm_list":
+                def listing(script):
+                    if "history_url" in script:
+                        return [dict(name=name,history_url="/algorithm/backtest/list?algorithmId=test")]
+                    lists.append(1)
+                    return [dict(row)]
+                el.evaluate_all.side_effect = listing
+            if selector=="tr.backtest-tr":
+                el.evaluate_all.side_effect = lambda script:[dict(r,detail_id=r["aliases"][0],status_text="完成")
+                                                            for r in prior_history()]
+            if selector==".nav-user-header-name h3":
+                el.all_text_contents.return_value=["offline"]
+            if (selector.startswith("tr[_status]") and failure!="anchor-empty"
+                    and not (failure=="anchor-lost" and reads)):
+                el.evaluate_all.return_value=[dict(name="unrelated",status="1",page_space_id="1",
+                                                   detail_url="/algorithm/live/index?backtestId=1")]
+            return el
+        page.goto.side_effect = visit
+        page.locator.side_effect = locate
+        monkeypatch.setattr(trial,"read_backtest_source",lambda *a:pytest.fail("opened anchor detail"))
+        page.evaluate.side_effect = source
     assert jq_sync.main(args)==0
     output = [json.loads(x) for x in capsys.readouterr().out.splitlines()]
     key, = [event["approval"] for event in output if "approval" in event]
@@ -804,7 +882,7 @@ def test_existing_preview_and_approval(tmp_path, monkeypatch, capsys, failure):
         persist()
         if failure is True:
             return dict(errors="ValueError",log="",running=False)
-        row.update(counts=["1","0"],builds=trial.BASE+"/algorithm/backtest/buildList?algorithmId="+"a"*32)
+        row.update(counts=["1",row["counts"][1]],builds=trial.BASE+"/algorithm/backtest/buildList?algorithmId="+"a"*32)
         short, = [p for p in tmp_path.glob("*.jsonl") if p.stem!=plan["token"]]
         short.write_text("test")
         return dict(errors="",log="compile-complete "+short.name,running=False)
@@ -816,6 +894,29 @@ def test_existing_preview_and_approval(tmp_path, monkeypatch, capsys, failure):
     monkeypatch.setattr(trial.time,"time",lambda:now+200)
     rc=jq_sync.main([*args,"--approve",key])
     output = [json.loads(x) for x in capsys.readouterr().out.splitlines()]
+    if anchored:
+        if failure in ("anchor","anchor-empty"):
+            assert rc==0 and (out/"compile-checked.json").exists(),output[-1]
+            assert len(reads)==8 and sources==[f"src{i}-0" for i in range(1,9)]
+            assert len(lists)==9
+            pages = [wait for url,wait in navigation if url==trial.LIST or "/backtest/list?" in url]
+            assert len(pages)==17 and "networkidle" not in pages
+            assert sum("creditsdesc" in url for url,_ in navigation)==7
+            page.wait_for_load_state.assert_not_called()
+            simulation_waits = [wait for url,wait in navigation if "/trade/list" in url]
+            assert simulation_waits==(["networkidle"]*5 if failure=="anchor-empty" else
+                                      ["networkidle","networkidle","load","load","load"])
+            editor_visits = [wait for url,wait in navigation if "/index/edit?" in url]
+            assert editor_visits==["load"]*10
+            assert sum("readEffectiveBacktestParams()" in call.args[0]
+                       and "ide-container" in call.args[0] for call in page.wait_for_function.call_args_list)==10
+        elif failure=="anchor-lost":
+            assert rc==2 and "simulation inventory" in output[-1]["reason"] and not lifecycle
+            assert not (out/"upload.json").exists()
+        else:
+            assert rc==2 and not (out/"binding.json").exists() and not lifecycle
+            assert ("wrong project execution" if failure=="anchor-changed" else "history source") in output[-1]["reason"]
+        return
     if failure is not True:
         assert rc==0,output[-1]
         review, = [r["review"] for r in output if r.get("paused")=="compile-review"]
@@ -896,10 +997,16 @@ def test_existing_preview_and_approval(tmp_path, monkeypatch, capsys, failure):
                     date_range=dates["start_date"]+" "+dates["end_date"],
                     detail_id=format(len(polls),"032x") if direct else "d"*32,
                     status_text=label,duration="00分04秒" if direct else "00分51秒")], evidence=True)
+            if failure=="identity-drift":
+                return [dict(name=name,page_ordinal="1",created_at="today" if len(polls)==1 else "other",
+                             date_range=dates["start_date"]+" "+dates["end_date"],status="done",
+                             duration="00分25秒",aliases=["a"*32],
+                             detail_url=trial.BASE+"/algorithm/backtest/detail?backtestId="+"a"*32)]
             return [dict(name=name,page_ordinal="1",created_at="today",
                          date_range=dates["start_date"]+" "+dates["end_date"],
                          status="running" if len(polls)<3 else "done",
-                         duration="00分51秒" if failure is False else "00分50秒",
+                         duration="00分51秒" if failure is False or (
+                             failure=="duration-drift" and len(polls)>3) else "00分50秒",
                          aliases=[format(len(polls),"032x")],
                          detail_url=trial.BASE+"/algorithm/backtest/detail?backtestId="+format(len(polls),"032x"))]
         monkeypatch.setattr(trial,"discover_history_targets",history)
@@ -975,6 +1082,14 @@ def test_existing_preview_and_approval(tmp_path, monkeypatch, capsys, failure):
             monkeypatch.setattr(pipeline,"_build_backtest_batch",halt)
             assert jq_sync.main(reviewed if direct else args)==2
             error = json.loads(capsys.readouterr().out.splitlines()[-1])
+            if failure=="identity-drift":
+                assert "receipt_mismatch" in error["reason"] and not pages and not samples,error
+                assert fixed.read(out/"target.json")["created_at"]=="today"
+                return
+            if failure=="duration-drift":
+                assert "duration changed" in error["reason"] and not pages and not samples,error
+                assert not (out/"collect-intent.json").exists()
+                return
             if failure in ("empty","cap-null"):
                 assert "incomplete normal log" in error["reason"],error
                 assert not samples and len(pages)==1 and not (out/"sync-start.json").exists()
@@ -984,6 +1099,10 @@ def test_existing_preview_and_approval(tmp_path, monkeypatch, capsys, failure):
             assert len(pages)==2 and len(set(pages))==2
             assert len(samples)==(2 if expected_archive else 1) and len(set(samples))==len(samples)
             assert fixed.read(slot/"state.json")["pending"]==plan["token"]
+            if failure=="archive":
+                # Initial status, collection, independent post-export check (no prior anchor).
+                assert len(lists)==3 and len(polls)==8
+                assert all(options.get("quick") for options in polls[-3:])
             if direct:
                 latest = fixed.read(out/"timing.json")
                 assert submissions==[1] and waits==[3] and latest["platform_seconds"]==4
@@ -999,7 +1118,7 @@ def test_existing_preview_and_approval(tmp_path, monkeypatch, capsys, failure):
             return
         assert jq_sync.main(args)==2
         assert "formal run exceeded" in capsys.readouterr().out
-        assert len(lists)==2 and len(polls)==4
+        assert len(lists)==1 and len(polls)==3
         assert not (out/"collect-intent.json").exists()
         return
     assert rc==2 and "compile error" in output[-1]["reason"], output[-1]

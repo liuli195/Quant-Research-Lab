@@ -191,7 +191,7 @@ def execute(job, args, profile):
         try:
             clock.check()
         except TimeoutError:
-            if clock.data["token"] and "platform_seconds" not in clock.data:
+            if clock.data["token"] and clock.data.get("platform_seconds", 0) <= 50:
                 inspect_outstanding(job, args, profile)
             raise
         result = run(job, args, profile)
@@ -235,7 +235,7 @@ def run(job, args, profile):
     from . import publication
     plan = read(job.out/"plan.json")
     with one_run(plan["token"]) as stats, ExitStack() as stack:
-        job.session = Namespace(stack=stack, context=None, clock=job.clock)
+        job.session = Namespace(stack=stack, context=None, clock=job.clock, simulations={})
         try:
             confirm_previous(job, profile, args.account)
             if not (job.out / "binding.json").exists():

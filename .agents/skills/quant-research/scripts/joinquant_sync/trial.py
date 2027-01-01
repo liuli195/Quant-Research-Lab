@@ -15,6 +15,7 @@ from . import backtest_editor as editor, rehearsal, readiness, fixed, run_stage
 from .archive import object_lock, detect_attribution_writer
 from .browser import (
     open_authenticated_context,
+    open_strategy_list,
     ensure_authenticated,
     TargetDiscoveryError,
     discover_history_targets,
@@ -291,7 +292,7 @@ class Trial:
                     self.session.history = {}
                 else:
                     self.history(page,op,poll=targets)
-                    if not self.completed:
+                    if not self.completed or not args.public_backup:
                         return
             credits=self.account(page,args.account)
             self.log(request=op, credits=credits)
@@ -300,7 +301,12 @@ class Trial:
                 names = {self.name}
                 if op == "bind" and self.anchor:
                     names.add(self.anchor["target"])
-                self.active_names = {row["name"] for row in discover_active_simulations(page)}
+                options = {}
+                if self.session and not args.new_position:
+                    inventory = self.session.simulations
+                    options = dict(inventory=inventory, quick=bool(inventory), allow_empty=True,
+                                   account=fingerprint(args.account), remaining=self.remaining)
+                self.active_names = {row["name"] for row in discover_active_simulations(page, **options)}
                 if self.active_names & names:
                     raise ValueError("active simulation present")
             rows = self.listing(page)
@@ -453,7 +459,19 @@ class Trial:
             BASE + "/view/user/floor?type=creditsdesc", wait_until="domcontentloaded"
         )
         ensure_authenticated(page)
-        if not quick:
+        if getattr(self, "session", None) and not hashed:
+            url = BASE + "/view/user/floor?type=creditsdesc"
+            if page.url != url:
+                raise ValueError("account_not_verified")
+            page.wait_for_function(
+                r"""name => {
+                    const text = document.body.innerText;
+                    return /可用积分[：:]\s*-?\d+/.test(text)
+                        && text.split("\n").some(line => line.trim() === name);
+                }""", arg=expected, timeout=editor.click_budget(self.remaining, 12))
+            if page.url != url:
+                raise ValueError("account_not_verified")
+        elif not quick:
             page.wait_for_load_state("networkidle")
         text = page.locator("body").inner_text()
 
@@ -464,8 +482,7 @@ class Trial:
         return int(points[1]) if points else None
 
     def listing(self, page):
-        page.goto(LIST, wait_until="networkidle")
-        ensure_authenticated(page)
+        open_strategy_list(page, quick=bool(self.session and not self.args.new_position))
         rows = page.locator("tr.algorithm_list").evaluate_all("""els=>els.map(row=>{
             const titles = [...row.closest('table').querySelectorAll('thead th,thead td')]
                 .map(cell => cell.innerText.trim());
@@ -498,8 +515,10 @@ class Trial:
 
     def history_options(self, listing):
         options = dict(listed=True) if listing is not None else {}
-        if self.session and self.args.operation == "status":
-            options.update(location=self.session.history)
+        if self.session:
+            options["quick"] = True
+            if self.args.operation == "status":
+                options.update(location=self.session.history)
         return options
 
     def fixed_history(self, page, name, *, listing=None):
@@ -545,7 +564,18 @@ class Trial:
         ):
             raise ValueError("missing anchor")
         row = found[0]
-        code, _ = read_backtest_source(page, row["detail_url"])
+        if self.session:
+            from .browser import fetch_simulation_code_versions
+            source = row.get("source_id")
+            if not source or sum(r.get("source_id") == source for r in history) != 1:
+                raise ValueError("missing or ambiguous history source")
+            self.remaining()
+            version, = fetch_simulation_code_versions(page, [dict(sourceBacktestId=source)])
+            if version["source_backtest_id"] != source or not version["code"].strip():
+                raise ValueError("invalid history source")
+            code = version["code"]
+        else:
+            code, _ = read_backtest_source(page, row["detail_url"])
         deployment.archive_target(
             anchor,
             dict(row, name=anchor["target"], page_ordinal=anchor["ordinal"]),
@@ -758,7 +788,10 @@ class Trial:
         return self.apply_operation(page,op,editor.read_form(page))
 
     def open_editor(self,page,row):
-        page.goto(row["url"], wait_until="networkidle")
+        page.goto(row["url"], wait_until="load" if self.session else "networkidle")
+        if self.session:
+            ensure_authenticated(page)
+            editor.wait_for_form(page, self.remaining)
         self.guard(page)
         editor.dismiss_quota_notice(page)
 
@@ -1034,11 +1067,23 @@ class Trial:
         self.status_row = item
         if op == "status" and self.session:
             fixed.confirm(self,item)
+            if self.completed and not self.args.public_backup:
+                # Pin the row even on immediate completion. Collection verifies the full source.
+                if not previous.exists():
+                    self.save("target.json", item)
+                self.session.completed_row = item
+                return
         if op == "status" and (not self.completed or poll is not None):
             return
         if item["status"] != "done":
             raise ValueError("not_completed")
         initial = op == "collect" and self.session and not self.args.public_backup
+        if initial:
+            completed = self.session.completed_row
+            if deployment.history_identity(completed) != identity:
+                raise ValueError("receipt_mismatch")
+            if completed.get("duration") != item.get("duration"):
+                raise ValueError("formal platform duration changed")
         if initial and not (self.out/"collect-intent.json").exists():
             from .browser import fetch_backtest_browser_evidence
             from .sync_pipeline import _backtest_browser_fingerprint, experiment_log_status
