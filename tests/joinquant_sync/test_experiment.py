@@ -203,7 +203,8 @@ def test_first_position_preview_then_create_once(tmp_path, monkeypatch, capsys):
     assert choice.click.call_count == 1
 
 
-def test_experiment_reuses_connection_but_rechecks_account(tmp_path, monkeypatch):
+@pytest.mark.parametrize("approval_seconds",[5.928, 0])
+def test_experiment_reuses_connection_but_rechecks_account(tmp_path, monkeypatch, approval_seconds):
     import jq_sync
     from contextlib import contextmanager
     from types import SimpleNamespace
@@ -254,12 +255,18 @@ def test_experiment_reuses_connection_but_rechecks_account(tmp_path, monkeypatch
     timing.rename(lost)
     assert jq_sync.main(args)==2 and not events and not timing.exists()
     lost.rename(timing)
-    now = flow.time.time()
-    monkeypatch.setattr(flow.time, "time", lambda: now + 181)
+    saved = fixed.read(timing)
+    now = saved["start"] + 181.597
+    if approval_seconds:
+        saved["pending"] = dict(kind="approve", key="ok", start=now-approval_seconds)
+        fixed.atomic_save(timing, saved)
+        args.extend(["--approve","ok"])
+    monkeypatch.setattr(flow.time, "time", lambda: now)
     assert jq_sync.main(args) == 2
     assert events == []
-    clock = fixed.read(tmp_path/".local/backtest-exercise/timing.json")
-    assert clock["elapsed"] >= 181 and clock["natural"] >= clock["elapsed"]
+    clock = fixed.read(timing)
+    assert clock["natural"] == pytest.approx(181.597, abs=1e-5)
+    assert clock["elapsed"] == pytest.approx(181.597-approval_seconds, abs=1e-5)
     assert clock["limit_failure"]["reason"] == "experiment exceeded 180 seconds"
     assert jq_sync.main(args) == 2
 
@@ -898,12 +905,12 @@ def test_existing_preview_and_approval(tmp_path, monkeypatch, capsys, failure):
     monkeypatch.setattr(trial.run_stage,"performance",lambda *a:dict(seconds=1.,timings={"sample":[1,1.]}))
     monkeypatch.setattr(trial.run_stage,"build_record",lambda *a:checks.append(1) or dict(status="完成",seconds=2))
     now = trial.time.time()
-    monkeypatch.setattr(trial.time,"time",lambda:now+200)
+    monkeypatch.setattr(trial.time,"time",lambda:now+5)
     if str(failure).startswith("anchor-time"):
         navigation.clear()
         page.reset_mock()
-        remaining = trial.Trial.remaining
-        monkeypatch.setattr(trial.Trial, "remaining", lambda job: min(0.25, remaining(job)))
+        start = fixed.read(out/"timing.json")["start"]
+        monkeypatch.setattr(trial.time,"time",lambda:start+179.75)
         def late(*a,**kw):
             if failure=="anchor-time-list" or "共有" in a[0]:
                 monkeypatch.setattr(trial.time,"time",lambda:now+390)

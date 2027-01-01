@@ -104,11 +104,11 @@ class Timing:
                 self.fail("experiment clock moved backwards")
             data.update(last=now, natural=now-data["start"])
             data["elapsed"] = data["natural"] - sum(w["end"]-w["start"] for w in data["waits"])
-            if data["elapsed"] > 180:
-                self.fail("experiment exceeded 180 seconds")
+        if data["natural"] > 180:
+            self.fail("experiment exceeded 180 seconds")
         if "limit_failure" in data:
             raise TimeoutError(data["limit_failure"]["reason"])
-        return max(0, 180 - data["elapsed"])
+        return max(0, 180 - data["natural"])
 
     def fail(self, reason):
         self.data.setdefault("limit_failure", dict(at=time.time(), reason=reason))
