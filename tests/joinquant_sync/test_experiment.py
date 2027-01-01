@@ -716,7 +716,12 @@ def test_initial_dates_only_on_new_template():
             created_form(fresh, old, day)
 
 
-@pytest.mark.parametrize("failure",[True, False, "archive", "drift", "expired", "click", "empty", "cap-null", "cap-403"])
+STATUS_CASES = ("transient", "persistent", "no-receipt", "wrong-row", "failed", "cancelled",
+                "late-unknown", "poll-failed", "poll-cancelled", "poll-conflict")
+
+
+@pytest.mark.parametrize("failure",[True, False, "archive", "drift", "expired", "click", "empty",
+                                    "cap-null", "cap-403", *STATUS_CASES])
 def test_existing_preview_and_approval(tmp_path, monkeypatch, capsys, failure):
     import jq_sync
     from contextlib import nullcontext
@@ -855,12 +860,31 @@ def test_existing_preview_and_approval(tmp_path, monkeypatch, capsys, failure):
         assert metrics["requests"]==8 and metrics["connections"]==3
         lists.clear()
         row.update(counts=["1","1"], url=row["url"][:-1]+"1")
-        polls = []
+        polls, waits = [], []
+        if failure in STATUS_CASES and failure != "no-receipt":
+            import hashlib
+            url = trial.BASE+"/algorithm/backtest/detail?backtestId="+"c"*32
+            executed = hashlib.sha256(plan["form"]["code"].replace("\r\n","\n").strip().encode()).hexdigest()
+            fixed.evidence(slot/(plan["token"]+".receipt.json"),
+                           dict(url=url,binding=fixed.fingerprint([url,plan["token"],executed])))
         def history(page,name,**kw):
             polls.append(kw)
             if "location" in kw:
                 kw["location"]["url"] = "history"
             dates = plan["form"]["settings"]
+            if failure in STATUS_CASES:
+                from joinquant_sync import browser
+                if failure=="poll-conflict" and len(polls)==2:
+                    raise browser.TargetDiscoveryError("conflicting history page ordinal")
+                label = {"failed":"失败","cancelled":"已取消"}.get(failure.removeprefix("poll-"))
+                if failure.startswith("poll-") and len(polls)==1:
+                    label = "运行中"
+                ordinal = "2" if failure=="wrong-row" and len(polls)>1 else "1"
+                if not label:
+                    label = "synthetic-private" if len(polls)==1 or failure=="persistent" else "完成"
+                return browser.parse_history_rows([dict(name=name,page_ordinal=ordinal,created_at="today",
+                    date_range=dates["start_date"]+" "+dates["end_date"], detail_id="d"*32,
+                    status_text=label,duration="00分51秒")], evidence=True)
             return [dict(name=name,page_ordinal="1",created_at="today",
                          date_range=dates["start_date"]+" "+dates["end_date"],
                          status="running" if len(polls)<3 else "done",
@@ -869,7 +893,32 @@ def test_existing_preview_and_approval(tmp_path, monkeypatch, capsys, failure):
                          detail_url=trial.BASE+"/algorithm/backtest/detail?backtestId="+format(len(polls),"032x"))]
         monkeypatch.setattr(trial,"discover_history_targets",history)
         monkeypatch.setattr(trial,"read_backtest_source",lambda *a:(plan["form"]["code"],None))
-        monkeypatch.setattr(trial.time,"sleep",lambda *_:None)
+        def sleep(seconds):
+            waits.append(seconds)
+            if failure=="late-unknown":
+                monkeypatch.setattr(trial.time,"time",lambda:now+390)
+        monkeypatch.setattr(trial.time,"sleep",sleep)
+        if failure in STATUS_CASES:
+            assert jq_sync.main(args)==2
+            output = capsys.readouterr().out
+            expected = {"poll-conflict":"conflicting history page ordinal",
+                        "transient":"formal run exceeded", "wrong-row":"receipt_mismatch",
+                        "late-unknown":"exceeded 180"}.get(failure, "trial failed or unknown")
+            assert expected in output, output.splitlines()[-1]
+            immediate = failure in ("failed","cancelled","no-receipt")
+            assert len(polls)==(1 if immediate or failure=="late-unknown" else 2)
+            assert waits==([] if immediate else [3])
+            assert "synthetic-private" not in output
+            events = [json.loads(line) for line in output.splitlines() if json.loads(line).get("status")=="unknown"]
+            if failure not in ("failed","cancelled") and not failure.startswith("poll-"):
+                assert len(events)==(2 if failure=="persistent" else 1)
+                assert events[0]["ordinal"]=="1" and events[0]["status_evidence"]["length"]==17
+                assert "detail_url" not in events[0] and "aliases" not in events[0]
+            latest = fixed.read(out/"timing.json")
+            assert latest["first_failure"]==metrics["first_failure"]
+            assert [step["stage"] for step in latest["commands"][-1]["steps"]]==["status"]*len(polls)
+            assert not (out/"collect-intent.json").exists()
+            return
         if failure:
             from joinquant_sync import browser, sync_pipeline as pipeline, backup, shared_log, cash_log
             samples, pages = [], []

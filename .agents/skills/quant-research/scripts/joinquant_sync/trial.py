@@ -16,6 +16,7 @@ from .archive import object_lock, detect_attribution_writer
 from .browser import (
     open_authenticated_context,
     ensure_authenticated,
+    TargetDiscoveryError,
     discover_history_targets,
     discover_active_simulations,
     read_backtest_source,
@@ -283,11 +284,13 @@ class Trial:
             if op=="status" and self.session and getattr(self.session,"history",None):
                 try:
                     targets = discover_history_targets(page,self.name,location=self.session.history)
-                    self.history(page,op,poll=targets)
+                except TargetDiscoveryError:
+                    raise
                 except Exception as exc:
                     self.log(poll_stopped=type(exc).__name__)
                     self.session.history = {}
                 else:
+                    self.history(page,op,poll=targets)
                     if not self.completed:
                         return
             credits=self.account(page,args.account)
@@ -977,7 +980,7 @@ class Trial:
             else:
                 targets = poll
             item=fixed.current_row(self,intent,targets)
-            if item["status"] not in ("running","done"):
+            if item["status"] not in ("running","done","unknown"):
                 raise ValueError("trial failed or unknown")
         else:
             targets = discover_history_targets(page, self.name)
@@ -1008,14 +1011,23 @@ class Trial:
                 executed = hashlib.sha256(self.form["code"].replace("\r\n","\n").strip().encode()).hexdigest()
                 if saved.get("binding") != fingerprint([saved["url"],self.token,executed]):
                     raise ValueError("receipt_mismatch")
-        self.log(
-            status=item["status"],
-            strategy=self.name,
-            detail_url=item["detail_url"], aliases=item["aliases"],
-            ordinal=item["page_ordinal"],
-            dates=item["date_range"],
-            created_at=item["created_at"],
-        )
+        if self.slot and item["status"] == "unknown":
+            self.log(status="unknown", ordinal=item["page_ordinal"],
+                     status_evidence=item.get("status_evidence"))
+            if (op != "status" or not self.session or poll is not None or previous.exists()
+                    or not self.shared_receipt.is_file()):
+                raise ValueError("trial failed or unknown")
+            # Pin this first observation and recheck the account and listing after the normal wait.
+            self.session.history = {}
+        else:
+            self.log(
+                status=item["status"],
+                strategy=self.name,
+                detail_url=item["detail_url"], aliases=item["aliases"],
+                ordinal=item["page_ordinal"],
+                dates=item["date_range"],
+                created_at=item["created_at"],
+            )
         if not previous.exists() and item["status"] != "done":
             self.save("target.json", item)
         self.completed = item["status"] == "done"

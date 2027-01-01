@@ -317,6 +317,9 @@ def parse_history_rows(
             ),
             "aliases": list(dict.fromkeys(alias for alias in aliases if alias)),
         }
+        if evidence and status == "unknown":
+            target["status_evidence"] = dict(length=len(status_text),
+                                             sha256=hashlib.sha256(status_text.encode()).hexdigest())
         if evidence and row.get("source_id"):
             target["source_id"] = _clean_page_text(row["source_id"])
         if evidence and row.get("duration"):
