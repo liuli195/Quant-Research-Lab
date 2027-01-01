@@ -41,6 +41,8 @@ class Window(ExitStack):
         self.store = self.root = None
         self.previous = previous
         self.purged = {}
+        self.resumed = {}
+        self.receipts = {}
         self.stats["runs"]={}
         self.slot = None
         self.deadline = None
@@ -147,6 +149,8 @@ class Window(ExitStack):
                 self.execute = self.enter_context(self.kernel())
                 self.store.batch = self
             self.binding = fixed.fingerprint([account,self.store.account,sorted(self.names)])
+            self.segments = [p["capacity"] for p in self.previous if p.get("capacity",{}).get("purged")
+                             and p["capacity"]["binding"]==self.binding]
             self.before = self.measure()
         if cleanup.workspace(self.store.frame)!=self.store.account:
             raise ValueError("workspace changed")
@@ -194,6 +198,9 @@ class Window(ExitStack):
     def segment(self):
         measured = dict(before=self.before,after=self.measure(),binding=self.binding,
                         purged=dict(self.purged))
+        resumed = {name:stamp for name,stamp in self.resumed.items() if name in self.purged}
+        if resumed:
+            measured["resumed"] = resumed
         self.stats["capacity"]=measured
         return measured
 
@@ -216,25 +223,54 @@ class Window(ExitStack):
             raise ValueError("unexpected batch receipts")
         self.stats["stage"]="final capacity"
         last = self.segment()
-        segments = [p["capacity"] for p in self.previous if p.get("capacity",{}).get("purged")
-                    and p["capacity"]["binding"]==self.binding]
-        evidence = dict(segments=segments+[last],expected={f["source"]:f["allocated"] for f in files})
+        evidence = dict(segments=self.segments+[last],expected={f["source"]:f["allocated"] for f in files})
+        if any(part.get("resumed") for part in evidence["segments"]):
+            evidence["receipts"] = self.receipts
         for rel in self.selected:
             results[rel].update(capacity=evidence,confirmed=capacity_ok(evidence))
 
 
-def segment_ok(evidence):
+def segment_ok(evidence, receipts=None, incoming=None, outgoing=None):
     before,after = evidence["before"],evidence["after"]
-    sizes = evidence["purged"].values()
-    return bool(all(sizes) and before.get("neighbors") and before["neighbors"]==after["neighbors"]
-                and before["allocated"]-after["allocated"]>=sum(sizes))
+    purged = evidence["purged"]
+    if (not all(type(v) is int and v>0 for v in purged.values()) or not before.get("neighbors")
+            or before["neighbors"] != after["neighbors"]):
+        return False
+    released = before["allocated"]-after["allocated"]
+    if not incoming and not outgoing:
+        return released >= sum(purged.values())
+    # A move adds one trash descriptor. Charge it here and require its exact
+    # removal in the next measured segment, never across the idle interval.
+    count = len(purged)
+    allocated = sum(purged.values())
+    if not receipts or any(name not in receipts for name in purged):
+        return False
+    size = sum(receipts[name]["size"] for name in purged)
+    for sign, carried in ((1,incoming),(-1,outgoing)):
+        for name, stamp in (carried or {}).items():
+            record = receipts.get(name)
+            if (not record or not stamp or record.get("stamp") != stamp
+                    or not all(type(record.get(k)) is int and record[k]>0 for k in ("info_size","info_allocated"))
+                    or (name in purged) != (sign == 1)):
+                return False
+            count += sign
+            size += sign*record["info_size"]
+            allocated += sign*record["info_allocated"]
+    return (released == allocated and before["bytes"]-after["bytes"] == size
+            and before["remaining"]-after["remaining"] == count
+            and before["count"]-after["count"] == count)
 
 
 def capacity_ok(evidence):
     segments = evidence["segments"]
     observed = {}
-    for part in segments:
-        if (not segment_ok(part) or part["binding"]!=segments[-1]["binding"]
+    if not segments or not segments[-1].get("binding") or segments[0].get("resumed"):
+        return False
+    records = evidence.get("receipts", {})
+    for i,part in enumerate(segments):
+        incoming = part.get("resumed")
+        outgoing = segments[i+1].get("resumed") if i+1 < len(segments) else None
+        if (not segment_ok(part, records, incoming, outgoing) or part["binding"]!=segments[-1]["binding"]
                 or observed.keys() & part["purged"].keys()):
             return False
         observed.update(part["purged"])

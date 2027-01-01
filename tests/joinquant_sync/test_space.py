@@ -792,7 +792,7 @@ def test_resync_preserves_first_export_set(completed, monkeypatch):
 
 
 @pytest.mark.parametrize("change", ["none","changed","duplicate","occupied","second backup","rotate","conflict","old","reference","cross","timeout","lost lock","slow","partial","blank","fresh","disk","queue","queue-use","broken","pagination",
-                                     "unused","unused-duplicate","unused-blank","unused-changed","account-late",
+                                     "resume-first","resume-info","resume-missing","unused","unused-duplicate","unused-blank","unused-changed","account-late",
                                      "account-missing","account-blank","account-wrong","account-many",
                                      "account-redirect","account-expired"])
 def test_same_slot_batch_before_first_move(completed, monkeypatch, change):
@@ -815,7 +815,18 @@ def test_same_slot_batch_before_first_move(completed, monkeypatch, change):
     monkeypatch.setattr(batch.Window, "measure", lambda self:dict(
         neighbors="fixed", allocated=sum(4096 for v in files.values() if v["location"]!="missing"),
         remaining=sum(v["location"]!="missing" for v in files.values())))
-    for i, letter in enumerate("de",1):
+    resumed = change.startswith("resume-")
+    stop = 1 if change=="resume-first" else 3
+    if resumed:
+        def measure(window):
+            entries = [v[k] for v in files.values() for k in ("file","info") if k in v]
+            # The idle gap is deliberately unrelated to either measured operation.
+            idle = 100000 if window.previous else 0
+            return dict(neighbors="fixed", count=99+len(entries), remaining=len(entries),
+                        allocated=65351680+sum(v["allocated"] for v in entries)-idle,
+                        bytes=65193506+sum(v["size"] for v in entries)-idle)
+        monkeypatch.setattr(batch.Window,"measure",measure)
+    for i, letter in enumerate("e" if resumed else "de",1):
         token = "jq93"+letter*32
         name = token+".jsonl"
         folder = c.folder.parent/str(int(token[4:],16))
@@ -825,6 +836,9 @@ def test_same_slot_batch_before_first_move(completed, monkeypatch, change):
         info = dict(c.info, object=rel, source=name)
         owner = dict(c.owner, token=token, path=name, file=dict(c.owner["file"], ino=122+i))
         ver = dict(c.version, ino=122+i)
+        if resumed:
+            info.update(bytes=87059)
+            ver.update(size=87059,allocated=90112)
         files[name] = dict(location="source",file=ver)
         fixed.evidence(c.slot/(token+".json"),dict(fixed.read(c.slot/(c.token+".json")),
             archive=info,ownership=owner,seal={k:ver[k] for k in ("dev","ino","size","ctime")}))
@@ -835,7 +849,7 @@ def test_same_slot_batch_before_first_move(completed, monkeypatch, change):
         proof = dict(fixed.read(c.proof),token=token,receipt=letter,ordinal=str(i),
                      history=dict(account=c.account,created_at=letter,date_range="day"))
         values[token] = dict(execution=proof,archive=dict(archive=info),exports=[],files={})
-        if change in ("old","reference","rotate","slow"):
+        if resumed or change in ("old","reference","rotate","slow"):
             import gzip
             from joinquant_sync.sync_pipeline import _research_remote_fingerprint
             proof["history"]["facts"] = _research_remote_fingerprint(dict(bundle={},attribution=b""))
@@ -850,7 +864,7 @@ def test_same_slot_batch_before_first_move(completed, monkeypatch, change):
                 fixed.evidence(journal/"owner.json",dict(owner=extra,history="bound"))
                 (folder/space.export_copy(path)).write_bytes(gzip.compress(raw))
                 values[token]["exports"].append(path)
-                files[path] = dict(location="source",file=dict(extra,allocated=4096,mtime=2))
+                files[path] = dict(location="source",file=dict(extra,allocated=45056 if resumed else 4096,mtime=2))
     fixed.atomic_save(c.slot/"state.json",dict(pending=None,name=c.target,history=history))
     plan = dict(branch="test",exclusive=list(values),until=10**11, public={
         value["archive"]["archive"]["object"]:dict(account=c.account,token=token,
@@ -953,11 +967,11 @@ def test_same_slot_batch_before_first_move(completed, monkeypatch, change):
         with pytest.raises(archive.ObjectLocked), archive.object_lock(c.slot):
             pass
         if action!="inspect":
-            assert len(restores)==2
+            assert len(restores)==(1 if resumed and len(changes)<stop else 2)
             changes.append(action)
             assert files[path]==expected
             files[path]=(dict(location="trash",file=dict(expected["file"],ctime=3),
-                              info=dict(ino=9),name=Path(path).name) if action=="trash" else dict(location="missing"))
+                              info=dict(ino=9,size=131,allocated=4096),name=Path(path).name) if action=="trash" else dict(location="missing"))
         return files[path]
     if change in ("slow","disk","queue","queue-use"):
         calls = []
@@ -984,6 +998,64 @@ def test_same_slot_batch_before_first_move(completed, monkeypatch, change):
     else:
         store.request=request
     args=["backtest","cleanup-pending","--pr","9","--resume"]
+    if resumed:
+        old = space.transition
+        def interrupt(*args):
+            result = old(*args)
+            if len(changes)==stop and result["status"]=="isolated":
+                raise RuntimeError("interrupted after move")
+            return result
+        monkeypatch.setattr(space,"transition",interrupt)
+        assert jq_sync.main(args)==2 and changes==["trash","purge","trash"][:stop]
+        path = pending.directory(profile)/"result-9.json"
+        original = fixed.read(path)["attempts"][0].get("capacity")
+        monkeypatch.setattr(space,"transition",old)
+        if change=="resume-missing":
+            journal = space.root(c.slot,token)/Path(values[token]["exports"][0]).name
+            (journal/"trash-receipt.json").rename(journal/"held.json")
+            assert jq_sync.main(args)==2 and changes==["trash","purge","trash"]
+            return
+        assert jq_sync.main(args)==0
+        assert changes==["trash","purge"]*3
+        assert jq_sync.main(args)==0 and len(changes)==6
+        report = fixed.read(path)
+        if stop==1:
+            assert original is None and "resumed" not in report["metrics"]["capacity"]
+            return
+        assert (original["before"]["allocated"],original["after"]["allocated"])==(65531904,65445888)
+        assert report["attempts"][0]["capacity"]==original
+        capacity = next(iter(report["runs"].values()))["capacity"]
+        from copy import deepcopy
+        first,last = capacity["segments"]
+        assert first==original and last["before"]["allocated"]==first["after"]["allocated"]-100000
+        source, = last["resumed"]
+        for key in ("allocated","bytes","remaining","count"):
+            for i in (0,1):
+                altered = deepcopy(capacity)
+                altered["segments"][i]["after"][key] += 1
+                assert not batch.capacity_ok(altered)
+        for key in ("neighbors","binding","stamp","info_allocated","missing","duplicate","masked"):
+            altered = deepcopy(capacity)
+            a,b = altered["segments"]
+            if key=="neighbors":
+                a["after"]["neighbors"]="other"
+            elif key=="binding":
+                b["binding"]="other"
+            elif key=="missing":
+                del altered["receipts"][source]
+            elif key=="duplicate":
+                b["purged"].update(a["purged"])
+            elif key=="masked":
+                a["after"]["allocated"]+=1
+                b["after"]["allocated"]-=1
+            else:
+                altered["receipts"][source][key]=None
+            assert not batch.capacity_ok(altered)
+        # Re-reading a completed result must bind the saved stamp to the verified receipts.
+        capacity["receipts"][source]["stamp"] = last["resumed"][source] = "changed"
+        fixed.atomic_save(path,report)
+        assert jq_sync.main(args)==2 and len(changes)==6
+        return
     rc = jq_sync.main(args)
     if change in ("none","old","rotate","fresh","unused","account-late"):
         assert rc==0

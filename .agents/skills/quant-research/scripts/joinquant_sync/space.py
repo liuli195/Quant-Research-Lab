@@ -660,7 +660,11 @@ def completed_summary(profile, folder, value, prior):
                  for name in [None,*value["exports"]]]
         if any(any(journal.glob("restore-*")) for journal,_,_ in items):
             raise ValueError("restore requested")
-        current = summary(items,None,prior["commit"],batched="capacity" in prior)
+        records = prior.get("capacity",{}).get("receipts")
+        details = {} if records is not None else None
+        current = summary(items,None,prior["commit"],batched="capacity" in prior,details=details)
+        if details is not None and any(records.get(k)!=v for k,v in details.items()):
+            raise ValueError("changed isolation evidence")
         confirmed = capacity_ok(prior["capacity"]) if "capacity" in prior else current["confirmed"]
         if "capacity" in prior and any(prior["capacity"]["expected"].get(f["source"])!=f["allocated"]
                                        for f in current["files"]):
@@ -730,6 +734,12 @@ def clean_run(profile, folder, proof, exports, commit, *, authority, until=None,
             current = observe(item)
             if any(journal.glob("restore-*")):
                 raise ValueError("restore already requested")
+            if batch and batch.segments and current["location"]=="trash":
+                moved = verified_stage(journal,item,"trash")
+                if (current != moved["after"] or not current["info"].get("allocated")
+                        or not current["info"].get("size")):
+                    raise ValueError("trash item replaced")
+                batch.resumed[item["source"]] = fixed.fingerprint(current)
             if (journal/"purge-receipt.json").exists():
                 verified_stage(journal, item, "trash")
                 done = verified_stage(journal, item, "purge")
@@ -806,11 +816,12 @@ def clean_run(profile, folder, proof, exports, commit, *, authority, until=None,
 
             if inventory() != frozen:
                 raise ValueError("cleanup records changed")
-            return summary(items,verified,commit,observe,batched=batch is not None)
+            return summary(items,verified,commit,observe,batched=batch is not None,
+                           details=batch.receipts if batch and batch.segments else None)
         return execute if grouped else execute()
 
 
-def summary(items, verified, commit, observe=None, *, batched=False):
+def summary(items, verified, commit, observe=None, *, batched=False, details=None):
     results = []
     for journal, item, _ in items:
         move_receipt = verified_stage(journal, item, "trash")
@@ -819,6 +830,11 @@ def summary(items, verified, commit, observe=None, *, batched=False):
             raise ValueError("isolation receipt mismatch")
         if observe and observe(item) != receipt["after"]:
             raise ValueError("unconfirmed removal")
+        if details is not None:
+            isolated = move_receipt["after"]
+            info = isolated["info"]
+            details[item["source"]] = dict(size=isolated["file"]["size"], stamp=fixed.fingerprint(isolated),
+                                            info_size=info.get("size"), info_allocated=info.get("allocated"))
         if batched:
             results.append(dict(source=item["source"],status=receipt["status"],
                                 allocated=receipt["allocated_before"],capacity_scope="batch"))
