@@ -106,6 +106,28 @@ def pytest_collection_modifyitems(items):
     items.sort(key=lambda item: priority.get(item.nodeid.rsplit("/", 1)[-1], 6))
 
 
+@pytest.hookimpl(specname="pytest_collection_modifyitems", trylast=True)
+def pytest_collection_modifyitems_sync(config, items):
+    if "verify.sync-real" not in Path(config.option.basetemp or "").parts:
+        return
+
+    # After filtering, leave the heavy first 14 alone and stagger across half-batches.
+    prefix = "tests/joinquant_sync/test_multirun.py::"
+    cases = (
+        "False-True", "error-False", "False-False", "error-True", "False-None",
+        "error-None", "True-False", "noend-False", "noclock-False",
+    )
+    names = [f"{prefix}test_existing_strategy_new_run_and_disconnect[{case}]" for case in cases]
+    names.append(prefix + "test_ordinary_archive_collision")
+    by_name = {item.nodeid: item for item in items}
+    for index, name in enumerate(names):
+        slot = 14 + index * 7
+        item = by_name.get(name)
+        if item is not None and items.index(item) > slot:
+            items.remove(item)
+            items.insert(slot, item)
+
+
 def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line(
         "markers", "real: requires real file, native database, process, or browser behavior"
