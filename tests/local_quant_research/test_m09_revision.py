@@ -8,8 +8,6 @@ from test_guard import snapshot
 from test_m09_execution import calendar_args
 from test_multiyear import START
 
-pytestmark = [pytest.mark.real, pytest.mark.parametrize("allocation", ["curve_stock"], indirect=True)]
-
 
 def baseline(root, **values):
     path = root / "inputs/base.json"
@@ -18,6 +16,8 @@ def baseline(root, **values):
     return path
 
 
+@pytest.mark.real
+@pytest.mark.parametrize("allocation", ["curve_stock"], indirect=True)
 def test_pool(allocation):
     root, _ = allocation
     expand = (LOCAL, "expand", "--baseline", baseline(root, Own=1000000),
@@ -40,6 +40,8 @@ def test_pool(allocation):
             assert cli(root, LOCAL, "guard-verify", "--source", out)["verified"]
 
 
+@pytest.mark.real
+@pytest.mark.parametrize("allocation", ["curve_stock"], indirect=True)
 def test_warmup(allocation):
     root, _ = allocation
     data = snapshot(root)
@@ -72,6 +74,8 @@ def single(root, data, end, name="sample", *args):
     return json.loads(out.read_bytes())["daily"]
 
 
+@pytest.mark.real
+@pytest.mark.parametrize("allocation", ["curve_stock"], indirect=True)
 def test_settlement(allocation):
     root, _ = allocation
     scenario = root/"stable.json"
@@ -101,7 +105,7 @@ def test_settlement(allocation):
     assert not any(x[3] <= "2024-07-02" for x in days["2024-07-02"]["contracts"])
 
 
-def test_contracts(allocation, repo_root, monkeypatch):
+def test_contracts(repo_root, monkeypatch):
     monkeypatch.syspath_prepend(str(repo_root/"joinquant/strategies/strategy-004/research"))
     import m09
     b = m09.Accounts(calendar=["2024-01-01","2024-01-31","2024-02-01"])
@@ -163,6 +167,8 @@ def test_contracts(allocation, repo_root, monkeypatch):
         assert b.loans[0][1]==450
 
 
+@pytest.mark.real
+@pytest.mark.parametrize("allocation", ["curve_stock"], indirect=True)
 def test_reinvest(allocation):
     root,_ = allocation
     rows = single(root, snapshot(root), "2024-07-03")
@@ -174,7 +180,7 @@ def test_reinvest(allocation):
     assert all(r["plan"]["unspent"] for r in rows if r["scheduled"] and r["plan"]["reason"] in ("invest","rebalance"))
 
 
-def test_conversion(allocation, repo_root, monkeypatch):
+def test_conversion(repo_root, monkeypatch):
     monkeypatch.syspath_prepend(str(repo_root/"joinquant/strategies/strategy-004/research"))
     import m09
     bars = [[10.,10.,False,11.,9.]]*6
@@ -204,7 +210,7 @@ def test_conversion(allocation, repo_root, monkeypatch):
         assert book.capacity([10.]*6) <= room+.01
 
 
-def test_split_cash(allocation, repo_root, monkeypatch):
+def test_split_cash(repo_root, monkeypatch):
     monkeypatch.syspath_prepend(str(repo_root/"joinquant/strategies/strategy-004/research"))
     import m09
     bars = [[10.,10.,False,11.,9.]]*6
@@ -239,7 +245,7 @@ def test_split_cash(allocation, repo_root, monkeypatch):
     assert ok and [x["qty"] for x in orders if x["qty"]<0]==[-200,-200]
 
 
-def test_collateral_conversion(allocation,repo_root,monkeypatch):
+def test_collateral_conversion(repo_root,monkeypatch):
     monkeypatch.syspath_prepend(str(repo_root/"joinquant/strategies/strategy-004/research"))
     import m09
     cfg = m09.Settings({"parameters":{"Haircut_159985_XSHE":.6}})
@@ -256,6 +262,8 @@ def test_collateral_conversion(allocation,repo_root,monkeypatch):
     assert ok and orders[0]["qty"]==-200
 
 
+@pytest.mark.real
+@pytest.mark.parametrize("allocation", ["curve_stock"], indirect=True)
 def test_catalog(allocation,repo_root,monkeypatch):
     from scripts.research.local_quant_research.cli import _parser
     from test_m09_platform import Host
@@ -420,7 +428,7 @@ def observe_effect(cfg):
             m09.charge(5,1000000,True,cfg),m09.charge(5,100,True,cfg),lines)
 
 
-def test_rejected_axes(allocation,repo_root,monkeypatch):
+def test_rejected_axes(repo_root,monkeypatch):
     monkeypatch.syspath_prepend(str(repo_root/"joinquant/strategies/strategy-004/research"))
     from scripts.research.parameters import preview
     from m09_config import ASSETS, Settings
@@ -447,6 +455,8 @@ def test_rejected_axes(allocation,repo_root,monkeypatch):
         Settings({"parameters":{"LeadDays":1.0}})
 
 
+@pytest.mark.real
+@pytest.mark.parametrize("allocation", ["curve_stock"], indirect=True)
 @pytest.mark.parametrize("price,threshold,action",[(456,.08,"exit"),(460,.08,"exit"),(456,.09,"hold")])
 def test_split_flow(allocation,repo_root,monkeypatch,price,threshold,action):
     import pandas as pd
@@ -498,6 +508,8 @@ def test_split_flow(allocation,repo_root,monkeypatch,price,threshold,action):
             "--scenario",case,"--out",last)
         assert json.loads(last.read_bytes())["daily"][-1]["preview"]==rows[-2]["preview"]
 
+@pytest.mark.real
+@pytest.mark.parametrize("allocation", ["curve_stock"], indirect=True)
 def test_unpublished_first_split(allocation,repo_root,monkeypatch):
     import pandas as pd
     from test_m09_platform import Host
@@ -527,6 +539,8 @@ def test_unpublished_first_split(allocation,repo_root,monkeypatch):
         assert plan["orders"][0]["price"]==pytest.approx(px*1.0005)
     assert row["orders"][0]["price"]==pytest.approx(row["quotes"][0][0]*1.0005)
 
+@pytest.mark.real
+@pytest.mark.parametrize("allocation", ["curve_stock"], indirect=True)
 def test_end_at_registration(allocation):
     root,_=allocation
     out=root/"registration.json"
@@ -536,6 +550,8 @@ def test_end_at_registration(allocation):
     assert cli(root,LOCAL,"guard-verify","--source",out)["verified"]
 
 
+@pytest.mark.real
+@pytest.mark.parametrize("allocation", ["curve_stock"], indirect=True)
 @pytest.mark.parametrize("tier",[1,2])
 def test_same_session_inputs(allocation,repo_root,monkeypatch,tier,request):
     import pandas as pd
