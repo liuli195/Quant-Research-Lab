@@ -43,6 +43,11 @@ class Market:
 
 def history(snapshot, start, until=None, protected=False):
     view = open_snapshot(snapshot, root=project_root() / ".local/market-data")
+    return history_from_view(view, start, until, protected)
+
+
+def history_from_view(view, start, until=None, protected=False):
+    snapshot = view.snapshot_id
     dates = pd.DatetimeIndex(sorted({str(r["date"]) for r in view.rows}))
     end = pd.Timestamp(until) if until else pd.Timestamp(start) + pd.DateOffset(years=1)
     if until and (end not in dates or end <= pd.Timestamp(start)):

@@ -92,19 +92,18 @@ def selected_market(request, cfg):
                            announcements=announcements, prior=bars[start-1,:,1]), rows
 
 
-def observations(market):
+def observations(market, view):
     import guard_engine
     index = m09.Index()
     previous = None
     # The original market object keeps only 100 calendar rows before entry.
-    view = guard_engine.open_snapshot(market.source, root=guard_engine.project_root() / ".local/market-data")
     days = sorted({str(r["date"]) for r in view.rows})
     start = days.index(str(market.dates[0].date()))
     full, prices, _, _ = guard_engine.fund_prices(view, m09.SYMBOLS, days, start)
     valid = ~full[:, :, 2].any(axis=1)
     warm_start = int(np.flatnonzero(valid[:start])[99]) + 1
     if warm_start < start:
-        warm = guard_engine.history(market.source, days[warm_start], days[start])
+        warm = guard_engine.history_from_view(view, days[warm_start], days[start])
         for i, day in enumerate(warm.dates[:-1]):
             target = warm.targets[i]
             index.step(str(day.date()), warm.previous[i], warm.bars[i, :, 0], warm.bars[i, :, 1],
@@ -143,8 +142,9 @@ def run(request):
         market.jq_fill_precision = request.get("jq_fill_precision", False)
         return execute(market, rows, request["ordinary"], request["limits"], cfg)
     import guard_engine
-    market = guard_engine.history(request["snapshot"], request["start"], request["until"])
-    rows = list(observations(market))
+    view = guard_engine.open_snapshot(request["snapshot"], root=guard_engine.project_root() / ".local/market-data")
+    market = guard_engine.history_from_view(view, request["start"], request["until"])
+    rows = list(observations(market, view))
     # Cross-check the portable state machine against the original continuous ledger.
     signals = np.zeros((len(rows), 4))
     for i, row in enumerate(rows):

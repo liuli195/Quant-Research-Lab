@@ -24,6 +24,7 @@ from .browser import (
     read_backtest_source,
 )
 from .rehearsal import read, fingerprint
+from .offline_page import offline_browser
 
 BASE = "https://www.joinquant.com"
 LIST = BASE + "/algorithm/index/list"
@@ -350,20 +351,22 @@ class Trial:
         steps = ["preflight", "upload"]
         if short:
             steps.append("compile")
-        for op in [*steps, "submit", "status"]:
-            rehearsal.action(
-                SimpleNamespace(
-                    operation=op,
-                    scenario=None,
-                    receipt=None,
-                    expect=None,
-                    observed=None,
-                    fault=None,
-                ),
-                state,
-                emit,
-                stats,
-            )
+        with offline_browser() as browser:
+            for op in [*steps, "submit", "status"]:
+                rehearsal.action(
+                    SimpleNamespace(
+                        operation=op,
+                        scenario=None,
+                        receipt=None,
+                        expect=None,
+                        observed=None,
+                        fault=None,
+                    ),
+                    state,
+                    emit,
+                    stats,
+                    browser=browser,
+                )
         if (
             stats["blocked"]
             or state["uploads"] != 1

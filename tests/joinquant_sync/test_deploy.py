@@ -1129,7 +1129,27 @@ def test_batch_bytes(platform_files,monkeypatch):
 
 
 @pytest.mark.real
-def test_source_rehearsals(tmp_path, offline_browser):
+def test_source_rehearsals(tmp_path, monkeypatch):
+    from playwright.sync_api import Browser, BrowserType
+
+    launch, new_context = BrowserType.launch, Browser.new_context
+    browsers, contexts, closed = [], [], []
+
+    def start(engine, **options):
+        browser = launch(engine, **options)
+        browsers.append(browser)
+        return browser
+
+    def fresh(browser, **options):
+        assert not browser.contexts and options["offline"] and options["service_workers"] == "block"
+        context = new_context(browser, **options)
+        assert not context.pages and not context.cookies()
+        context.on("close", lambda ctx: closed.append(ctx))
+        contexts.append(context)
+        return context
+
+    monkeypatch.setattr(BrowserType, "launch", start)
+    monkeypatch.setattr(Browser, "new_context", fresh)
     home = setup_project(tmp_path)
     for index in (1, 2):
         run = "trial" + str(index)
@@ -1137,6 +1157,20 @@ def test_source_rehearsals(tmp_path, offline_browser):
         report = cli(tmp_path, "backtest", "rehearse", "--run", run)
         assert report["offline"] and report["compiles"] == report["submits"] == 1
         assert len(set(report["paths"])) == 2
+        assert not browsers[-1].is_connected()
+    assert len(set(contexts)) == 10 and contexts == closed
+    assert len(browsers) == 2
+
+    from joinquant_sync import rehearsal
+
+    def fail(*args):
+        raise ValueError("interrupted rehearsal")
+
+    monkeypatch.setattr(rehearsal.editor, "inspect", fail)
+    failure = cli(tmp_path, "backtest", "rehearse", "--run", run, status=2)
+    assert failure["reason"] == "interrupted rehearsal"
+    assert len(contexts) == 11 and closed == contexts
+    assert len(browsers) == 3 and not browsers[-1].is_connected()
 
 
 @pytest.mark.real

@@ -252,8 +252,10 @@ def merged(repo, number, event):
     if source!=runs:
         raise ValueError("pull request archive mismatch")
     for rel in runs:
-        if (git(repo,"ls-tree",parents[0],"--",rel)
-                or git(repo,"rev-parse",merge+":"+rel)!=git(repo,"rev-parse",current+":"+rel)):
+        if git(repo,"ls-tree",parents[0],"--",rel):
+            raise ValueError("old or changed archive")
+        # The merge diff already establishes this directory at the exact same commit.
+        if merge != current and git(repo,"rev-parse",merge+":"+rel) != git(repo,"rev-parse",current+":"+rel):
             raise ValueError("old or changed archive")
     return current, merge, head, branch, runs
 

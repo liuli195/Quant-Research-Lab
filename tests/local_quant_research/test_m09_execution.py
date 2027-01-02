@@ -204,10 +204,22 @@ def run(root, source, mode, *options, end="2024-06-28"):
 
 
 @pytest.mark.parametrize("allocation", ["curve_stock"], indirect=True)
-def test_decisions(market):
+def test_decisions(market, monkeypatch):
+    from scripts.research.market_data import query
+    opened = []
+    original = query.open_snapshot
+
+    def track(*args, **kwargs):
+        view = original(*args, **kwargs)
+        opened.append(view.snapshot_id)
+        return view
+
+    monkeypatch.setattr(query, "open_snapshot", track)
     root, source = market
     prior = run(root, source, "--pure-index", end="2024-04-10")
+    opened.clear()
     result = run(root, source, "--m09-signals", end="2024-04-10")
+    initial = len(opened)
     for row, old in zip(result["daily"], prior["daily"], strict=True):
         assert row["value"] == pytest.approx(old["value"])
         assert row["weights"] == pytest.approx(old["weights"])
@@ -218,8 +230,10 @@ def test_decisions(market):
     assert result["daily"][63]["ma100"] is not None
     out = root / "--m09-signals.json"
     assert cli(root, LOCAL, "guard-verify", "--source", out)["verified"]
+    verified_count = len(opened)
     alter(out, lambda x: x["daily"][0].update(value=42))
     assert "mismatch" in cli(root, LOCAL, "guard-verify", "--source", out, ok=False)
+    assert (initial, verified_count, len(opened)) == (1, 2, 3)
 
 
 @pytest.mark.parametrize("allocation", ["curve_stock"], indirect=True)

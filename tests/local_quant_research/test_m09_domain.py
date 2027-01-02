@@ -290,7 +290,13 @@ def test_declared_exposure(repo_root,monkeypatch):
     m = Host(repo_root,monkeypatch).app['m09']
     codes = list(m.Settings().codes[:3])
     cfg = m.Settings(dict(universe=codes,parameters=dict(Bank=0,Commission=0,Minimum=5,Slippage=0)))
-    for price,reverse,limit,size in product((.999,1.,1.001),(False,True),(None,2,3,4,6),(1,3)):
+    prices, sizes = (.999, 1., 1.001), (1, 3)
+    candidates = {
+        (price, size): {(step*5//round(price*10000), step//2000)
+                        for step in range(8000*size+1)}
+        for price, size in product(prices, sizes)
+    }
+    for price,reverse,limit,size in product(prices,(False,True),(None,2,3,4,6),sizes):
         exposures = (0,2,1) if reverse else (0,1,2)
         b = m.Accounts(cfg=cfg,limits=dict(broker=700*size),
                        calendar=('2025-01-02','2025-01-03','2025-01-06','2025-07-02'))
@@ -306,9 +312,7 @@ def test_declared_exposure(repo_root,monkeypatch):
         plan,proof = {},[]
         m.TargetModel(b,bars,800*size,limits=rules,evidence=proof).solve(plan)
         feasible = set()
-        for step in range(8000*size+1):
-            a = step*5//round(price*10000)
-            z = step//2000
+        for a, z in candidates[price, size]:
             if reverse:
                 a,z = z,a
             fees = 5*((a>0)+(z>0))
