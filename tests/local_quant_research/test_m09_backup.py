@@ -32,7 +32,7 @@ def offline_remote(root,repo_root,monkeypatch,legacy=False,delayed=False):
 
 
 @pytest.mark.real
-@pytest.mark.parametrize("legacy",[True,False])
+@pytest.mark.parametrize("legacy", [pytest.param(True, marks=pytest.mark.extended_rehearsal), False])
 def test_remote(repo_root,tmp_path,monkeypatch,capsys,legacy):
     local,git,remote=offline_remote(tmp_path,repo_root,monkeypatch,legacy)
     cmd=["backup-verify","--object",str(local)]

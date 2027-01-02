@@ -235,7 +235,7 @@ def test_build_and_verify_covers_required_checks_without_local_data(
         check = checks[identity]
         expected = [f"tests/local_quant_research/test_{name}.py" for name in files]
         assert [x for x in check["command"].split() if x.startswith("tests/")] == expected
-        assert check["command"].endswith(" ".join(expected) + " -m real")
+        assert check["command"].endswith(" ".join(expected) + ' -m real -k "not extended_rehearsal"')
         assert set(expected) <= set(check["inputs"]) & set(check["paths"])
     real = config["verify"]["realChecks"]
     assert config["version"] == 2

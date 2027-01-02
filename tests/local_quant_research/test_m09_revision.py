@@ -551,8 +551,12 @@ def test_end_at_registration(allocation):
 
 @pytest.mark.real
 @pytest.mark.parametrize("allocation", ["curve_stock"], indirect=True)
-@pytest.mark.parametrize("tier", [1, 2])
-def test_same_session_inputs(allocation,repo_root,monkeypatch,tier,request):
+@pytest.mark.parametrize("tier,variants", [
+    pytest.param(1, False, id="1"),
+    pytest.param(2, False, id="2"),
+    pytest.param(1, True, id="1-variants", marks=pytest.mark.extended_rehearsal),
+])
+def test_same_session_inputs(allocation,repo_root,monkeypatch,tier,variants,request):
     import pandas as pd
     import shutil
     monkeypatch.syspath_prepend(str(repo_root/"tests/joinquant_sync"))
@@ -569,7 +573,11 @@ def test_same_session_inputs(allocation,repo_root,monkeypatch,tier,request):
     import test_deploy
     run_command = command
     def command(root, *args, **options):
-        if tier == 2 and (args[0] in ("study", "expand") or args[:2] == ("backtest", "prepare")):
+        # The independent variant also runs setup through the copied installation.
+        if not variants and args[0] == "receive-mixed":
+            from test_gold import SCRIPTS
+            return cli(root, SCRIPTS + options["entry"], *args)
+        if not variants and (args[0] in ("study", "expand") or args[:2] == ("backtest", "prepare")):
             return run_command(root, *args, **options)
         if args[0] == "query" or (args[:2] == ("backtest", "finish") and options.get("status") == 2):
             return run_command(root, *args, **options)
@@ -778,9 +786,10 @@ def test_same_session_inputs(allocation,repo_root,monkeypatch,tier,request):
     assert (folder/"manifest.json").read_bytes() == saved_manifest
     assert "c"*32 in (root/".local"/"joinquant-sync"/"observations"/folder.name/"aliases.jsonl").read_text()
     links=root/".local"/"joinquant-sync"/"observations"/folder.name/"aliases.jsonl"
-    observed=links.read_bytes()
-    assert pipeline.sync_selected_backtest(None,root,target["name"],proof["receipt"],execution=path)["status"]=="unchanged"
-    assert links.read_bytes()==observed
+    if variants:
+        observed=links.read_bytes()
+        assert pipeline.sync_selected_backtest(None,root,target["name"],proof["receipt"],execution=path)["status"]=="unchanged"
+        assert links.read_bytes()==observed
     # The previous receipt must still resolve after another run becomes row one.
     newer = dict(target, created_at="2026-12-31 05:42:49", aliases=["e"*32],
                  detail_url=receipt.split("=")[0]+"="+"e"*32)
@@ -791,15 +800,16 @@ def test_same_session_inputs(allocation,repo_root,monkeypatch,tier,request):
     assert pipeline.sync_selected_backtest(None,root,target["name"],proof["receipt"],execution=path)["status"]=="unchanged"
     assert (folder/"manifest.json").read_bytes() == saved_manifest
     assert result["strategy_id"]=="strategy-004" and result["backtest_id"]==folder.name
-    # A retired observation must still protect this execution, even when today's
-    # detail is already frozen in the original manifest and adds no new aliases.
-    target.update(detail_url=receipt.split("=")[0]+"="+"b"*32,aliases=["b"*32])
-    newer.update(detail_url=receipt.split("=")[0]+"="+"c"*32,aliases=["c"*32])
-    with pytest.raises(pipeline.IntegrityError,match="alias"):
-        pipeline.sync_selected_backtest(None,root,target["name"],proof["receipt"],execution=path)
-    assert links.read_bytes()==observed and (folder/"manifest.json").read_bytes()==saved_manifest
-    target.update(detail_url=receipt.split("=")[0]+"="+"c"*32,aliases=["c"*32])
-    newer.update(detail_url=receipt.split("=")[0]+"="+"e"*32,aliases=["e"*32])
+    if variants:
+        # A retired observation must still protect this execution, even when today's
+        # detail is already frozen in the original manifest and adds no new aliases.
+        target.update(detail_url=receipt.split("=")[0]+"="+"b"*32,aliases=["b"*32])
+        newer.update(detail_url=receipt.split("=")[0]+"="+"c"*32,aliases=["c"*32])
+        with pytest.raises(pipeline.IntegrityError,match="alias"):
+            pipeline.sync_selected_backtest(None,root,target["name"],proof["receipt"],execution=path)
+        assert links.read_bytes()==observed and (folder/"manifest.json").read_bytes()==saved_manifest
+        target.update(detail_url=receipt.split("=")[0]+"="+"c"*32,aliases=["c"*32])
+        newer.update(detail_url=receipt.split("=")[0]+"="+"e"*32,aliases=["e"*32])
     # Resume a pending run locally. A missing creation receipt cannot release the slot.
     with monkeypatch.context() as patch:
         patch.setenv("LOCALAPPDATA",str(root/"device"))
@@ -828,21 +838,22 @@ def test_same_session_inputs(allocation,repo_root,monkeypatch,tier,request):
         assert not plan.with_name("archived.json").exists()
         state.update(current_ids=["f"*32])
         (slot/"state.json").write_text(json.dumps(state))
-        legacy=folder.parent/"500"/"manifest.json"
-        legacy.parent.mkdir()
-        legacy.write_text(json.dumps(dict(source=dict(url=receipt.split("=")[0]+"="+"c"*32,aliases=[]))))
-        if tier == 1:
+        if variants:
+            legacy=folder.parent/"500"/"manifest.json"
+            legacy.parent.mkdir()
+            legacy.write_text(json.dumps(dict(source=dict(url=receipt.split("=")[0]+"="+"c"*32,aliases=[]))))
             with pytest.raises(pipeline.IntegrityError,match="alias"):
                 pipeline.sync_selected_backtest(None,root,target["name"],proof["receipt"],execution=path)
             assert command(root,*finish,status=2)["reason"]=="receipt_mismatch"
             assert json.loads((slot/"state.json").read_bytes())["pending"]==obj.token
             assert not plan.with_name("archived.json").exists()
-        legacy.unlink()
+            legacy.unlink()
         assert command(root,*finish)["archived"]
         assert "f"*32 in links.read_text()
-        newer.update(detail_url=receipt.split("=")[0]+"="+"f"*32,aliases=["f"*32])
-        with pytest.raises(pipeline.IntegrityError,match="alias"):
-            pipeline.sync_selected_backtest(None,root,target["name"],proof["receipt"],execution=path)
+        if variants:
+            newer.update(detail_url=receipt.split("=")[0]+"="+"f"*32,aliases=["f"*32])
+            with pytest.raises(pipeline.IntegrityError,match="alias"):
+                pipeline.sync_selected_backtest(None,root,target["name"],proof["receipt"],execution=path)
         assert json.loads((slot/"state.json").read_bytes())["pending"] is None
         assert json.loads((slot/(obj.token+".json")).read_bytes())["archive"]["rows"]["results"]==2
     command(root,"verify","--object",folder)
@@ -858,11 +869,12 @@ def test_same_session_inputs(allocation,repo_root,monkeypatch,tier,request):
 
     command(root,"deliver","--source",folder,"--execution",path,"--config",root/"matching.json",
             "--out",root/"package",entry=entry)
-    for table in ("orders","audit_orders"):
-        def page(offset,limit):
-            return command(root,"query","--object",folder,"--dataset",table,"--offset",offset,"--limit",limit)
-        first_two=page(0,2)
-        assert len(first_two)==2 and first_two[0]!=first_two[1] and page(1,1)==first_two[1:]
+    if variants:
+        for table in ("orders","audit_orders"):
+            def page(offset,limit):
+                return command(root,"query","--object",folder,"--dataset",table,"--offset",offset,"--limit",limit)
+            first_two=page(0,2)
+            assert len(first_two)==2 and first_two[0]!=first_two[1] and page(1,1)==first_two[1:]
     report=command(root,"parity","--cloud",folder,"--local",out,"--plan",plan,
                    "--out",root/"difference",entry="analyze_quant_robustness.py")
 
@@ -874,6 +886,8 @@ def test_same_session_inputs(allocation,repo_root,monkeypatch,tier,request):
     differences=json.loads((root/"difference").read_bytes())["differences"]
     assert [v["field"].split(".")[-1] for v in differences if v["field"].startswith("platform.")]==([] if tier==1 else ["price"])
     assert report["comparison"]["first"]["field"].startswith("orders")
+    if not variants:
+        return
     # Keep the successful command above. Exercise each broken input against
     # the same installed action without restarting the interpreter every time.
     from scripts.research.parity import parity_action

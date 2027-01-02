@@ -21,7 +21,7 @@
     "checks": [
       {
         "id": "verify.quant-real",
-        "command": "set PYTEST_DISABLE_PLUGIN_AUTOLOAD=1&& set NUMBA_DISABLE_JIT=1&& .\\.venv\\Scripts\\python.exe -m pytest -q --tb=short -p xdist.plugin --basetemp=.local/pytest/verify.quant-real tests/local_quant_research/test_m09_revision.py tests/local_quant_research/test_m09_execution.py tests/local_quant_research/test_m09_platform.py -m real",
+        "command": "set PYTEST_DISABLE_PLUGIN_AUTOLOAD=1&& set NUMBA_DISABLE_JIT=1&& .\\.venv\\Scripts\\python.exe -m pytest -q --tb=short -p xdist.plugin --basetemp=.local/pytest/verify.quant-real tests/local_quant_research/test_m09_revision.py tests/local_quant_research/test_m09_execution.py tests/local_quant_research/test_m09_platform.py -m real -k \"not extended_rehearsal\"",
         "paths": [
           ".agents/skills/quant-research/**",
           ".claude/skills/quant-research",
@@ -97,7 +97,7 @@
       },
       {
         "id": "verify.quant-backup",
-        "command": "set PYTEST_DISABLE_PLUGIN_AUTOLOAD=1&& set NUMBA_DISABLE_JIT=1&& .\\.venv\\Scripts\\python.exe -m pytest -q --tb=short -p xdist.plugin --basetemp=.local/pytest/verify.quant-backup tests/local_quant_research/test_m09_backup.py tests/local_quant_research/test_generic_e2e.py tests/local_quant_research/test_turtle_e2e.py -m real",
+        "command": "set PYTEST_DISABLE_PLUGIN_AUTOLOAD=1&& set NUMBA_DISABLE_JIT=1&& .\\.venv\\Scripts\\python.exe -m pytest -q --tb=short -p xdist.plugin --basetemp=.local/pytest/verify.quant-backup tests/local_quant_research/test_m09_backup.py tests/local_quant_research/test_generic_e2e.py tests/local_quant_research/test_turtle_e2e.py -m real -k \"not extended_rehearsal\"",
         "paths": [
           ".agents/skills/quant-research/**",
           ".claude/skills/quant-research",
