@@ -38,31 +38,27 @@ def direct_git(monkeypatch):
         monkeypatch.setenv("PATH", str(native.parent), prepend=os.pathsep)
 
 
+def _copy_research_files(repo_root, root, relatives):
+    for relative in relatives:
+        source, target = repo_root / relative, root / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if source.is_dir():
+            shutil.copytree(source, target, ignore=shutil.ignore_patterns("__pycache__"))
+        else:
+            shutil.copy2(source, target)
+
+
 @pytest.fixture
-def isolated_research_repo(repo_root: Path):
+def research_repo_base(repo_root: Path):
     with tempfile.TemporaryDirectory(prefix=".q", dir=repo_root) as directory:
         root = Path(directory)
-        for relative in (
-            ".agents/skills/quant-research/scripts/__init__.py",
-            ".agents/skills/quant-research/scripts/project_paths.py",
-            ".agents/skills/quant-research/scripts/research/__init__.py",
-            ".agents/skills/quant-research/scripts/research/result_contract.py",
-            ".agents/skills/quant-research/scripts/research/result_package.py",
-            ".agents/skills/quant-research/scripts/research/local_quant_research",
-            ".agents/skills/quant-research/scripts/research/market_data",
-            ".agents/skills/quant-research/scripts/research/analysis_data",
+        _copy_research_files(repo_root, root, (
             ".agents/skills/quant-research/references/manifest.schema.json",
             "tests/local_quant_research/fixtures/minimal_strategy_b",
             "joinquant/strategies/strategy-003/manifest.json",
             "joinquant/strategies/strategy-003/research/baseline.json",
             "joinquant/strategies/strategy-003/research/turtle_etf",
-        ):
-            source, target = repo_root / relative, root / relative
-            target.parent.mkdir(parents=True, exist_ok=True)
-            if source.is_dir():
-                shutil.copytree(source, target, ignore=shutil.ignore_patterns("__pycache__"))
-            else:
-                shutil.copy2(source, target)
+        ))
         venv = root / ".venv"
         try:
             subprocess.run(
@@ -73,6 +69,33 @@ def isolated_research_repo(repo_root: Path):
         finally:
             if venv.exists():
                 venv.rmdir()
+
+
+@pytest.fixture
+def isolated_research_repo(repo_root: Path, research_repo_base: Path):
+    # Allocation tests populate the full scripts tree directly in the base.
+    _copy_research_files(repo_root, research_repo_base, (
+        ".agents/skills/quant-research/scripts/__init__.py",
+        ".agents/skills/quant-research/scripts/project_paths.py",
+        ".agents/skills/quant-research/scripts/research/__init__.py",
+        ".agents/skills/quant-research/scripts/research/result_contract.py",
+        ".agents/skills/quant-research/scripts/research/result_package.py",
+        ".agents/skills/quant-research/scripts/research/local_quant_research",
+        ".agents/skills/quant-research/scripts/research/market_data",
+        ".agents/skills/quant-research/scripts/research/analysis_data",
+    ))
+    return research_repo_base
+
+
+def pytest_collection_modifyitems(items):
+    # Give each worker a remote restore before cleanup. Start the longer session first.
+    priority = {
+        "test_m09_backup.py::test_remote[True]": 0,
+        "test_m09_backup.py::test_cleanup": 1,
+        "test_m09_backup.py::test_remote[False]": 2,
+        "test_m09_revision.py::test_same_session_inputs[1-curve_stock]": 0,
+    }
+    items.sort(key=lambda item: priority.get(item.nodeid.rsplit("/", 1)[-1], 3))
 
 
 def pytest_configure(config: pytest.Config) -> None:

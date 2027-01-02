@@ -348,22 +348,21 @@ def platform_template(tmp_path_factory, real_module_temp):
     root = tmp_path_factory.mktemp("platform")
     home = setup_project(root)
     artifact = prepare(root, home, "platform", 1).with_name("strategy.py")
-    return root, home.relative_to(root), artifact.relative_to(root)
+    return artifact.read_bytes()
 
 
 @pytest.fixture
 def platform_files(platform_template, tmp_path, monkeypatch):
-    import shutil
-    root, home, artifact = platform_template
-    shutil.copytree(root, tmp_path, dirs_exist_ok=True)
+    home = setup_project(tmp_path)
+    artifact = tmp_path / "strategy.py"
+    artifact.write_bytes(platform_template)
     monkeypatch.delitem(sys.modules, "JQAuditLog", raising=False)
-    return tmp_path / home, tmp_path / artifact
+    return home, artifact
 
 
 @pytest.mark.real
-def test_dynamic_sessions(tmp_path,monkeypatch):
-    home = setup_project(tmp_path)
-    file = prepare(tmp_path,home,"dynamic",1).with_name("strategy.py")
+def test_dynamic_sessions(platform_files,monkeypatch):
+    home, file = platform_files
     h = Platform(home,file,monkeypatch,next_day="2024-01-03")
     h.call("2023-12-29","open")
     import pytest
@@ -385,7 +384,9 @@ def test_dynamic_sessions(tmp_path,monkeypatch):
     before=len(h.orders)
     h.call("2024-01-02","open")
     assert len(h.orders)==before
-    prior=Platform(home,prepare(tmp_path,home,"prior",1).with_name("strategy.py"),monkeypatch,"2023-12-26")
+    # The same artifact embeds the same log token. Each independent replay owns its writer.
+    monkeypatch.delitem(sys.modules, "JQAuditLog", raising=False)
+    prior=Platform(home,file,monkeypatch,"2023-12-26")
     prior.call("2023-12-26","15:30")
     assert prior.g.next_day is None and not prior.orders
 
@@ -928,13 +929,13 @@ def test_complete_rights(platform_files,monkeypatch):
 
 
 @pytest.mark.real
-def test_history_vs_delta(tmp_path,monkeypatch):
+def test_history_vs_delta(platform_files,monkeypatch):
     import datetime
     import time
     from copy import deepcopy
-    home = setup_project(tmp_path)
+    home, file = platform_files
     def replay(full):
-        file = prepare(tmp_path,home,"window"+str(int(full)),1).with_name("strategy.py")
+        monkeypatch.delitem(sys.modules, "JQAuditLog", raising=False)
         h = NativeTables(home,file,monkeypatch)
         h.events["fund"]=[dict(id=44,code="511090",event_id=404001,pub_date="2023-12-28",
              process_id=405002,record_date="2024-01-10",ex_date="2024-01-11",
@@ -1032,13 +1033,13 @@ def test_profile_choice(tmp_path,monkeypatch):
         assert h.g.timings["query"][0]==2
 
 @pytest.mark.real
-def test_physical_batches(tmp_path,monkeypatch):
+def test_physical_batches(platform_files,monkeypatch):
     import datetime
     import time
     from scripts.joinquant_sync.shared_log import restore_daily
-    home=setup_project(tmp_path)
+    home, file = platform_files
     def run(batch,broken=False,trace=False):
-        file=prepare(tmp_path,home,"batch"+str(int(batch))+str(int(broken))+str(int(trace)),1).with_name("strategy.py")
+        monkeypatch.delitem(sys.modules, "JQAuditLog", raising=False)
         h=Platform(home,file,monkeypatch)
         api=h.callbacks["open"].__globals__
         h.call("2023-12-29","15:30")
