@@ -10,10 +10,11 @@ ROOT = Path(__file__).resolve().parents[2]
 SKILL = ROOT / ".agents/skills/quant-research"
 
 
-def cli(root, *args, status=0, skill=SKILL, entry="jq_sync.py"):
+def cli(root, *args, status=0, skill=SKILL, entry="jq_sync.py", prepare_experiment=False):
     # Keep copied installations and portable working-directory checks in new processes.
     if skill == SKILL and (
         (entry == LOCAL and args[0] in {"study", "expand"})
+        or (prepare_experiment and args[:2] == ("backtest", "experiment"))
         or (entry == "jq_sync.py" and args[0] == "query")
         or (entry == "jq_sync.py" and args[:2] == ("backtest", "finish") and status == 2)
         or (entry == "jq_sync.py" and args[:2] in {

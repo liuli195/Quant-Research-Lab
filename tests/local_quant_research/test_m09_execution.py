@@ -269,8 +269,20 @@ def shock_market(allocation):
 
 @pytest.mark.parametrize("allocation", ["curve_stock"], indirect=True)
 def test_accounts(shock_market):
+    import os
+    from test_gold import cli as public_cli
+    from scripts.research.guard_cli import verified
+
     root, source = shock_market
-    rows = run(root, source, "--m09", "--ordinary", "2000", end="2024-01-22")["daily"]
+    out = root / "--m09.json"
+    command = public_cli if os.environ.get("M09_EXTERNAL_ACCOUNTS") == "1" else cli
+    summary = command(root, LOCAL, "guard-run", "--snapshot", source, "--start", START,
+                      "--until", "2024-01-22", "--m09", *calendar_args(root),
+                      "--ordinary", "2000", "--out", out)
+    record = verified(out)
+    assert record["request"]["ordinary"] == 2000 and record["request"]["m09"] == "accounts"
+    assert summary == {"status": "complete", **record["summary"]}
+    rows = record["daily"]
     assert cli(root, LOCAL, "guard-verify", "--source", root/"--m09.json")["verified"]
     first = rows[0]["account"]
     assert all(sum(wallet) > 0 for wallet in first["positions"])

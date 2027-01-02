@@ -569,6 +569,8 @@ def test_same_session_inputs(allocation,repo_root,monkeypatch,tier,request):
     import test_deploy
     run_command = command
     def command(root, *args, **options):
+        if tier == 2 and (args[0] in ("study", "expand") or args[:2] == ("backtest", "prepare")):
+            return run_command(root, *args, **options)
         if args[0] == "query" or (args[:2] == ("backtest", "finish") and options.get("status") == 2):
             return run_command(root, *args, **options)
         if args[0] == "guard-run" and "--jq-fill-precision" in args:

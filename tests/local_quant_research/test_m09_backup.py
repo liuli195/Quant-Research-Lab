@@ -76,7 +76,7 @@ def test_missing_daily_return(repo_root,tmp_path,monkeypatch,problem):
         backup.inspect(folder)
 
 @pytest.mark.real
-def test_cleanup(repo_root,tmp_path,monkeypatch,capsys):
+def test_cleanup(repo_root,tmp_path,monkeypatch,capsys,direct_git):
     from contextlib import nullcontext
     from types import SimpleNamespace as NS
     from joinquant_sync import backup, cleanup, sync_pipeline as pipeline, research_cloud as cloud

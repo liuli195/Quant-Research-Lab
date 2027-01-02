@@ -20,7 +20,7 @@
     "checks": [
       {
         "id": "verify.quant-real",
-        "command": "set PYTEST_DISABLE_PLUGIN_AUTOLOAD=1&& set NUMBA_DISABLE_JIT=1&& .\\.venv\\Scripts\\python.exe -m pytest -p xdist.plugin --basetemp=.local/pytest/verify.quant-real tests/local_quant_research/test_generic_e2e.py tests/local_quant_research/test_turtle_e2e.py tests/local_quant_research/test_m09_backup.py tests/local_quant_research/test_m09_execution.py tests/local_quant_research/test_m09_platform.py tests/local_quant_research/test_m09_revision.py -m real -k \"not (extended_backup or extended_session)\"",
+        "command": "set PYTEST_DISABLE_PLUGIN_AUTOLOAD=1&& set NUMBA_DISABLE_JIT=1&& .\\.venv\\Scripts\\python.exe -m pytest -p xdist.plugin --basetemp=.local/pytest/verify.quant-real tests/local_quant_research/test_generic_e2e.py tests/local_quant_research/test_turtle_e2e.py tests/local_quant_research/test_m09_backup.py tests/local_quant_research/test_m09_revision.py tests/local_quant_research/test_m09_execution.py tests/local_quant_research/test_m09_platform.py -m real -k \"not (extended_backup or extended_session)\"",
         "paths": [
           ".agents/skills/quant-research/**",
           ".claude/skills/quant-research",
@@ -195,7 +195,7 @@
       },
       {
         "id": "verify.sync-real",
-        "command": "set PYTEST_DISABLE_PLUGIN_AUTOLOAD=1&& .\\.venv\\Scripts\\python.exe -m pytest -p xdist.plugin --basetemp=.local/pytest/verify.sync-real tests/joinquant_sync/test_sync_pipeline.py tests/joinquant_sync/test_004_equity.py tests/joinquant_sync/test_cleanup_batch.py tests/joinquant_sync/test_deploy.py tests/joinquant_sync/test_experiment.py tests/joinquant_sync/test_multirun.py tests/joinquant_sync/test_pending.py tests/joinquant_sync/test_space.py -m real -k \"not (extended_rehearsal)\"",
+        "command": "set PYTEST_DISABLE_PLUGIN_AUTOLOAD=1&& .\\.venv\\Scripts\\python.exe -m pytest -p xdist.plugin --basetemp=.local/pytest/verify.sync-real tests/joinquant_sync/test_pending.py tests/joinquant_sync/test_sync_pipeline.py tests/joinquant_sync/test_004_equity.py tests/joinquant_sync/test_cleanup_batch.py tests/joinquant_sync/test_deploy.py tests/joinquant_sync/test_experiment.py tests/joinquant_sync/test_multirun.py tests/joinquant_sync/test_space.py -m real -k \"not (extended_rehearsal)\"",
         "paths": [
           ".agents/skills/quant-research/**",
           ".claude/skills/quant-research",

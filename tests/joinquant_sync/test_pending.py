@@ -9,7 +9,7 @@ from joinquant_sync import backup, fixed
 
 
 @pytest.fixture
-def repo(tmp_path, monkeypatch):
+def repo(tmp_path, monkeypatch, direct_git):
     root = tmp_path/"repo"
     root.mkdir()
     monkeypatch.chdir(root)

@@ -7,7 +7,7 @@ import pytest
 from test_deploy import ROOT, LOCAL, cli, setup_project
 
 
-def experiment(home, axis, new=False):
+def experiment(home, axis, new=False, *, external=False):
     root = home.parents[3]
     scenario = root / "selection.json"
     cli(root, "expand", "--baseline", home / "baseline.json", "--axis", axis,
@@ -17,13 +17,14 @@ def experiment(home, axis, new=False):
             "--scenario", scenario, "--target", "【测试】sample"]
     if new:
         args.append("--new-position")
-    return cli(root, *args)
+    # Only reuse imports for setup. Both public preparation cases launch the script.
+    return cli(root, *args, prepare_experiment=not external)
 
 
 @pytest.mark.real
 def test_prepare_existing(tmp_path):
     home = setup_project(tmp_path)
-    result = experiment(home, "parameters.FacilityLimit=[700000]")
+    result = experiment(home, "parameters.FacilityLimit=[700000]", external=True)
     assert result["offline"] and result["prepared"] == "exercise"
     assert result["delivery"] == "local"
     assert not result["new_position"]
@@ -48,7 +49,7 @@ def cash_project(root):
 @pytest.mark.real
 def test_prepare_cash(tmp_path):
     home = cash_project(tmp_path)
-    result = experiment(home, "parameters.fast=[5]", new=True)
+    result = experiment(home, "parameters.fast=[5]", new=True, external=True)
     assert result["new_position"] and result["offline"]
     assert result["settings"]["capital"] == "100000"
     assert result["checks"]["audit"]["status"] == "pending"

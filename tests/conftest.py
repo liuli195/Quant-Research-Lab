@@ -25,6 +25,20 @@ def repo_root() -> Path:
 
 
 @pytest.fixture
+def direct_git(monkeypatch):
+    """Use the selected Git for Windows installation without its launcher."""
+    if os.name != "nt" or not (git := shutil.which("git")):
+        return
+    launcher = Path(git).resolve()
+    native = launcher.parent.parent / "mingw64/bin/git.exe"
+    if launcher.parent.name not in {"bin", "cmd"} or not native.is_file():
+        return
+    core = subprocess.check_output([git, "--exec-path"], text=True).strip()
+    if Path(core).resolve() == (native.parent.parent / "libexec/git-core").resolve():
+        monkeypatch.setenv("PATH", str(native.parent), prepend=os.pathsep)
+
+
+@pytest.fixture
 def isolated_research_repo(repo_root: Path):
     with tempfile.TemporaryDirectory(prefix=".q", dir=repo_root) as directory:
         root = Path(directory)
