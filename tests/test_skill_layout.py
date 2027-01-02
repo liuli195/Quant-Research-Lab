@@ -240,7 +240,7 @@ def test_build_and_verify_covers_required_checks_without_local_data(
     real = config["verify"]["realChecks"]
     assert config["version"] == 2
     assert config["build"]["checks"] == []
-    assert config["verify"]["maxParallel"] == 7
+    assert config["verify"]["maxParallel"] == 6
     assert all(check["checkParallel"] is True for check in checks.values())
     assert set(list(checks)[:len(real)]) == set(real)
     assert len(real) == 8
@@ -260,7 +260,7 @@ def test_build_and_verify_covers_required_checks_without_local_data(
     worktree = checks["verify.worktree-setup"]
     assert worktree["pytestXdistWorkers"] == 2
     assert "-p xdist.plugin" in worktree["command"]
-    workers = {"verify.quant-real": 3, "verify.quant-backup": 3, "verify.sync-real": 3}
+    workers = {"verify.quant-real": 3, "verify.quant-backup": 3, "verify.sync-real": 4}
     for identity, check in checks.items():
         assert check["pytestXdistWorkers"] == workers.get(identity, 2)
     assert all("-p xdist.plugin" in check["command"] for check in checks.values())

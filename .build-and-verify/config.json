@@ -4,7 +4,7 @@
     "checks": []
   },
   "verify": {
-    "maxParallel": 7,
+    "maxParallel": 6,
     "timeoutSeconds": 180,
     "fullBudgetSeconds": 60,
     "enforceLocalBudget": true,
@@ -214,7 +214,7 @@
           "tests/joinquant_sync/test_sync_pipeline.py"
         ],
         "checkParallel": true,
-        "pytestXdistWorkers": 3
+        "pytestXdistWorkers": 4
       },
       {
         "id": "verify.worktree-setup",
