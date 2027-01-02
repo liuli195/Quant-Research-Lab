@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from types import MappingProxyType
 from typing import Iterable, Mapping, Sequence
@@ -132,7 +135,27 @@ def _normalize_selected_rows(
     ]
 
 
+_decision_reader = ContextVar("decision_reader", default=None)
+
+
+@contextmanager
+def decision_snapshots():
+    """Keep one verified, immutable view only while this decision is running."""
+    reader = lru_cache(maxsize=1)(_read_snapshot)
+    token = _decision_reader.set(reader)
+    try:
+        yield
+    finally:
+        _decision_reader.reset(token)
+        reader.cache_clear()
+
+
 def open_snapshot(snapshot_id: str, *, root: Path) -> SnapshotView:
+    reader = _decision_reader.get() or _read_snapshot
+    return reader(snapshot_id, root=root)
+
+
+def _read_snapshot(snapshot_id: str, *, root: Path) -> SnapshotView:
     import duckdb
 
     snapshot = validate_snapshot(snapshot_id, root=root)

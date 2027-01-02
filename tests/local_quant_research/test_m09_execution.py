@@ -28,8 +28,8 @@ def local_worker(command, **kwargs):
             if request.get("m09") != "accounts":
                 strategy = load_strategy(work, dict(root="strategy", module="guard_engine", symbol="MODULE"))
             if "m09" in request:
-                import m09_local
-                result = m09_local.run(request)
+                from scripts.research.guard_cli import run_m09
+                result = run_m09(request)
             else:
                 result = strategy.module.diagnostic(request)
             return subprocess.CompletedProcess(command, 0, json.dumps(result, allow_nan=False), "")
@@ -207,14 +207,14 @@ def run(root, source, mode, *options, end="2024-06-28"):
 def test_decisions(market, monkeypatch):
     from scripts.research.market_data import query
     opened = []
-    original = query.open_snapshot
+    original = query.validate_snapshot
 
     def track(*args, **kwargs):
         view = original(*args, **kwargs)
         opened.append(view.snapshot_id)
         return view
 
-    monkeypatch.setattr(query, "open_snapshot", track)
+    monkeypatch.setattr(query, "validate_snapshot", track)
     root, source = market
     prior = run(root, source, "--pure-index", end="2024-04-10")
     opened.clear()

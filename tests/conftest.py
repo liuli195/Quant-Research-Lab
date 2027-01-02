@@ -50,7 +50,12 @@ def _copy_research_files(repo_root, root, relatives):
 
 @pytest.fixture
 def research_repo_base(repo_root: Path):
-    with tempfile.TemporaryDirectory(prefix=".q", dir=repo_root) as directory:
+    # Keep transient copies off the collection root and Windows paths short.
+    parent = repo_root / ".local"
+    if parent.resolve() != parent:
+        raise pytest.UsageError("research temporary directory outside repository")
+    parent.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".q", dir=parent) as directory:
         root = Path(directory)
         _copy_research_files(repo_root, root, (
             ".agents/skills/quant-research/references/manifest.schema.json",

@@ -366,6 +366,15 @@ def register_guard(commands):
         cmd.add_argument("--source", type=Path, required=True)
         cmd.set_defaults(handler=inspect)
 
+def run_m09(request):
+    import m09_local
+    if request.get("m09") == "signals":
+        from .market_data.query import decision_snapshots
+        with decision_snapshots():
+            return m09_local.run(request)
+    return m09_local.run(request)
+
+
 if __name__ == "__main__":
     import sys
     from .local_quant_research.strategy_loader import load_strategy
@@ -374,8 +383,7 @@ if __name__ == "__main__":
         strategy = load_strategy(Path.cwd(), dict(root="strategy", module="guard_engine", symbol="MODULE"))
     if "m09" in request:
         sys.path.insert(0, str(Path.cwd() / "strategy"))
-        import m09_local
-        result = m09_local.run(request)
+        result = run_m09(request)
     else:
         result = strategy.module.diagnostic(request)
     print(json.dumps(result, allow_nan=False))
