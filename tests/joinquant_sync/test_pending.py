@@ -139,7 +139,7 @@ def test_batch_intersection_and_resume(repo,monkeypatch,capsys):
     renewal_id = json.loads(capsys.readouterr().out.splitlines()[-1])["confirm"]
     assert run(*renewal,"--confirm",renewal_id)==0 and calls==tokens[:1]
     assert run(*args)==0 and calls==tokens[:1]*2
-    assert fixed.read(report)["attempts"][0]==failure and len(fixed.read(report)["attempts"])==3
+    assert fixed.read(report)["attempts"][0]==failure and len(fixed.read(report)["attempts"])==2
     fixed.atomic_save(report,dict(fixed.read(report),status="pending"))
     monkeypatch.setattr(pending,"time",SimpleNamespace(time=lambda:now+500,monotonic=time.monotonic))
     monkeypatch.setattr(space,"completed_summary",lambda *args:dict(confirmed=True))

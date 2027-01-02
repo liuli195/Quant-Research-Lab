@@ -6,6 +6,7 @@ import re
 import subprocess
 import sys
 import time
+from uuid import uuid4
 
 from . import archive, backup, fixed, publication, space
 from .rehearsal import fingerprint, read
@@ -288,10 +289,25 @@ def cleanup(repo, profile, number, event, resume, renew, confirm):
             result["runs"][rel]="retained"
     result["status"]="preview" if not resume else "complete"
     result["until"]=plan["until"]
+    report = directory(profile)/("result-"+str(number)+".json")
+    prior = None
+    if selected and report.exists():
+        prior = read(report)
+        if prior["pr"]!=number or prior["merged"]!=merge:
+            raise ValueError("different merged run")
+    elif selected:
+        # An existing per-file operation must never be mistaken for a first run.
+        for _, token, value in selected:
+            proof = value["execution"]
+            slot = fixed.slot_path(profile,proof["history"]["account"],proof["baseline"]["project_id"])
+            if "interruption" in plan or any(space.root(slot,token).glob("*/trash-intent.json")):
+                raise ValueError("missing interrupted cleanup report")
     if renew is not None or confirm:
         if event is not None or resume or not selected or not renew or renew<=time.time():
             raise ValueError("separate renewal review required")
         renewed = dict(plan,until=renew)
+        if prior is not None:
+            renewed["interruption"] = fingerprint(prior)
         result.update(until=renew,public=plan["public"],confirm=fingerprint(renewed))
         if confirm:
             if confirm!=result["confirm"]:
@@ -299,13 +315,9 @@ def cleanup(repo, profile, number, event, resume, renew, confirm):
             fixed.atomic_save(directory(profile)/(head+".json"),dict(plan=renewed,confirm=confirm))
             result["status"]="renewed"
         return result
-    report = directory(profile)/("result-"+str(number)+".json")
     if resume and selected:
         from .batch import Window
-        prior = read(report) if report.exists() else None
-        if prior:
-            if prior["pr"]!=number or prior["merged"]!=merge:
-                raise ValueError("different merged run")
+        if prior is not None:
             if "metrics" in prior:
                 result["metrics"]=prior["metrics"]
             if "attempts" in prior:
@@ -316,10 +328,14 @@ def cleanup(repo, profile, number, event, resume, renew, confirm):
                     result["runs"][rel]=space.completed_summary(profile,repo/rel,value,saved)
             if all(isinstance(result["runs"][rel],dict) for rel,_,_ in selected):
                 result["status"]="complete"
-                if prior!=result:
+                if prior["status"]!="complete":
                     fixed.atomic_save(report,result)
                 return result
+            if plan.get("interruption")!=fingerprint(prior):
+                raise ValueError("interrupted cleanup requires renewed exclusive approval")
         result["status"]="pending"
+        # Consume this approval even if the process dies before saving any progress.
+        result["attempt"]=uuid4().hex
         fixed.atomic_save(report,result)
         remaining = [row for row in selected if result["runs"][row[0]]=="pending"]
         attempts = result.setdefault("attempts",[])
