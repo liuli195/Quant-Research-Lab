@@ -154,7 +154,7 @@ def test_fixed_target_requires_project_and_anchor(tmp_path, monkeypatch, capsys)
 
 
 @pytest.fixture(scope="module")
-def prepared_runs(tmp_path_factory):
+def prepared_runs(tmp_path_factory, real_module_temp):
     from test_deploy import setup_project, prepare
     from joinquant_sync import trial
     from scripts.research import deployment

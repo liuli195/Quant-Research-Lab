@@ -346,7 +346,7 @@ class NativeTables(Platform):
 
 
 @pytest.fixture(scope="module")
-def platform_template(tmp_path_factory):
+def platform_template(tmp_path_factory, real_module_temp):
     root = tmp_path_factory.mktemp("platform")
     home = setup_project(root)
     artifact = prepare(root, home, "platform", 1).with_name("strategy.py")

@@ -754,7 +754,7 @@ STATUS_CASES = ("transient", "persistent", "no-receipt", "wrong-row", "failed", 
 
 
 @pytest.fixture(scope="module")
-def prepared_cash(tmp_path_factory):
+def prepared_cash(tmp_path_factory, real_module_temp):
     root = tmp_path_factory.mktemp("cash")
     experiment(cash_project(root), "parameters.fast=[5]")
     return root

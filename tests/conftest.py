@@ -99,20 +99,31 @@ def real_temp_directory(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return root
 
 
-@pytest.fixture(autouse=True)
-def isolate_real_temporary_files(
-    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    if request.node.get_closest_marker("real") is None:
-        return
-    root = str(request.getfixturevalue("real_temp_directory"))
+def _bind_temporary_files(monkeypatch: pytest.MonkeyPatch, directory: Path) -> None:
+    root = str(directory)
     for name in ("TEMP", "TMP", "TMPDIR"):
         monkeypatch.setenv(name, root)
     monkeypatch.setattr(tempfile, "tempdir", root)
 
 
+@pytest.fixture(autouse=True)
+def isolate_real_temporary_files(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if request.node.get_closest_marker("real") is not None:
+        _bind_temporary_files(monkeypatch, request.getfixturevalue("real_module_temp"))
+
+
 @pytest.fixture(scope="module")
-def offline_browser():
+def real_module_temp(real_temp_directory):
+    # Shared setup precedes the per-test fixture. Keep the binding through teardown.
+    with pytest.MonkeyPatch.context() as patch:
+        _bind_temporary_files(patch, real_temp_directory)
+        yield real_temp_directory
+
+
+@pytest.fixture(scope="module")
+def offline_browser(real_module_temp):
     """Reuse the process only. offline_page.fixture owns each offline context."""
     from contextlib import nullcontext
     from types import SimpleNamespace
@@ -124,7 +135,7 @@ def offline_browser():
         def launch(**kwargs):
             nonlocal browser, options
             if browser is None:
-                browser = engine.chromium.launch(**kwargs)
+                browser = engine.chromium.launch(downloads_path=real_module_temp, **kwargs)
                 options = kwargs
             assert kwargs == options
             return SimpleNamespace(new_context=fresh_context, close=check_closed)
