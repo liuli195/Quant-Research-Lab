@@ -79,7 +79,8 @@ def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line(
         "markers", "real: requires real file, native database, process, or browser behavior"
     )
-    for group in ("extended_backup", "extended_session", "extended_rehearsal"):
+    for group in ("extended_backup", "extended_session", "extended_rehearsal",
+                  "extended_strategy", "extended_sync"):
         config.addinivalue_line("markers", f"{group}: opt-in offline integration exercise")
     if config.getoption("markexpr") == "not real":
         import socket

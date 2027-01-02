@@ -928,6 +928,7 @@ def test_complete_rights(platform_files,monkeypatch):
 
 
 @pytest.mark.real
+@pytest.mark.extended_sync
 def test_history_vs_delta(tmp_path,monkeypatch):
     import datetime
     import time
@@ -1032,6 +1033,7 @@ def test_profile_choice(tmp_path,monkeypatch):
         assert h.g.timings["query"][0]==2
 
 @pytest.mark.real
+@pytest.mark.extended_sync
 def test_physical_batches(tmp_path,monkeypatch):
     import datetime
     import time

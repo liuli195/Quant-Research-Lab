@@ -76,6 +76,23 @@ def test_missing_daily_return(repo_root,tmp_path,monkeypatch,problem):
         backup.inspect(folder)
 
 @pytest.mark.real
+def test_restore_then_reject_missing_code(repo_root, tmp_path, monkeypatch, capsys, direct_git):
+    """Daily: restore the real archive and reject a changed incomplete backup."""
+    local, git, _ = offline_remote(tmp_path, repo_root, monkeypatch)
+    command = ["backup-verify", "--object", str(local)]
+    assert jq_sync.main(command) == 0
+    proof = json.loads(capsys.readouterr().out)
+    assert proof["commit"] == git("rev-parse", "HEAD").decode().strip()
+    assert proof["bytes"] > 0 and proof["rows"]["results"] == 2
+    assert "audit_orders" in proof["rows"]
+    git("rm", "--cached", "--", local.relative_to(tmp_path / "copy").as_posix() + "/code.py")
+    git("commit", "-m", "missing code")
+    assert jq_sync.main(command) != 0
+    assert json.loads(capsys.readouterr().out)["status"] == "blocked"
+
+
+@pytest.mark.real
+@pytest.mark.extended_strategy
 def test_cleanup(repo_root,tmp_path,monkeypatch,capsys,direct_git):
     from contextlib import nullcontext
     from types import SimpleNamespace as NS
