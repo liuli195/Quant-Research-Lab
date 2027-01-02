@@ -93,7 +93,7 @@
         ],
         "checkParallel": true,
         "timeoutSeconds": 300,
-        "pytestXdistWorkers": 2
+        "pytestXdistWorkers": 3
       },
       {
         "id": "verify.quant-backup",
@@ -161,7 +161,7 @@
         ],
         "checkParallel": true,
         "timeoutSeconds": 300,
-        "pytestXdistWorkers": 2
+        "pytestXdistWorkers": 3
       },
       {
         "id": "verify.sync-real",
@@ -214,7 +214,7 @@
           "tests/joinquant_sync/test_sync_pipeline.py"
         ],
         "checkParallel": true,
-        "pytestXdistWorkers": 2
+        "pytestXdistWorkers": 4
       },
       {
         "id": "verify.worktree-setup",

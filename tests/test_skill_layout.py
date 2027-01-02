@@ -241,7 +241,9 @@ def test_build_and_verify_covers_required_checks_without_local_data(
     worktree = checks["verify.worktree-setup"]
     assert worktree["pytestXdistWorkers"] == 2
     assert "-p xdist.plugin" in worktree["command"]
-    assert all(check["pytestXdistWorkers"] == 2 for check in checks.values())
+    workers = {"verify.quant-real": 3, "verify.quant-backup": 3, "verify.sync-real": 4}
+    for identity, check in checks.items():
+        assert check["pytestXdistWorkers"] == workers.get(identity, 2)
     assert all("-p xdist.plugin" in check["command"] for check in checks.values())
     numeric = checks["verify.quant-calculation"]
     assert "NUMBA_DISABLE_JIT=1" in numeric["command"]

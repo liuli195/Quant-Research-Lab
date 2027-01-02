@@ -93,14 +93,18 @@ def isolated_research_repo(repo_root: Path, research_repo_base: Path):
 
 
 def pytest_collection_modifyitems(items):
-    # Give each worker a remote restore before cleanup. Start the longer session first.
+    # The scheduler initially assigns pairs. Start the two restores and cleanup separately.
     priority = {
         "test_m09_backup.py::test_remote[True]": 0,
-        "test_m09_backup.py::test_cleanup": 1,
+        "test_m09_backup.py::test_missing_daily_return[date]": 1,
         "test_m09_backup.py::test_remote[False]": 2,
+        "test_m09_backup.py::test_missing_daily_return[return]": 3,
+        "test_m09_backup.py::test_cleanup": 4,
+        "test_generic_e2e.py::test_minimal_strategy_completes_public_run": 5,
         "test_m09_revision.py::test_same_session_inputs[1-curve_stock]": 0,
+        "test_m09_platform.py::test_replay_partial[False]": 1,
     }
-    items.sort(key=lambda item: priority.get(item.nodeid.rsplit("/", 1)[-1], 3))
+    items.sort(key=lambda item: priority.get(item.nodeid.rsplit("/", 1)[-1], 6))
 
 
 def pytest_configure(config: pytest.Config) -> None:
