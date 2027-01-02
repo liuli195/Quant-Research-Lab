@@ -33,6 +33,7 @@ def run(*args):
     return jq_sync.main(["backtest", *args])
 
 
+@pytest.mark.real
 def test_review_every_commit(repo, capsys):
     from joinquant_sync import pending
     root, git = repo
@@ -69,6 +70,7 @@ def test_review_every_commit(repo, capsys):
         pending.guard(root,profile,backup.REMOTE,line)
 
 
+@pytest.mark.real
 def test_no_archive_and_wrong_merge(repo,monkeypatch,capsys):
     from joinquant_sync import pending
     root, git = repo
@@ -86,6 +88,7 @@ def test_no_archive_and_wrong_merge(repo,monkeypatch,capsys):
     assert run(*args) == 2
 
 
+@pytest.mark.real
 def test_batch_intersection_and_resume(repo,monkeypatch,capsys):
     from joinquant_sync import pending, space
     root, git = repo
@@ -150,6 +153,7 @@ def test_batch_intersection_and_resume(repo,monkeypatch,capsys):
     assert run(*args)==2 and len(calls)==2
 
 
+@pytest.mark.real
 def test_packaged_receiver_is_standalone(repo,tmp_path):
     import sys
     import zipfile

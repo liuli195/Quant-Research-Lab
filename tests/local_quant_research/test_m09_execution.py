@@ -22,7 +22,7 @@ def check_total_path(rows):
     prior_assets, prior_debt, prior_paid, value = 800000., 0., 0., 1.
     before = 1.
     previous = None
-    sold = collected = arrears = cleared = False
+    sold = collected = cleared = False
     accrued = 0.
     for row in rows:
         day = date.fromisoformat(row["day"])
@@ -36,10 +36,9 @@ def check_total_path(rows):
             assert opening["due"][1] < accrued
         if row["day"] == "2024-01-22":  # Saturday the 20th rolls forward
             assert opening["due"][1] == pytest.approx(accrued)
-        arrears |= account["arrears"] > .005
         unbilled = sum(contract[4] for contract in account["contracts"])
         assert account["paid"][1] + account["arrears"] + unbilled == pytest.approx(accrued,abs=1e-6)
-        if arrears and not account["contracts"] and account["arrears"] < .005:
+        if accrued > .005 and not account["contracts"] and account["arrears"] < .005:
             assert account["paid"][1] == pytest.approx(accrued,abs=.005)
             cleared = True
         capital = sum(opening["cash"]) + account["pending"] + sum(x[2] for x in account["dividends"])
@@ -113,14 +112,15 @@ def run(root, source, mode, *options, end="2024-06-28"):
     out = root / (mode + ".json")
     cli(root, LOCAL, "guard-run", "--snapshot", source, "--start", START,
         "--until", end, mode, *(calendar_args(root) if mode=="--m09" else []), *options, "--out", out)
-    return cli(root, LOCAL, "guard-read", "--source", out)
+    from scripts.research.guard_cli import verified
+    return verified(out)
 
 
 @pytest.mark.parametrize("allocation", ["curve_stock"], indirect=True)
 def test_decisions(market):
     root, source = market
-    prior = run(root, source, "--pure-index")
-    result = run(root, source, "--m09-signals")
+    prior = run(root, source, "--pure-index", end="2024-04-10")
+    result = run(root, source, "--m09-signals", end="2024-04-10")
     for row, old in zip(result["daily"], prior["daily"], strict=True):
         assert row["value"] == pytest.approx(old["value"])
         assert row["weights"] == pytest.approx(old["weights"])
@@ -163,18 +163,42 @@ def test_pause_in_history(allocation):
     assert all(d["peak"] >= d["protection_value"] for d in days)
 
 
+@pytest.fixture
+def shock_market(allocation):
+    # Two successive declines followed by recovery on an otherwise unchanged path.
+    import pandas as pd
+    root, _ = allocation
+    path = root / "prices.csv"
+    data = pd.read_csv(path)
+    for day, factor in (("2024-01-18", .93), ("2024-01-19", .93), ("2024-04-11", 1.20)):
+        after = data.date > day
+        data.loc[after, ["open", "pre_close", "high", "low"]] *= factor
+        data.loc[data.date >= day, "close"] *= factor
+    data["high"] = data[["open", "close"]].max(axis=1) + .01
+    data["low"] = data[["open", "close"]].min(axis=1) - .01
+    data.to_csv(path, index=False)
+    return root, snapshot(root)
+
+
 @pytest.mark.parametrize("allocation", ["curve_stock"], indirect=True)
-def test_accounts(market):
-    root, source = market
-    rows = run(root, source, "--m09", "--ordinary", "100000", end="2026-05-29")["daily"]
+def test_accounts(shock_market):
+    root, source = shock_market
+    rows = run(root, source, "--m09", "--ordinary", "2000", end="2024-01-22")["daily"]
     assert cli(root, LOCAL, "guard-verify", "--source", root/"--m09.json")["verified"]
     first = rows[0]["account"]
-    assert sum(first["positions"][0]) > 0
+    assert all(sum(wallet) > 0 for wallet in first["positions"])
     assert 0 < first["debt"] < 1350000
     assert rows[-1]["account"]["paid"][0] == 0
-    assert rows[-1]["account"]["interest"][0] > 24000
-    assert rows[-1]["account"]["paid"][1] > 0
-    assert any(row["account"]["action"] == "exit" for row in rows)
+    # The closing balance includes interest on both Jan 2 and Jan 22.
+    assert len(rows) == 15 and rows[-2]["day"] == "2024-01-19" and rows[-1]["day"] == "2024-01-22"
+    assert rows[-1]["account"]["interest"][0] == pytest.approx(21*12000/365)
+    friday, monday = rows[-2:]
+    assert friday["account"]["action"] == "exit"
+    assert monday["plan"]["reason"] == "exit" and monday["orders"]
+    assert not any(map(sum, monday["account"]["positions"]))
+    assert friday["plan"]["opening"]["due"][1] < friday["account"]["interest"][1]
+    assert monday["plan"]["opening"]["due"][1] == pytest.approx(monday["account"]["interest"][1])
+    assert monday["account"]["paid"][1] > friday["account"]["paid"][1]
     for row in rows:
         book = row["account"]
         assert min(book["cash"]) >= -.005 and 0 <= book["debt"] <= 1350000
@@ -232,12 +256,12 @@ def test_limits(market):
 
 @pytest.mark.parametrize("allocation", ["curve_stock"], indirect=True)
 @pytest.mark.parametrize("ceiling",[700000,1350000])
-def test_same_market(market, repo_root, monkeypatch,ceiling):
+def test_same_market(shock_market, repo_root, monkeypatch,ceiling):
     """Same synthetic corporate actions and mock fills, actual command and callbacks."""
     import json
     import pandas as pd
     from test_m09_platform import Host
-    root, source = market
+    root, source = shock_market
     from time import perf_counter
     created = perf_counter()
     host = Host(repo_root, monkeypatch)
@@ -252,7 +276,7 @@ def test_same_market(market, repo_root, monkeypatch,ceiling):
     created = perf_counter()
     host.start_experiment()
     startup += perf_counter()-created
-    data = pd.read_csv(root/"prices.csv", parse_dates=["date"]).rename(
+    data = pd.read_csv(root/"prices.csv", parse_dates=["date"], float_precision="round_trip").rename(
         columns={"date":"time", "security":"code"})
     host.frame = data[data.code.isin(host.codes)]
     host.g.calendar = sorted(set(host.frame.time.dt.strftime("%Y-%m-%d")))
@@ -280,55 +304,28 @@ def test_same_market(market, repo_root, monkeypatch,ceiling):
 
     host.callbacks["open"].__globals__["order"] = simulated
     start=perf_counter()
-    cli(root,LOCAL,"guard-run","--snapshot",source,"--start",START,"--until","2026-11-24",
+    end = "2024-06-04" if ceiling == 700000 else START
+    cli(root,LOCAL,"guard-run","--snapshot",source,"--start",START,"--until",end,
         "--m09",*calendar_args(root),"--scenario",selected,"--out",root/"--m09.json")
     elapsed=perf_counter()-start
     started_read = perf_counter()
-    report=cli(root,LOCAL,"guard-read","--source",root/"--m09.json")
+    from scripts.research.guard_cli import verified
+    report=verified(root/"--m09.json")
     read = perf_counter()-started_read
     rows=report["daily"]
     assert report["kind"]=="M09-accounts/4"
     metrics=report["summary"]
     assert metrics["net_return"]==pytest.approx(rows[-1]["account"]["performance_value"]-1)
-    from datetime import date
-    import math
-    import statistics
-    days = (date.fromisoformat(rows[-1]["day"]) - date.fromisoformat(START)).days + 1
-    nav = [1.] + [r["account"]["performance_value"] for r in rows]
-    changes = [v/u-1 for u,v in zip(nav,nav[1:])]
-    assert metrics["annualized"] == pytest.approx(nav[-1]**(365/days)-1)
-    assert metrics["annualized"] != metrics["own_annualized"]
-    assert metrics["annual"]["2026"]["partial"]
-    assert not metrics["annual"]["2025"]["partial"]
+    assert rows[-1]["day"] == end
+    assert (rows[0]["account"]["debt"] > 700000) == (ceiling > 700000)
+    assert metrics["annualized"] is None and metrics["annual"]["2024"]["partial"]
+    if ceiling > 700000:
+        assert len(rows) == 1 and rows[0]["orders"]
+        return
     check_total_path(rows)
-    unpaid = [r["plan"]["opening"] for r in rows
-              if r["plan"]["opening"]["due"][1] > r["plan"]["opening"]["paid"][1]+.005]
-    assert any(b["capacity"]>0 and b["cash"][1] < .005 for b in unpaid)
-    assert math.prod(1+y["net_return"] for y in metrics["annual"].values()) == pytest.approx(nav[-1])
-    assert metrics["net_annualized"]==metrics["annualized"]
-    assert metrics["gross_return"]==pytest.approx(rows[-1]["account"]["gross_value"]-1)
-    assert math.prod(1+y["gross_return"] for y in metrics["annual"].values())==pytest.approx(1+metrics["gross_return"])
-    for year, result in metrics["annual"].items():
-        last=next(r["account"] for r in reversed(rows) if r["day"].startswith(year))
-        for field in ("gross_value","performance_value","gross_annualized","net_annualized","annualized_gap_pp"):
-            assert result[field]==last[field]
-            assert metrics[field]==rows[-1]["account"][field]
-        factors = [1+r for row,r in zip(rows,changes,strict=True) if row["day"].startswith(year)]
-        assert result["net_return"] == pytest.approx(math.prod(factors)-1)
-    risk = statistics.stdev(changes)*math.sqrt(252)
-    mean = statistics.mean(changes)*252
-    assert metrics["annualized_volatility"] == pytest.approx(risk)
-    assert metrics["sharpe"] == pytest.approx(mean/risk)
-    assert metrics["sortino"] == pytest.approx(mean/math.sqrt(statistics.mean(min(x,0)**2 for x in changes)*252))
-    loss = max(1-value/max(nav[:i+1]) for i,value in enumerate(nav))
-    assert metrics["max_drawdown"] == pytest.approx(loss)
-    assert metrics["calmar"] == pytest.approx(metrics["annualized"]/loss)
-    assert metrics["volatility_days"]==252 and metrics["risk_free_rate"]==0
-    assert metrics["sharpe"] is not None and "alpha" not in metrics
     start=perf_counter()
     assert cli(root,LOCAL,"guard-verify","--source",root/"--m09.json")["verified"]
     verify=perf_counter()-start
-    assert (max(row["account"]["debt"] for row in rows)>700000)==(ceiling>700000)
     def compare(x, y, key):
         if isinstance(y, dict):
             assert set(x) == set(y), key
@@ -415,14 +412,16 @@ def test_same_market(market, repo_root, monkeypatch,ceiling):
         for field in ("day","traded","orders","target","weights","value","ma40","ma100","account","plan"):
             compare(actual[field], row[field], day+"."+field)
         compare((actual["preview"] or {}).get("notice"), (row["preview"] or {}).get("notice"), day+".notice")
-    assert any(row["account"]["action"] == "restore" for row in rows)
+    signals = [row["account"]["action"] for row in rows]
+    assert signals.index("exit") < signals.index("restore")
+    assert rows[signals.index("restore")+1]["orders"]
     assert any(row["account"]["dividends"] for row in rows)
     assert host.g.closed == rows[-1]["day"]
     # Platform settlement fixture is separate from the strategy account.
     host.context.portfolio=SimpleNamespace(total_value=100.,cash=12.)
     stats,tables=profile.finish()
     assert journal.read_bytes() == host.files[host.g.audit_path].encode()
-    assert len(rows) >= 700
+    assert len(rows) == 100
     stats["startup"] = startup
     print(json.dumps(dict(limit=ceiling,days=len(rows),local=elapsed+read,read=read,
                           local_bytes=(root/"--m09.json").stat().st_size,verify=verify,

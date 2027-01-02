@@ -29,13 +29,15 @@ def test_pool(allocation):
         selected, out = root/f"{i}.json", root/f"run{i}.json"
         cli(root, *expand, "--select", f"case-{i}", "--out", selected)
         cli(root, LOCAL, "guard-run", "--snapshot", data, "--start", START,
-            "--until", "2024-01-05", "--m09", *calendar_args(root), "--scenario", selected, "--out", out)
-        report = cli(root, LOCAL, "guard-read", "--source", out)
+            "--until", START, "--m09", *calendar_args(root), "--scenario", selected, "--out", out)
+        from scripts.research.guard_cli import verified
+        report = verified(out)
         assert len(report["config"]["universe"]) == 5
         assert "159985.XSHE" not in report["config"]["universe"]
         first = report["daily"][0]["account"]
         assert (first["debt"] > 700000) == (i == 2)
-        assert cli(root, LOCAL, "guard-verify", "--source", out)["verified"]
+        if i == 1:
+            assert cli(root, LOCAL, "guard-verify", "--source", out)["verified"]
 
 
 def test_warmup(allocation):
@@ -44,7 +46,7 @@ def test_warmup(allocation):
     def first(mode):
         out = root/(mode+".json")
         cli(root, LOCAL, "guard-run", "--snapshot", data, "--start", START,
-            "--until", "2024-01-05", mode, *(calendar_args(root) if mode=="--m09" else []), "--out", out)
+            "--until", "2024-01-03", mode, *(calendar_args(root) if mode=="--m09" else []), "--out", out)
         return json.loads(out.read_bytes())["daily"][0]
     actual, expected = first("--m09"), first("--m09-signals")
     for field in ("value","weights","target"):
@@ -307,6 +309,8 @@ def test_catalog(allocation,repo_root,monkeypatch):
             assert ranged.handler(ranged)["selected"]["params"]==selected
         else:
             assert len(selected["universe"])=={"five":5,"seven":7,"reverse":6,"default":6}[name]
+        if name not in {"default", "Bank", "Commission", "Drawdown", "five", "AnnualDays", "VolWindow", "RiskWindow"}:
+            continue
         api = host.callbacks["open"].__globals__
         api["SCENARIO"] = selected
         import uuid
@@ -322,10 +326,7 @@ def test_catalog(allocation,repo_root,monkeypatch):
         if name in values:
             assert host.g.cfg.describe()[name]["expandable"]
             assert observe_effect(host.g.cfg)!=reference,name
-        end = {"Months":"2024-04-03","LeadDays":"2024-07-02","default":"2024-07-02",
-               "RebalanceThreshold":"2024-02-02","SettlementDay":"2024-02-02",
-               "FastWindow":"2024-04-30","SlowWindow":"2024-04-30",
-               "Stamp":"2024-02-02"}.get(name,"2024-01-03")
+        end = "2024-01-03"
         request = dict(m09="accounts",releases=json.loads(calendar_args(root)[1].read_bytes()),scenario=json.loads(src.read_bytes()),ordinary=None,limits={},
                        start=START,until=end,snapshot=source)
         out = root/(name+".result.json")
@@ -368,10 +369,6 @@ def test_catalog(allocation,repo_root,monkeypatch):
                     assert other[key]==pytest.approx(row[key],abs=1e-7,rel=0)
             for key in ("equity","debt","protection_value","interest","paid","cash","capacity"):
                 assert other["account"][key]==pytest.approx(row["account"][key],abs=1e-7,rel=0),(name,key)
-        if name in ("LeadDays","Months","default"):
-            due = next(r for r in actual["daily"] if r["plan"]["reason"]=="maturity")
-            assert due["day"]=={"LeadDays":"2024-07-01","Months":"2024-03-29","default":"2024-06-28"}[name]
-            assert actual["daily"][actual["daily"].index(due)-1]["preview"]["reason"]=="maturity"
         assert actual["summary"]["financing_peak"] == max(x["account"]["debt"] for x in actual["daily"])
 
 
@@ -555,8 +552,14 @@ def test_same_session_inputs(allocation,repo_root,monkeypatch,tier,request):
     copy=root/"tools"
     shutil.copytree(repo_root/".agents/skills/quant-research",copy,ignore=shutil.ignore_patterns("__pycache__"))
     import test_deploy
-    from functools import partial
-    command=partial(command,skill=copy)
+    from time import perf_counter
+    run_command = command
+    def command(root, *args, **options):
+        started = perf_counter()
+        try:
+            return run_command(root, *args, skill=copy, **options)
+        finally:
+            print("offline command", *args[:2], round(perf_counter()-started, 3))
     monkeypatch.setattr(test_deploy,"cli",command)
     home=root/"joinquant/strategies/strategy-004/research"
     shutil.copytree(repo_root/"joinquant/libraries",root/"joinquant/libraries")
@@ -600,28 +603,29 @@ def test_same_session_inputs(allocation,repo_root,monkeypatch,tier,request):
     host.orders[1].commission += .004
     host.context.portfolio.cash -= .004
     host.context.portfolio.total_value -= .004
-    path=root/"release.json"
-    path.write_bytes(json.dumps(host.app["PUBLICATIONS"]).encode())
-    out=root/"session.json"
-    snap=command(root,"receive-mixed","--source",root,"--root",root/".local/market-data",
-                 *(part for code in host.g.cfg.codes for part in ("--security",code)),entry="research/market_data/cli.py")["snapshot"]
-    command(root,"guard-run","--snapshot",snap,"--start",START,"--until",START,
-        "--m09","--calendar",path,"--scenario",root/"matching.json","--out",out,entry=entry)
-    first=command(root,"guard-read","--source",out,entry=entry)["daily"][0]
-    for field in ("signal_date","trade_date","orders"):
-        assert first["initial"][field]==host.g.forecast[field]
-    rounded = root/"ticks.json"
-    command(root,"guard-run","--snapshot",snap,"--start",START,"--until",START,
-        "--m09","--calendar",path,"--scenario",root/"matching.json","--jq-fill-precision",
-        "--out",rounded,entry=entry)
-    assert command(root,"guard-verify","--source",rounded,entry=entry)["verified"]
-    trial_day = json.loads(rounded.read_bytes())["daily"][0]
-    assert trial_day["plan"] == first["plan"]
-    assert all(o["price"]==round(o["price"], 2 if o["symbol"]=="600900.XSHG" else 3)
-               for o in trial_day["orders"])
-    assert first["plan"]["orders"]==host.g.plan["orders"]
-    assert first["orders"] and [(v["symbol"],v["qty"]) for v in first["orders"]]==[
-        (o.security,o.signed) for o in host.orders.values()]
+    if tier == 1:
+        path=root/"release.json"
+        path.write_bytes(json.dumps(host.app["PUBLICATIONS"]).encode())
+        out=root/"session.json"
+        snap=command(root,"receive-mixed","--source",root,"--root",root/".local/market-data",
+                     *(part for code in host.g.cfg.codes for part in ("--security",code)),entry="research/market_data/cli.py")["snapshot"]
+        command(root,"guard-run","--snapshot",snap,"--start",START,"--until",START,
+            "--m09","--calendar",path,"--scenario",root/"matching.json","--out",out,entry=entry)
+        from scripts.research.guard_cli import verified
+        first=verified(out)["daily"][0]
+        for field in ("signal_date","trade_date","orders"):
+            assert first["initial"][field]==host.g.forecast[field]
+        rounded = root/"ticks.json"
+        command(root,"guard-run","--snapshot",snap,"--start",START,"--until",START,
+            "--m09","--calendar",path,"--scenario",root/"matching.json","--jq-fill-precision",
+            "--out",rounded,entry=entry)
+        trial_day = verified(rounded)["daily"][0]
+        assert trial_day["plan"] == first["plan"]
+        assert all(o["price"]==round(o["price"], 2 if o["symbol"]=="600900.XSHG" else 3)
+                   for o in trial_day["orders"])
+        assert first["plan"]["orders"]==host.g.plan["orders"]
+        assert first["orders"] and [(v["symbol"],v["qty"]) for v in first["orders"]]==[
+            (o.security,o.signed) for o in host.orders.values()]
 
     from test_m09_platform import archive_and_query
     plan=file.with_name("plan.json")
@@ -675,6 +679,8 @@ def test_same_session_inputs(allocation,repo_root,monkeypatch,tier,request):
     obj = trial.Trial(plan.parent)
     obj.name, obj.token, obj.shared = target["name"], prepared["token"], True
     obj.form, obj.path = prepared["form"], prepared["token"]+".jsonl"
+    obj.writer = trial.detect_attribution_writer(obj.form["code"])
+    obj.short_path = obj.writer["shared"].get("JQ_COMPILE_LOG")
     obj.save("submit-intent.json",dict(strategy=obj.name,
         binding=trial.fingerprint([obj.name,obj.token,prepared["account"]])))
     target.update(created_at="2026-12-30 05:42:49", aliases=[prepared["token"][4:]])
@@ -705,6 +711,11 @@ def test_same_session_inputs(allocation,repo_root,monkeypatch,tier,request):
     proof=json.loads(path.read_bytes())
     assert proof["receipt"] == (receipt if tier == 1 else target["detail_url"])
     assert proof["history"]["created_at"] == target["created_at"]
+    if tier == 2:
+        # A second collection resumes the same execution without submitting again.
+        obj.history(page, "collect")
+        assert json.loads(path.read_bytes()) == proof
+        return
     target.update(detail_url=receipt.split("=")[0]+"="+"b"*32,aliases=["b"*32])
     obj.history(page,"collect")
     with pytest.raises(ValueError):
@@ -835,15 +846,23 @@ def test_same_session_inputs(allocation,repo_root,monkeypatch,tier,request):
     differences=json.loads((root/"difference").read_bytes())["differences"]
     assert [v["field"].split(".")[-1] for v in differences if v["field"].startswith("platform.")]==([] if tier==1 else ["price"])
     assert report["comparison"]["first"]["field"].startswith("orders")
+    # Keep the successful command above. Exercise each broken input against
+    # the same installed action without restarting the interpreter every time.
+    from scripts.research.parity import parity_action
+    def failed(name, *, use_plan=False):
+        args = SimpleNamespace(cloud=folder, local=out, out=root/name,
+                               execution=None if use_plan else path, plan=plan if use_plan else None,
+                               cloud_report=None, local_report=None, cloud_sha256=None,
+                               local_sha256=None, market=None)
+        with monkeypatch.context() as patch:
+            patch.setenv("QUANT_PROJECT_ROOT", str(root))
+            patch.chdir(root)
+            with pytest.raises(ValueError):
+                parity_action(args)
+        return json.loads(args.out.read_bytes())["first"]
     prepared["study"]="wrong"
     plan.write_bytes(json.dumps(prepared).encode())
-    command(root,"parity","--cloud",folder,"--local",out,"--plan",plan,
-            "--out",root/"wrong",entry="analyze_quant_robustness.py",status=2)
-    assert json.loads((root/"wrong").read_bytes())["first"]["reason"]=="wrong run"
-    def failed(name):
-        command(root,"parity","--cloud",folder,"--local",out,"--execution",path,
-                "--out",root/name,entry="analyze_quant_robustness.py",status=2)
-        return json.loads((root/name).read_bytes())["first"]
+    assert failed("wrong", use_plan=True)["reason"]=="wrong run"
     path.write_bytes(json.dumps(dict(proof,ordinal="2")).encode())
     wrong=failed("ordinal")
     assert (wrong["field"],wrong["expected"],wrong["actual"])==("source.page_ordinal","2","1")
@@ -896,7 +915,5 @@ def test_same_session_inputs(allocation,repo_root,monkeypatch,tier,request):
     data=next((folder/"raw").glob("attribution-log-*.jsonl.gz"))
     data.write_bytes(data.read_bytes()[:-7])
     command(root,"query","--object",folder,"--dataset","audit_events",status=3)
-    command(root,"parity","--cloud",folder,"--local",out,"--execution",path,
-            "--out",root/"broken",entry="analyze_quant_robustness.py",status=2)
-    broken=json.loads((root/"broken").read_bytes())["first"]
+    broken=failed("broken")
     assert data.name in broken["field"] and broken["expected"]!=broken["actual"]

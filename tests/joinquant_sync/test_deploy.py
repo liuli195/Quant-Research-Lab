@@ -19,6 +19,7 @@ def cli(root, *args, status=0, skill=SKILL, entry="jq_sync.py"):
     return json.loads(result.stdout)
 
 
+@pytest.mark.real
 def test_readiness(tmp_path):
     code = ROOT/"joinquant/strategies/strategy-001/backtests/115/code.py"
     checks = cli(tmp_path, "backtest", "check", "--source", code)["checks"]
@@ -52,6 +53,7 @@ def test_readiness(tmp_path):
 LOCAL = "research/local_quant_research/cli.py"
 
 
+@pytest.mark.real
 def test_portable_axes(tmp_path):
     import shutil
     skill = tmp_path / "copy"
@@ -99,6 +101,7 @@ def prepare(root, home, run, index):
     return root/".local"/("backtest-"+run)/"plan.json"
 
 
+@pytest.mark.real
 def test_source_deployment(tmp_path):
     home = setup_project(tmp_path)
     configs = []
@@ -151,6 +154,7 @@ def test_baseline_export():
     assert spec["units"] == {"parameters."+n:d["unit"] for n,d in fields.items()}
 
 
+@pytest.mark.real
 def test_missing_rules_and_mixed_plan(tmp_path):
     home = setup_project(tmp_path)
     plan = prepare(tmp_path,home,"clean",1)
@@ -310,6 +314,7 @@ class NativeTables(Platform):
         self.callbacks["open"].__globals__["decide_events"] = self.app["update_events"]
 
 
+@pytest.mark.real
 def test_dynamic_sessions(tmp_path,monkeypatch):
     home = setup_project(tmp_path)
     file = prepare(tmp_path,home,"dynamic",1).with_name("strategy.py")
@@ -339,6 +344,7 @@ def test_dynamic_sessions(tmp_path,monkeypatch):
     assert prior.g.next_day is None and not prior.orders
 
 
+@pytest.mark.real
 def test_dynamic_actions(tmp_path,monkeypatch):
     import pytest
     home=setup_project(tmp_path)
@@ -394,6 +400,7 @@ def test_dynamic_actions(tmp_path,monkeypatch):
     assert sum(v[-1] for v in h.g.last_row["account"]["dividends"])>0
 
 
+@pytest.mark.real
 @pytest.mark.parametrize("ratio,ex",[(5.,3),(.5,4)])
 def test_native_split(tmp_path,monkeypatch,ratio,ex):
     import datetime
@@ -433,6 +440,7 @@ def test_native_split(tmp_path,monkeypatch,ratio,ex):
         assert len(h.orders)==count and h.g.book.guard.action!="exit"
 
 
+@pytest.mark.real
 def test_archive_switch():
     import pandas as pd
     data=ROOT/"joinquant/strategies/strategy-002/backtests/12/data"
@@ -443,6 +451,7 @@ def test_archive_switch():
     assert rows("orders").empty
 
 
+@pytest.mark.real
 @pytest.mark.parametrize("multiple,price",[(1,2.),(5,10.)])
 def test_unsynced_units(tmp_path,monkeypatch,multiple,price):
     from types import SimpleNamespace as NS
@@ -469,6 +478,7 @@ def test_unsynced_units(tmp_path,monkeypatch,multiple,price):
     assert any(oid for leg,oid in h.g.requests)
 
 
+@pytest.mark.real
 def test_initial_pending(tmp_path,monkeypatch):
     import datetime
     home=setup_project(tmp_path)
@@ -494,6 +504,7 @@ def test_initial_pending(tmp_path,monkeypatch):
     assert len(restore_daily(h.log.encode(),active=True)["orders"])==len(h.orders)
 
 
+@pytest.mark.real
 def test_trade_evidence(tmp_path,monkeypatch):
     home=setup_project(tmp_path)
     file=prepare(tmp_path,home,"fills",1).with_name("strategy.py")
@@ -516,6 +527,7 @@ def test_trade_evidence(tmp_path,monkeypatch):
     assert len(report["orders"])==len(h.orders) and report["events"][-1]
 
 
+@pytest.mark.real
 @pytest.mark.parametrize("missing",["fee","tax","quantity"])
 def test_unverified_platform(tmp_path,monkeypatch,missing):
     home=setup_project(tmp_path)
@@ -539,6 +551,7 @@ def test_unverified_platform(tmp_path,monkeypatch,missing):
     assert "run_end" not in h.log
 
 
+@pytest.mark.real
 def test_platform_bounds(tmp_path,monkeypatch):
     import datetime
     home=setup_project(tmp_path)
@@ -563,6 +576,7 @@ def test_platform_bounds(tmp_path,monkeypatch):
         h.app["on_strategy_end"](h.context)
 
 
+@pytest.mark.real
 @pytest.mark.parametrize("fill",[0,100])
 def test_partial_and_retry(tmp_path,monkeypatch,fill):
     import runpy
@@ -612,6 +626,7 @@ def test_partial_and_retry(tmp_path,monkeypatch,fill):
     assert outcomes[1]["reason"] == "prior_shortfall"
 
 
+@pytest.mark.real
 def test_split_exit_notice(tmp_path,monkeypatch):
     home=setup_project(tmp_path)
     h=NativeTables(home,prepare(tmp_path,home,"exit",1).with_name("strategy.py"),monkeypatch)
@@ -631,6 +646,7 @@ def test_split_exit_notice(tmp_path,monkeypatch):
     assert sum(o["qty"] for o in msg["orders"] if o["j"]==3)==-5*h.g.book.quantity()[3]<0
 
 
+@pytest.mark.real
 def test_no_relay_import(tmp_path, monkeypatch):
     home = setup_project(tmp_path)
     file = prepare(tmp_path, home, "silent", 1).with_name("strategy.py")
@@ -667,6 +683,7 @@ def test_no_relay_import(tmp_path, monkeypatch):
         assert checks["notice"]["status"] == "failed"
 
 
+@pytest.mark.real
 def test_sender_timeout(tmp_path, monkeypatch):
     import runpy
     from types import SimpleNamespace
@@ -690,6 +707,7 @@ def test_sender_timeout(tmp_path, monkeypatch):
     assert h.orders
 
 
+@pytest.mark.real
 def test_old_rights(tmp_path, monkeypatch):
     home = setup_project(tmp_path)
     file = prepare(tmp_path, home, "rights", 1).with_name("strategy.py")
@@ -737,6 +755,7 @@ def test_old_rights(tmp_path, monkeypatch):
         bad.call("2023-12-29", "15:30")
 
 
+@pytest.mark.real
 def test_stock_tax_bridge(tmp_path, monkeypatch):
     import datetime
     home = setup_project(tmp_path)
@@ -762,6 +781,7 @@ def test_stock_tax_bridge(tmp_path, monkeypatch):
     assert p["bridge"]["timing_gap"] == 0
 
 
+@pytest.mark.real
 def test_prepare_record_date(tmp_path, monkeypatch):
     home = setup_project(tmp_path)
     file = prepare(tmp_path, home, "zero-right", 1).with_name("strategy.py")
@@ -777,6 +797,7 @@ def test_prepare_record_date(tmp_path, monkeypatch):
     assert h.g.book.quantity()[1] > 0 and p["verified"] and p["bridge"]["platform_dividend"] == 0
 
 
+@pytest.mark.real
 @pytest.mark.parametrize("legacy", [False, True])
 def test_precision_scope(tmp_path, legacy):
     case = tmp_path/"legacy.json"
@@ -810,6 +831,7 @@ def test_raw_difference(monkeypatch):
     assert report["differences"] == [dict(day=day, field="plan", local=1, cloud=close["plan"])]
 
 
+@pytest.mark.real
 def test_complete_rights(tmp_path,monkeypatch):
     import datetime
     from copy import deepcopy
@@ -869,6 +891,7 @@ def test_complete_rights(tmp_path,monkeypatch):
     assert ok==h.g.event_history
 
 
+@pytest.mark.real
 def test_history_vs_delta(tmp_path,monkeypatch):
     import datetime
     import time
@@ -929,6 +952,7 @@ def test_history_vs_delta(tmp_path,monkeypatch):
         for k in x: assert x[k]==y[k],(x["day"],k,x[k],y[k])
     assert a==b
 
+@pytest.mark.real
 def test_query_cost(tmp_path,monkeypatch):
     import time
     home=setup_project(tmp_path)
@@ -950,6 +974,7 @@ def test_query_cost(tmp_path,monkeypatch):
     assert measure(False,"2000-01-01",1)==measure(True,"2000-01-01",1)==[268802,2]
     assert measure(False,"2023-12-27",1)==measure(False,"2023-12-27",2)==[2]
 
+@pytest.mark.real
 def test_profile_choice(tmp_path,monkeypatch):
     from scripts.joinquant_sync.archive import classify_performance_profile
     home=setup_project(tmp_path)
@@ -970,6 +995,7 @@ def test_profile_choice(tmp_path,monkeypatch):
         assert h.g.timings["preview"][0]==1 and h.g.timings["prices"][0]==1
         assert h.g.timings["query"][0]==2
 
+@pytest.mark.real
 def test_physical_batches(tmp_path,monkeypatch):
     import datetime
     import time
@@ -1033,6 +1059,7 @@ def test_physical_batches(tmp_path,monkeypatch):
     assert run(False,trace=True)==daily
     run(True,broken=True)
 
+@pytest.mark.real
 def test_batch_bytes(tmp_path,monkeypatch):
     home=setup_project(tmp_path)
     h=Platform(home,prepare(tmp_path,home,"oversized",1).with_name("strategy.py"),monkeypatch)
@@ -1064,6 +1091,7 @@ def test_batch_bytes(tmp_path,monkeypatch):
     assert len(h.log.splitlines())==7 and not h.g.batch_lines
 
 
+@pytest.mark.real
 def test_independent_project_rounds(tmp_path):
     """Exercise a different module, calendar, capital and parameter domain through the CLI."""
     import hashlib

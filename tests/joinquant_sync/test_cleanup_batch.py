@@ -7,6 +7,7 @@ import pytest
 from joinquant_sync import backup, cleanup, space, trial, trash_kernel
 
 
+@pytest.mark.real
 def test_capacity_skips_only_approved_names(tmp_path,monkeypatch):
     monkeypatch.setenv("USERPROFILE",str(tmp_path))
     monkeypatch.setenv("HOME",str(tmp_path))
@@ -39,6 +40,7 @@ def test_kernel_owned_for_one_window(monkeypatch):
     assert all(a.get("owned")=="owned" for a in calls[1:])
 
 
+@pytest.mark.real
 def test_one_backup_checkout_and_frozen_bytes(tmp_path,monkeypatch):
     import subprocess
     from joinquant_sync import batch
@@ -79,6 +81,7 @@ def test_one_backup_checkout_and_frozen_bytes(tmp_path,monkeypatch):
             scope.verify(folders[-1],value)
 
 
+@pytest.mark.real
 def test_window_reuses_private_session_and_measures_batch(monkeypatch,tmp_path):
     from joinquant_sync import batch
     events=[]
@@ -117,6 +120,7 @@ def test_window_reuses_private_session_and_measures_batch(monkeypatch,tmp_path):
                                      after=dict(neighbors="y",allocated=50),purged={"x":40}))
 
 
+@pytest.mark.real
 def test_shutdown_failure_is_not_success(tmp_path,monkeypatch):
     from joinquant_sync import batch
     store=SimpleNamespace(frame=object(),account="account",quota_display=lambda:None)
@@ -135,6 +139,7 @@ def test_shutdown_failure_is_not_success(tmp_path,monkeypatch):
     assert window.stats["starts"]==1 and window.stats["stops"]==0
 
 
+@pytest.mark.real
 def test_batch_conflicts_and_replaced_context(tmp_path,monkeypatch):
     from joinquant_sync.batch import Window
     value=dict(execution=dict(token="x",history=dict(account="account")),exports=[])
@@ -188,6 +193,7 @@ def test_resumed_capacity_ignores_idle_interval():
     assert not capacity_ok(evidence)
 
 
+@pytest.mark.real
 def test_unresolved_kernel_blocks_next_window_and_preserves_timeout(tmp_path):
     from joinquant_sync import batch,research_cloud
     events=[]

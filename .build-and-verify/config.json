@@ -20,7 +20,7 @@
     "checks": [
       {
         "id": "verify.quant-real",
-        "command": "set PYTEST_DISABLE_PLUGIN_AUTOLOAD=1&& set NUMBA_DISABLE_JIT=1&& .\\.venv\\Scripts\\python.exe -m pytest -p xdist.plugin --basetemp=.local/pytest/verify.quant-real tests/local_quant_research/test_generic_e2e.py tests/local_quant_research/test_turtle_e2e.py tests/local_quant_research/test_m09_backup.py tests/local_quant_research/test_m09_domain.py tests/local_quant_research/test_m09_execution.py tests/local_quant_research/test_m09_platform.py tests/local_quant_research/test_m09_revision.py tests/local_quant_research/test_m09_solver.py -m real",
+        "command": "set PYTEST_DISABLE_PLUGIN_AUTOLOAD=1&& set NUMBA_DISABLE_JIT=1&& .\\.venv\\Scripts\\python.exe -m pytest -p xdist.plugin --basetemp=.local/pytest/verify.quant-real tests/local_quant_research/test_generic_e2e.py tests/local_quant_research/test_turtle_e2e.py tests/local_quant_research/test_m09_backup.py tests/local_quant_research/test_m09_execution.py tests/local_quant_research/test_m09_platform.py tests/local_quant_research/test_m09_revision.py -m real",
         "paths": [
           ".agents/skills/quant-research/**",
           ".claude/skills/quant-research",
@@ -39,11 +39,9 @@
           ".agents/skills/quant-research/scripts/research/__init__.py",
           "tests/local_quant_research/test_generic_e2e.py",
           "tests/local_quant_research/test_m09_backup.py",
-          "tests/local_quant_research/test_m09_domain.py",
           "tests/local_quant_research/test_m09_execution.py",
           "tests/local_quant_research/test_m09_platform.py",
           "tests/local_quant_research/test_m09_revision.py",
-          "tests/local_quant_research/test_m09_solver.py",
           "joinquant/libraries/**",
           "joinquant/strategies/strategy-004/research/**",
           ".gitattributes",
@@ -79,11 +77,9 @@
           ".agents/skills/quant-research/scripts/research/__init__.py",
           "tests/local_quant_research/test_generic_e2e.py",
           "tests/local_quant_research/test_m09_backup.py",
-          "tests/local_quant_research/test_m09_domain.py",
           "tests/local_quant_research/test_m09_execution.py",
           "tests/local_quant_research/test_m09_platform.py",
           "tests/local_quant_research/test_m09_revision.py",
-          "tests/local_quant_research/test_m09_solver.py",
           "joinquant/libraries/**",
           "joinquant/strategies/strategy-004/research/**",
           ".gitattributes",
@@ -102,7 +98,7 @@
         ],
         "checkParallel": true,
         "timeoutSeconds": 300,
-        "pytestXdistWorkers": 6
+        "pytestXdistWorkers": 2
       },
       {
         "id": "verify.worktree-setup",
@@ -199,7 +195,7 @@
       },
       {
         "id": "verify.sync-real",
-        "command": "set PYTEST_DISABLE_PLUGIN_AUTOLOAD=1&& .\\.venv\\Scripts\\python.exe -m pytest -p xdist.plugin --basetemp=.local/pytest/verify.sync-real tests/joinquant_sync/test_sync_pipeline.py tests/joinquant_sync/test_004_equity.py tests/joinquant_sync/test_cleanup_batch.py tests/joinquant_sync/test_deploy.py tests/joinquant_sync/test_experiment.py tests/joinquant_sync/test_multirun.py tests/joinquant_sync/test_pending.py tests/joinquant_sync/test_space.py -k \"real or not test_sync_pipeline\"",
+        "command": "set PYTEST_DISABLE_PLUGIN_AUTOLOAD=1&& .\\.venv\\Scripts\\python.exe -m pytest -p xdist.plugin --basetemp=.local/pytest/verify.sync-real tests/joinquant_sync/test_sync_pipeline.py tests/joinquant_sync/test_004_equity.py tests/joinquant_sync/test_cleanup_batch.py tests/joinquant_sync/test_deploy.py tests/joinquant_sync/test_experiment.py tests/joinquant_sync/test_multirun.py tests/joinquant_sync/test_pending.py tests/joinquant_sync/test_space.py -m real",
         "paths": [
           ".agents/skills/quant-research/**",
           ".claude/skills/quant-research",
@@ -248,7 +244,7 @@
           "tests/joinquant_sync/test_sync_pipeline.py"
         ],
         "checkParallel": true,
-        "pytestXdistWorkers": 6
+        "pytestXdistWorkers": 2
       },
       {
         "id": "verify.browser-real",
@@ -342,7 +338,7 @@
       },
       {
         "id": "verify.quant-calculation",
-        "command": "set PYTEST_DISABLE_PLUGIN_AUTOLOAD=1&& set NUMBA_DISABLE_JIT=1&& .\\.venv\\Scripts\\python.exe -m pytest -p xdist.plugin --basetemp=.local/pytest/verify.quant-calculation tests/local_quant_research/test_turtle_indicators.py tests/local_quant_research/test_turtle_vectorbt_callbacks.py tests/local_quant_research/test_turtle_vectorbt_inputs.py tests/local_quant_research/test_turtle_vectorbt_delayed.py tests/local_quant_research/test_turtle_vectorbt_engine.py tests/local_quant_research/test_turtle_result_adapter.py tests/local_quant_research/test_turtle_strategy_module.py tests/local_quant_research/test_vectorbt_runtime.py tests/local_quant_research/test_turtle_vectorbt_performance.py -m \"not real\"",
+        "command": "set PYTEST_DISABLE_PLUGIN_AUTOLOAD=1&& set NUMBA_DISABLE_JIT=1&& .\\.venv\\Scripts\\python.exe -m pytest -p xdist.plugin --basetemp=.local/pytest/verify.quant-calculation tests/local_quant_research/test_turtle_indicators.py tests/local_quant_research/test_m09_domain.py tests/local_quant_research/test_m09_platform.py tests/local_quant_research/test_m09_solver.py tests/local_quant_research/test_m09_backup.py tests/local_quant_research/test_turtle_vectorbt_callbacks.py tests/local_quant_research/test_turtle_vectorbt_inputs.py tests/local_quant_research/test_turtle_vectorbt_delayed.py tests/local_quant_research/test_turtle_vectorbt_engine.py tests/local_quant_research/test_turtle_result_adapter.py tests/local_quant_research/test_turtle_strategy_module.py tests/local_quant_research/test_vectorbt_runtime.py tests/local_quant_research/test_turtle_vectorbt_performance.py -m \"not real\"",
         "paths": [
           ".agents/skills/quant-research/**",
           ".claude/skills/quant-research",
@@ -359,6 +355,14 @@
           ".agents/skills/quant-research/requirements.txt",
           ".agents/skills/quant-research/scripts/__init__.py",
           ".agents/skills/quant-research/scripts/research/__init__.py",
+          "tests/local_quant_research/test_m09_domain.py",
+          "tests/local_quant_research/test_m09_platform.py",
+          "tests/local_quant_research/test_m09_solver.py",
+          "tests/local_quant_research/test_m09_backup.py",
+          "tests/local_quant_research/fixtures/m09*.json",
+          "joinquant/strategies/strategy-004/research/**",
+          "joinquant/strategies/strategy-002/guard/**",
+          "joinquant/libraries/**",
           "tests/local_quant_research/test_turtle_indicators.py",
           "tests/local_quant_research/test_turtle_vectorbt_callbacks.py",
           "tests/local_quant_research/test_turtle_vectorbt_inputs.py",
@@ -391,6 +395,14 @@
           ".agents/skills/quant-research/requirements.txt",
           ".agents/skills/quant-research/scripts/__init__.py",
           ".agents/skills/quant-research/scripts/research/__init__.py",
+          "tests/local_quant_research/test_m09_domain.py",
+          "tests/local_quant_research/test_m09_platform.py",
+          "tests/local_quant_research/test_m09_solver.py",
+          "tests/local_quant_research/test_m09_backup.py",
+          "tests/local_quant_research/fixtures/m09*.json",
+          "joinquant/strategies/strategy-004/research/**",
+          "joinquant/strategies/strategy-002/guard/**",
+          "joinquant/libraries/**",
           "tests/local_quant_research/test_turtle_indicators.py",
           "tests/local_quant_research/test_turtle_vectorbt_callbacks.py",
           "tests/local_quant_research/test_turtle_vectorbt_inputs.py",
@@ -451,7 +463,7 @@
       },
       {
         "id": "verify.sync-unit",
-        "command": "set PYTEST_DISABLE_PLUGIN_AUTOLOAD=1&& .\\.venv\\Scripts\\python.exe -m pytest -p xdist.plugin --basetemp=.local/pytest/verify.sync-unit tests/joinquant_sync/test_audit_upgrade.py tests/joinquant_sync/test_shared_log.py tests/joinquant_sync/test_archive.py tests/joinquant_sync/test_browser_research.py tests/joinquant_sync/test_manual_sync_cli.py tests/joinquant_sync/test_query.py tests/joinquant_sync/test_sync_pipeline.py tests/joinquant_sync/test_offline_backtest.py -m \"not real\"",
+        "command": "set PYTEST_DISABLE_PLUGIN_AUTOLOAD=1&& .\\.venv\\Scripts\\python.exe -m pytest -p xdist.plugin --basetemp=.local/pytest/verify.sync-unit tests/joinquant_sync/test_audit_upgrade.py tests/joinquant_sync/test_shared_log.py tests/joinquant_sync/test_archive.py tests/joinquant_sync/test_browser_research.py tests/joinquant_sync/test_manual_sync_cli.py tests/joinquant_sync/test_query.py tests/joinquant_sync/test_sync_pipeline.py tests/joinquant_sync/test_004_equity.py tests/joinquant_sync/test_cleanup_batch.py tests/joinquant_sync/test_deploy.py tests/joinquant_sync/test_experiment.py tests/joinquant_sync/test_multirun.py tests/joinquant_sync/test_pending.py tests/joinquant_sync/test_space.py tests/joinquant_sync/test_offline_backtest.py -m \"not real\"",
         "paths": [
           ".agents/skills/quant-research/**",
           ".claude/skills/quant-research",
@@ -469,6 +481,13 @@
           "tests/joinquant_sync/test_browser_research.py",
           "tests/joinquant_sync/test_manual_sync_cli.py",
           "tests/joinquant_sync/test_query.py",
+          "tests/joinquant_sync/test_004_equity.py",
+          "tests/joinquant_sync/test_cleanup_batch.py",
+          "tests/joinquant_sync/test_deploy.py",
+          "tests/joinquant_sync/test_experiment.py",
+          "tests/joinquant_sync/test_multirun.py",
+          "tests/joinquant_sync/test_pending.py",
+          "tests/joinquant_sync/test_space.py",
           "tests/joinquant_sync/test_sync_pipeline.py",
           "tests/joinquant_sync/test_offline_backtest.py",
           ".agents/skills/quant-research/scripts/research/**",
@@ -493,6 +512,13 @@
           "tests/joinquant_sync/test_browser_research.py",
           "tests/joinquant_sync/test_manual_sync_cli.py",
           "tests/joinquant_sync/test_query.py",
+          "tests/joinquant_sync/test_004_equity.py",
+          "tests/joinquant_sync/test_cleanup_batch.py",
+          "tests/joinquant_sync/test_deploy.py",
+          "tests/joinquant_sync/test_experiment.py",
+          "tests/joinquant_sync/test_multirun.py",
+          "tests/joinquant_sync/test_pending.py",
+          "tests/joinquant_sync/test_space.py",
           "tests/joinquant_sync/test_sync_pipeline.py",
           "tests/joinquant_sync/test_offline_backtest.py",
           ".agents/skills/quant-research/scripts/research/**",

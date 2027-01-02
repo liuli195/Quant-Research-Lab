@@ -10,8 +10,9 @@ import pytest
 from test_deploy import Platform, prepare, setup_project, cli
 
 
-@pytest.fixture
-def product004(tmp_path):
+@pytest.fixture(scope="module")
+def product004(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp("product004")
     home = setup_project(tmp_path)
     path = prepare(tmp_path, home, "version01", 1)
     assert cli(tmp_path, "backtest", "rehearse", "--run", "version01")["offline"]
@@ -26,6 +27,7 @@ def make_platform(product004, monkeypatch, **kwargs):
     return h
 
 
+@pytest.mark.real
 def test_observable_versions(product004, monkeypatch):
     # 两次回调之间已被覆盖、没有通知或外部迹象的版本只能列为资料限制。
     def path(changes):
@@ -81,6 +83,7 @@ def assert_cycle(entries, pool, day):
     assert all(v[0] == "order" for v in entries[3:-1])
 
 
+@pytest.mark.real
 def test_old_query_evidence(product004, monkeypatch):
     h = make_platform(product004, monkeypatch, simulation=True, files={})
     day = "2023-12-29"
@@ -225,6 +228,7 @@ def test_oracle_rejects_mutations():
         verify_trace(expected, expected[1:])
 
 
+@pytest.mark.real
 def test_formal_file(product004, monkeypatch):
     from types import SimpleNamespace as NS
 
@@ -264,6 +268,7 @@ def bound_product(root, change):
     return (home, prepare(root, home, "bound", 1).with_name("strategy.py")), raw
 
 
+@pytest.mark.real
 @pytest.mark.parametrize(
     "variant",
     [
@@ -324,6 +329,7 @@ def test_future_version(tmp_path, monkeypatch, variant):
         assert h.g.equity_block and not h.g.requests
 
 
+@pytest.mark.real
 def test_notice_conflict(product004, monkeypatch):
     from types import SimpleNamespace as NS
 
@@ -349,6 +355,7 @@ def test_notice_conflict(product004, monkeypatch):
     assert h.g.blocked_codes == {"600900.XSHG"}
 
 
+@pytest.mark.real
 @pytest.mark.parametrize("source", ["stock", "fund"])
 @pytest.mark.parametrize("later", ["single", "removed", "revised", "cancelled"])
 def test_verified_overwrite(tmp_path, monkeypatch, source, later):
@@ -467,6 +474,7 @@ def test_verified_overwrite(tmp_path, monkeypatch, source, later):
     assert len(h.queries) == 4
 
 
+@pytest.mark.real
 def test_warm_split(tmp_path, monkeypatch):
     def change(data):
         data["events"].append(
@@ -507,6 +515,7 @@ def test_warm_split(tmp_path, monkeypatch):
     assert not h.g.equity_block and len(h.queries) == 2
 
 
+@pytest.mark.real
 @pytest.mark.parametrize("change", ("add", "correct", "cancel", "overnight", "revoke"))
 def test_decision_rounds(product004, monkeypatch, change):
     h = make_platform(product004, monkeypatch, simulation=True, files={})
@@ -554,6 +563,7 @@ def test_decision_rounds(product004, monkeypatch, change):
     assert h.reads and set(h.reads) == {h.g.audit_path}
 
 
+@pytest.mark.real
 def test_paging_and_restart(product004, monkeypatch):
     import runpy
     import json
@@ -604,6 +614,7 @@ def test_paging_and_restart(product004, monkeypatch):
     assert all(json.loads(x) for x in h.log.splitlines())
 
 
+@pytest.mark.real
 def test_early_late_and_cash(product004, monkeypatch):
     for minute in ("09:29", "12:00"):
         h = make_platform(product004, monkeypatch, simulation=True, files={})
@@ -632,6 +643,7 @@ def test_early_late_and_cash(product004, monkeypatch):
         h.call("2024-01-02", "open")
 
 
+@pytest.mark.real
 @pytest.mark.parametrize("fund", [True, False])
 def test_late_registration(product004, monkeypatch, fund):
     h = make_platform(product004, monkeypatch, simulation=True, files={})
@@ -693,6 +705,7 @@ def test_late_registration(product004, monkeypatch, fund):
     assert h.g.last_row["platform"]["verified"] and not h.g.book.rights
 
 
+@pytest.mark.real
 def test_failure_and_retry(product004, monkeypatch):
     from types import SimpleNamespace as NS
 
@@ -737,6 +750,7 @@ def test_failure_and_retry(product004, monkeypatch):
         h.call("2024-01-02", "15:30")
 
 
+@pytest.mark.real
 def test_order_interrupted(product004, monkeypatch):
     h = make_platform(product004, monkeypatch, simulation=True, files={})
     h.call("2023-12-29", "15:30")
@@ -754,6 +768,7 @@ def test_order_interrupted(product004, monkeypatch):
     assert len(h.orders) == 1
 
 
+@pytest.mark.real
 def test_open_discrepancy(product004, monkeypatch):
     from types import SimpleNamespace as NS
 
@@ -793,6 +808,7 @@ def test_open_discrepancy(product004, monkeypatch):
             assert not h.g.equity_block and h.orders and len(h.queries) == 2
 
 
+@pytest.mark.real
 def test_notice_inside_failed_round(product004, monkeypatch):
     from types import SimpleNamespace as NS
 
@@ -823,6 +839,7 @@ def test_notice_inside_failed_round(product004, monkeypatch):
     assert h.g.equity_notices and h.g.closed == "2023-12-29"
 
 
+@pytest.mark.real
 def test_risk_lines(product004, monkeypatch):
     h = make_platform(product004, monkeypatch, simulation=True, files={})
     p = h.app["Protection"]

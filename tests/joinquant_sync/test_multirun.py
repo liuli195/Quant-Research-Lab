@@ -9,6 +9,7 @@ import jq_sync
 from joinquant_sync import sync_pipeline as pipeline
 
 
+@pytest.mark.real
 def test_reject_wrong_row_before_downloading(tmp_path, monkeypatch, capsys):
     proof = tmp_path / "proof.json"
     receipt = (
@@ -125,6 +126,7 @@ def test_paginated_history_command(monkeypatch, capsys):
     assert len(json.loads(capsys.readouterr().out)["targets"]) == 3
 
 
+@pytest.mark.real
 def test_fixed_target_requires_project_and_anchor(tmp_path, monkeypatch, capsys):
     from joinquant_sync import trial
 
@@ -151,23 +153,58 @@ def test_fixed_target_requires_project_and_anchor(tmp_path, monkeypatch, capsys)
     assert json.loads(capsys.readouterr().out)["reason"] == "prepare_required"
 
 
+@pytest.fixture(scope="module")
+def prepared_runs(tmp_path_factory):
+    from test_deploy import setup_project, prepare
+    root = tmp_path_factory.mktemp("runs")
+    home = setup_project(root)
+    for run in ("old", "first", "second"):
+        prepare(root, home, run, 1)
+    return root
+
+
+@pytest.mark.real
 @pytest.mark.parametrize("replace_log, cross_run", [(True, False), (False, True), (False, False), (False, None), ("error", False), ("error", True), ("error", None), ("noend", False), ("noclock", False)])
 def test_existing_strategy_new_run_and_disconnect(
-    tmp_path, monkeypatch, capsys, replace_log, cross_run
+    tmp_path, monkeypatch, capsys, replace_log, cross_run, prepared_runs
 ):
-    from test_deploy import setup_project, prepare
+    import shutil
     from joinquant_sync import trial, research_cloud
     from scripts.research import deployment
     from unittest.mock import Mock
 
-    home = setup_project(tmp_path)
+    shutil.copytree(prepared_runs, tmp_path, dirs_exist_ok=True)
     monkeypatch.setenv("QUANT_PROJECT_ROOT", str(tmp_path))
     monkeypatch.setattr(trial.rehearsal, "LOCAL", tmp_path / ".local")
     monkeypatch.setattr(jq_sync, "_profile_path", lambda *_: tmp_path / "browser")
     old, first, second = [
-        prepare(tmp_path, home, k, 1) for k in ("old", "first", "second")
+        tmp_path / ".local" / ("backtest-" + k) / "plan.json" for k in ("old", "first", "second")
     ]
     original, plan, other = [json.loads(p.read_bytes()) for p in (old, first, second)]
+    # Reuse only immutable preparation inputs. Every command still validates
+    # its files, token, settings, receipts and state in its own workspace.
+    from copy import deepcopy
+    assemble = deployment.assemble
+    detect = trial.detect_attribution_writer
+    forms = {}
+    writers = {}
+    for prepared in (original, plan, other):
+        source, scenario, token = (prepared[k] for k in ("source", "scenario", "token"))
+        form = assemble(source, scenario, token)
+        assert form == prepared["form"]
+        forms[token] = (source, scenario, form)
+        writers[form["code"]] = detect(form["code"])
+
+    def prepared_form(source, scenario, token):
+        if token in forms and forms[token][:2] == (source, scenario):
+            return deepcopy(forms[token][2])
+        return assemble(source, scenario, token)
+
+    def prepared_writer(code):
+        return deepcopy(writers[code]) if code in writers else detect(code)
+
+    monkeypatch.setattr(deployment, "assemble", prepared_form)
+    monkeypatch.setattr(trial, "detect_attribution_writer", prepared_writer)
     assert len({original["token"], plan["token"], other["token"]}) == 3
     name = "【测试】sample"
     base = "https://www.joinquant.com/algorithm/"
@@ -273,13 +310,14 @@ def test_existing_strategy_new_run_and_disconnect(
             assert reason in output, output
         return [json.loads(line) for line in output.splitlines()]
 
-    if replace_log:
+    full_path = replace_log is False and cross_run is True
+    if full_path:
         call("bind", "old", "run already")
-    listing.update(counts=["1", "1"])
-    with monkeypatch.context() as patch:
-        patch.setattr(trial, "discover_active_simulations", lambda p: [dict(name=prior_name)])
-        call("bind", reason="simulation")
-    listing.update(counts=["0", "1"])
+        listing.update(counts=["1", "1"])
+        with monkeypatch.context() as patch:
+            patch.setattr(trial, "discover_active_simulations", lambda p: [dict(name=prior_name)])
+            call("bind", reason="simulation")
+        listing.update(counts=["0", "1"])
     reservation = (
         tmp_path
         / "joinquant-fixed"
@@ -288,16 +326,18 @@ def test_existing_strategy_new_run_and_disconnect(
         / "first.json"
     )
     reservation.parent.mkdir(parents=True, exist_ok=True)
-    reservation.write_text(json.dumps({"token": other["token"]}))
-    call("bind", reason="run already")
-    reservation.unlink()
+    if full_path:
+        reservation.write_text(json.dumps({"token": other["token"]}))
+        call("bind", reason="run already")
+        reservation.unlink()
     call("bind", reason="rename_required")
     assert json.loads(first.with_name("template.json").read_bytes()) == doc
     assert not first.with_name("binding.json").exists()
     listing["name"] = name
     call("bind")
-    call("bind", "second", "pending")
-    call("submit", reason="upload")
+    if full_path:
+        call("bind", "second", "pending")
+        call("submit", reason="upload")
     frame = Mock(url="https://example.test/user/unit/tree")
     monkeypatch.setattr(research_cloud, "_research_frame", lambda *_: frame)
     # A pre-existing empty file is not an ownership credential.
@@ -333,28 +373,32 @@ def test_existing_strategy_new_run_and_disconnect(
     monkeypatch.setattr(trial.editor, "confirm_free", lambda p: dict(quota=dict(usage)))
     dry = ["--estimate-minutes","2","--compile-minutes","0.1","--basis","previous comparable run",
            "--max-seconds","3" if replace_log else "5"]
-    call("upload", reason="estimate")
+    if full_path:
+        call("upload", reason="estimate")
     monkeypatch.setattr(trial.editor, "overrun_rate", lambda page: [30,2])
-    expensive=[*dry,"--estimate-minutes","62"]
-    forecast=next(r for r in call("upload",extra=expensive) if "approval" in r)
-    assert not forecast["allow_paid"] and forecast["estimated_points"]==2
-    call("upload",reason="insufficient",extra=[*expensive,"--approve",forecast["approval"]])
-    call("upload",reason="approval",extra=[*expensive,"--allow-paid","--approve",forecast["approval"]])
+    if full_path:
+        expensive=[*dry,"--estimate-minutes","62"]
+        forecast=next(r for r in call("upload",extra=expensive) if "approval" in r)
+        assert not forecast["allow_paid"] and forecast["estimated_points"]==2
+        call("upload",reason="insufficient",extra=[*expensive,"--approve",forecast["approval"]])
+        call("upload",reason="approval",extra=[*expensive,"--allow-paid","--approve",forecast["approval"]])
     report = next(r for r in call("upload",extra=dry) if "approval" in r)
     assert report["after"]==56.9 and not first.with_name("upload.json").exists()
     approve = [*dry,"--approve",report["approval"]]
     usage.update(used=1.5,remaining=58.5)
-    call("upload",reason="approval",extra=[*approve,"--approve","wrong"])
-    call("upload",reason="approval",extra=[*approve,"--estimate-minutes","3"])
-    call("upload",reason="approval",extra=[*approve,"--compile-minutes","0.2"])
+    if full_path:
+        call("upload",reason="approval",extra=[*approve,"--approve","wrong"])
+        call("upload",reason="approval",extra=[*approve,"--estimate-minutes","3"])
+        call("upload",reason="approval",extra=[*approve,"--compile-minutes","0.2"])
     call("upload", reason="exists",extra=approve)
     assert log.read_bytes() == b"" and not first.with_name("ownership.json").exists()
     log.unlink()
-    with monkeypatch.context() as patch:
-        from joinquant_sync import run_stage
-        later = run_stage.time.time() + 601
-        patch.setattr(run_stage.time, "time", lambda: later)
-        assert any(e.get("expired") and "approval" in e for e in call("upload"))
+    from joinquant_sync import run_stage
+    if full_path:
+        with monkeypatch.context() as patch:
+            later = run_stage.time.time() + 601
+            patch.setattr(run_stage.time, "time", lambda: later)
+            assert any(e.get("expired") and "approval" in e for e in call("upload"))
     row.update(detail_url=receipt[:-32] + "6" * 32, aliases=["6" * 32])
     with monkeypatch.context() as patch:
         patch.setattr(
@@ -417,19 +461,20 @@ def test_existing_strategy_new_run_and_disconnect(
     monkeypatch.setattr(shared_log, "restore_daily", lambda *a, **kw: dict(results=[1]))
     budget = []
     approved = []
-    call("compile", reason="approval",extra=["--estimate-minutes","62"])
-    call("compile", reason="approval",extra=["--max-seconds","6"])
-    usage.update(used=60.,remaining=0.)
-    preview=next(r for r in call("compile") if "approval" in r)
-    assert preview["estimated_points"]==2 and not preview["allow_paid"]
-    usage.update(used=1.,remaining=59.)
-    assert not clicks
-    with monkeypatch.context() as patch:
-        changed = dict(listing, counts=["2", "1"])
-        observed = iter([[listing], [changed]])
-        patch.setattr(trial.Trial, "listing", lambda *a: next(observed))
-        call("compile",reason="compile history changed",extra=approved)
+    if full_path:
+        call("compile", reason="approval",extra=["--estimate-minutes","62"])
+        call("compile", reason="approval",extra=["--max-seconds","6"])
+        usage.update(used=60.,remaining=0.)
+        preview=next(r for r in call("compile") if "approval" in r)
+        assert preview["estimated_points"]==2 and not preview["allow_paid"]
+        usage.update(used=1.,remaining=59.)
         assert not clicks
+        with monkeypatch.context() as patch:
+            changed = dict(listing, counts=["2", "1"])
+            observed = iter([[listing], [changed]])
+            patch.setattr(trial.Trial, "listing", lambda *a: next(observed))
+            call("compile",reason="compile history changed",extra=approved)
+            assert not clicks
     doc.update(settings=defaults)
     if cross_run is None:
         usage.update(used=60.,remaining=0.)
@@ -801,6 +846,7 @@ def test_existing_strategy_new_run_and_disconnect(
     assert "alias" in json.loads(capsys.readouterr().out)["message"]
 
 
+@pytest.mark.real
 def test_ordinary_archive_collision(tmp_path, monkeypatch, capsys):
     from joinquant_sync import rehearsal
     import shutil

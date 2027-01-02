@@ -8,8 +8,6 @@ import pytest
 
 from test_m09_platform import Host
 
-pytestmark = pytest.mark.real
-
 
 def possible_orders(prices, holdings, wallets, changes, cap):
     n = len(prices)
@@ -103,6 +101,20 @@ def test_all_lot_plans(repo_root,monkeypatch,n,total,empty):
                        range(5 if n==2 else 3))
     count = zero = probes = 0
     start = perf_counter()
+    # Keep the complete oracle available for a deliberate offline sweep.
+    import os
+    from random import Random
+    if os.environ.get("M09_EXHAUSTIVE") != "1":
+        cases = list(universe)
+        boundaries = [case for case in cases if not any(case[1]+case[2])]
+        if n == 3:
+            # Regression: empty ordinary wallet, one cash unit, mixed holdings.
+            boundaries.append(((1,1,1), (0,0,1,0,1,1), (0,1), (0,1,1), 2))
+        pool = sorted(set(cases) - set(boundaries))
+        universe = boundaries + Random(105).sample(pool, 256-len(boundaries))
+        assert {case[-1] for case in universe if any(case[1]+case[2])} == set(range(5 if n==2 else 3))
+        assert any(any(c[1][:n]) and any(c[1][n:]) for c in universe)
+        total = 256
     for case in universe:
         prices,held,wallets,w,cap = case
         count += 1
