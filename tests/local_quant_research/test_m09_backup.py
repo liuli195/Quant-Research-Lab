@@ -33,6 +33,7 @@ def offline_remote(root,repo_root,monkeypatch,legacy=False,delayed=False):
 
 @pytest.mark.real
 @pytest.mark.parametrize("legacy",[True,False])
+@pytest.mark.extended_backup
 def test_remote(repo_root,tmp_path,monkeypatch,capsys,legacy):
     local,git,remote=offline_remote(tmp_path,repo_root,monkeypatch,legacy)
     cmd=["backup-verify","--object",str(local)]
@@ -208,6 +209,7 @@ def test_uncertain_missing():
         assert not isinstance(exc.value,cloud.ResearchFileMissing)
 
 @pytest.mark.real
+@pytest.mark.extended_backup
 def test_delayed_backup(repo_root,tmp_path,monkeypatch,capsys):
     local,_,_=offline_remote(tmp_path,repo_root,monkeypatch,delayed=True)
     assert jq_sync.main(["backup-verify","--object",str(local)])==0
@@ -215,6 +217,7 @@ def test_delayed_backup(repo_root,tmp_path,monkeypatch,capsys):
     assert rows["results"]==3 and rows["audit_results"]==1
 
 @pytest.mark.real
+@pytest.mark.extended_backup
 def test_retained_export_backup(tmp_path,repo_root,monkeypatch):
     """Use the same disposable main and restore as the ordinary raw-log test."""
     import gzip

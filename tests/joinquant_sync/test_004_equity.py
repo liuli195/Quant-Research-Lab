@@ -11,12 +11,18 @@ from test_deploy import Platform, prepare, setup_project, cli
 
 
 @pytest.fixture(scope="module")
-def product004(tmp_path_factory, offline_browser):
+def product004(tmp_path_factory, real_module_temp):
     tmp_path = tmp_path_factory.mktemp("product004")
     home = setup_project(tmp_path)
     path = prepare(tmp_path, home, "version01", 1)
-    assert cli(tmp_path, "backtest", "rehearse", "--run", "version01")["offline"]
     return home, path.with_name("strategy.py")
+
+
+@pytest.mark.real
+@pytest.mark.extended_rehearsal
+def test_equity_rehearsal(product004, offline_browser):
+    home, _ = product004
+    assert cli(home.parents[3], "backtest", "rehearse", "--run", "version01")["offline"]
 
 
 def make_platform(product004, monkeypatch, **kwargs):

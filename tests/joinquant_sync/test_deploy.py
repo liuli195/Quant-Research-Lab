@@ -132,7 +132,7 @@ def prepare(root, home, run, index):
 
 
 @pytest.mark.real
-def test_source_deployment(tmp_path, offline_browser):
+def test_source_deployment(tmp_path):
     home = setup_project(tmp_path)
     configs = []
     for i, cap in enumerate((700000,1350000),1):
@@ -154,9 +154,6 @@ def test_source_deployment(tmp_path, offline_browser):
         assert "import m09" not in code
         assert plan["scenario"]["parameters"]["FacilityLimit"] == cap
         assert plan["token"]+".jsonl" in code
-        report = cli(tmp_path,"backtest","rehearse","--run",run)
-        assert report["offline"] and report["compiles"] == report["submits"] == 1
-        assert len(set(report["paths"])) == 2
         library = tmp_path/"joinquant/libraries/JQAuditLog.py"
         library.rename(library.with_suffix(".bak"))
         assert cli(tmp_path,"backtest","rehearse","--run",run,status=2)["reason"]
@@ -1130,6 +1127,19 @@ def test_batch_bytes(platform_files,monkeypatch):
 
 
 @pytest.mark.real
+@pytest.mark.extended_rehearsal
+def test_source_rehearsals(tmp_path, offline_browser):
+    home = setup_project(tmp_path)
+    for index in (1, 2):
+        run = "trial" + str(index)
+        prepare(tmp_path, home, run, index)
+        report = cli(tmp_path, "backtest", "rehearse", "--run", run)
+        assert report["offline"] and report["compiles"] == report["submits"] == 1
+        assert len(set(report["paths"])) == 2
+
+
+@pytest.mark.real
+@pytest.mark.extended_rehearsal
 def test_independent_project_rounds(tmp_path, offline_browser):
     """Exercise a different module, calendar, capital and parameter domain through the CLI."""
     import hashlib

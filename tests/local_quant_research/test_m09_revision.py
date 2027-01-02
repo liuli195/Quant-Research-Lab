@@ -551,7 +551,7 @@ def test_end_at_registration(allocation):
 
 @pytest.mark.real
 @pytest.mark.parametrize("allocation", ["curve_stock"], indirect=True)
-@pytest.mark.parametrize("tier",[1,2])
+@pytest.mark.parametrize("tier", [pytest.param(1, marks=pytest.mark.extended_session), 2])
 def test_same_session_inputs(allocation,repo_root,monkeypatch,tier,request):
     import pandas as pd
     import shutil
