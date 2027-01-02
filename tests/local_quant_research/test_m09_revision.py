@@ -17,7 +17,6 @@ def baseline(root, **values):
 
 @pytest.mark.real
 @pytest.mark.parametrize("allocation", ["curve_stock"], indirect=True)
-@pytest.mark.extended_strategy
 def test_pool(allocation):
     root, _ = allocation
     expand = (LOCAL, "expand", "--baseline", baseline(root, Own=1000000),
@@ -42,7 +41,6 @@ def test_pool(allocation):
 
 @pytest.mark.real
 @pytest.mark.parametrize("allocation", ["curve_stock"], indirect=True)
-@pytest.mark.extended_strategy
 def test_warmup(allocation):
     root, _ = allocation
     data = snapshot(root)
@@ -553,8 +551,7 @@ def test_end_at_registration(allocation):
 
 @pytest.mark.real
 @pytest.mark.parametrize("allocation", ["curve_stock"], indirect=True)
-@pytest.mark.parametrize("tier", [pytest.param(1, marks=pytest.mark.extended_session),
-                                  pytest.param(2, marks=pytest.mark.extended_strategy)])
+@pytest.mark.parametrize("tier", [1, 2])
 def test_same_session_inputs(allocation,repo_root,monkeypatch,tier,request):
     import pandas as pd
     import shutil

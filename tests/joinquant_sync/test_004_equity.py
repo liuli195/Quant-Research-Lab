@@ -19,7 +19,6 @@ def product004(tmp_path_factory, real_module_temp):
 
 
 @pytest.mark.real
-@pytest.mark.extended_rehearsal
 def test_equity_rehearsal(product004, offline_browser):
     home, _ = product004
     assert cli(home.parents[3], "backtest", "rehearse", "--run", "version01")["offline"]

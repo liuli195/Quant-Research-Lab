@@ -137,7 +137,6 @@ def test_executable_cash_round_trip(tmp_path, monkeypatch):
 
 
 @pytest.mark.real
-@pytest.mark.extended_sync
 def test_saved_experiment_rejects_scope_drift(tmp_path):
     home = cash_project(tmp_path)
     experiment(home, "parameters.fast=[5]", new=True)
