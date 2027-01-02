@@ -160,7 +160,10 @@ def test_cleanup(repo_root,tmp_path,monkeypatch,capsys):
     git("commit","--allow-empty","-m","changed remote head")
     invoke("execute",False,*token)
     assert not store.calls
-    token=("--confirm",invoke("preview")["confirm"])
+    # The renewed preview must reflect the new head before any removal.
+    plan=invoke("preview")
+    assert plan["backup"]["commit"] == git("rev-parse","HEAD").decode().strip()
+    token=("--confirm",plan["confirm"])
     invoke("execute",False,*token)
     with monkeypatch.context() as patch:
         def interrupt(*args,**kwargs):

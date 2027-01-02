@@ -11,6 +11,34 @@ SKILL = ROOT / ".agents/skills/quant-research"
 
 
 def cli(root, *args, status=0, skill=SKILL, entry="jq_sync.py"):
+    # Keep copied installations and portable working-directory checks in new processes.
+    if skill == SKILL and (
+        (entry == LOCAL and args[0] in {"study", "expand"})
+        or (entry == "jq_sync.py" and args[0] == "query")
+        or (entry == "jq_sync.py" and args[:2] == ("backtest", "finish") and status == 2)
+        or (entry == "jq_sync.py" and args[:2] in {
+            ("backtest", "check"), ("backtest", "prepare"), ("backtest", "rehearse"),
+        })
+    ):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        import jq_sync
+        from joinquant_sync import rehearsal
+        from scripts.research import actions
+        from scripts.research.local_quant_research import cli as research
+
+        output = StringIO()
+        with pytest.MonkeyPatch.context() as patch, redirect_stdout(output):
+            patch.chdir(root)
+            patch.setenv("QUANT_PROJECT_ROOT", str(root))
+            patch.setattr(actions, "ROOT", root)
+            patch.setattr(research, "REPO_ROOT", root)
+            patch.setattr(rehearsal, "ROOT", root)
+            patch.setattr(rehearsal, "LOCAL", root / ".local")
+            main = research.main if entry == LOCAL else jq_sync.main
+            result = main(list(map(str, args)))
+        assert result == status, output.getvalue()
+        return json.loads(output.getvalue())
     result = subprocess.run([sys.executable, str(skill/"scripts"/entry), *map(str,args)],
                             cwd=root, env=dict(os.environ, QUANT_PROJECT_ROOT=str(root),
                                               PYTHONPATH="", PYTHONIOENCODING="utf-8"),
@@ -65,7 +93,9 @@ def test_portable_axes(tmp_path):
                                  pool=["a","b","c"], constraints=[["parameters.speed","<","parameters.ceiling"]]))
     baseline.write_text(json.dumps(config))
     def expand(*args, cwd=tmp_path, status=0):
-        return cli(cwd, "expand", "--baseline", baseline, *args, entry=LOCAL, skill=skill, status=status)
+        # Prove portability with both real working directories. Other axes exercise the parser.
+        tool = skill if "--product" in args else SKILL
+        return cli(cwd, "expand", "--baseline", baseline, *args, entry=LOCAL, skill=tool, status=status)
     axes = ["--axis","parameters.speed=-2:0:2","--axis",'universe={"choose":{"from":["a","b","c"],"count":2}}']
     assert expand(*axes)["count"] == 5
     first = expand(*axes, "--product")
@@ -102,7 +132,7 @@ def prepare(root, home, run, index):
 
 
 @pytest.mark.real
-def test_source_deployment(tmp_path):
+def test_source_deployment(tmp_path, offline_browser):
     home = setup_project(tmp_path)
     configs = []
     for i, cap in enumerate((700000,1350000),1):
@@ -314,6 +344,24 @@ class NativeTables(Platform):
         self.callbacks["open"].__globals__["decide_events"] = self.app["update_events"]
 
 
+
+@pytest.fixture(scope="module")
+def platform_template(tmp_path_factory):
+    root = tmp_path_factory.mktemp("platform")
+    home = setup_project(root)
+    artifact = prepare(root, home, "platform", 1).with_name("strategy.py")
+    return root, home.relative_to(root), artifact.relative_to(root)
+
+
+@pytest.fixture
+def platform_files(platform_template, tmp_path, monkeypatch):
+    import shutil
+    root, home, artifact = platform_template
+    shutil.copytree(root, tmp_path, dirs_exist_ok=True)
+    monkeypatch.delitem(sys.modules, "JQAuditLog", raising=False)
+    return tmp_path / home, tmp_path / artifact
+
+
 @pytest.mark.real
 def test_dynamic_sessions(tmp_path,monkeypatch):
     home = setup_project(tmp_path)
@@ -345,10 +393,9 @@ def test_dynamic_sessions(tmp_path,monkeypatch):
 
 
 @pytest.mark.real
-def test_dynamic_actions(tmp_path,monkeypatch):
+def test_dynamic_actions(platform_files,monkeypatch):
     import pytest
-    home=setup_project(tmp_path)
-    file=prepare(tmp_path,home,"actions",1).with_name("strategy.py")
+    home, file = platform_files
     h=NativeTables(home,file,monkeypatch)
     cash=dict(id=2,code="511090",event_id=404001,pub_date="2023-12-28",process_id=405002,
               record_date="2024-01-02",ex_date="2024-01-03",pay_date="2024-01-05",proportion=1.5)
@@ -402,11 +449,10 @@ def test_dynamic_actions(tmp_path,monkeypatch):
 
 @pytest.mark.real
 @pytest.mark.parametrize("ratio,ex",[(5.,3),(.5,4)])
-def test_native_split(tmp_path,monkeypatch,ratio,ex):
+def test_native_split(platform_files,monkeypatch,ratio,ex):
     import datetime
     from types import SimpleNamespace as NS
-    home=setup_project(tmp_path)
-    file=prepare(tmp_path,home,"split",1).with_name("strategy.py")
+    home, file = platform_files
     h=NativeTables(home,file,monkeypatch)
     symbol="513100.XSHG"
     h.events["fund"]=[dict(id=3,code="513100",pub_date="2023-12-28",event_id=404002,
@@ -453,11 +499,11 @@ def test_archive_switch():
 
 @pytest.mark.real
 @pytest.mark.parametrize("multiple,price",[(1,2.),(5,10.)])
-def test_unsynced_units(tmp_path,monkeypatch,multiple,price):
+def test_unsynced_units(platform_files,monkeypatch,multiple,price):
     from types import SimpleNamespace as NS
     import datetime
-    home=setup_project(tmp_path)
-    h=NativeTables(home,prepare(tmp_path,home,"switch",1).with_name("strategy.py"),monkeypatch)
+    home, file = platform_files
+    h=NativeTables(home,file,monkeypatch)
     h.events["fund"]=[dict(id=4,code="513100",pub_date="2023-12-28",event_id=404002,
                            process_id=405002,ex_date="2024-01-03",split_ratio=5.)]
     h.call("2023-12-29","15:30")
@@ -479,10 +525,10 @@ def test_unsynced_units(tmp_path,monkeypatch,multiple,price):
 
 
 @pytest.mark.real
-def test_initial_pending(tmp_path,monkeypatch):
+def test_initial_pending(platform_files,monkeypatch):
     import datetime
-    home=setup_project(tmp_path)
-    h=NativeTables(home,prepare(tmp_path,home,"pending",1).with_name("strategy.py"),monkeypatch)
+    home, file = platform_files
+    h=NativeTables(home,file,monkeypatch)
     h.call("2023-12-29","15:30")
     h.events["fund"]=[dict(id=9,code="511090",pub_date="2023-12-29",process_id=None)]
     h.call("2024-01-02","open")
@@ -505,9 +551,8 @@ def test_initial_pending(tmp_path,monkeypatch):
 
 
 @pytest.mark.real
-def test_trade_evidence(tmp_path,monkeypatch):
-    home=setup_project(tmp_path)
-    file=prepare(tmp_path,home,"fills",1).with_name("strategy.py")
+def test_trade_evidence(platform_files,monkeypatch):
+    home, file = platform_files
     h=Platform(home,file,monkeypatch)
     h.call("2023-12-29","15:30")
     h.call("2024-01-02","open")
@@ -529,9 +574,9 @@ def test_trade_evidence(tmp_path,monkeypatch):
 
 @pytest.mark.real
 @pytest.mark.parametrize("missing",["fee","tax","quantity"])
-def test_unverified_platform(tmp_path,monkeypatch,missing):
-    home=setup_project(tmp_path)
-    h=Platform(home,prepare(tmp_path,home,"unverified",1).with_name("strategy.py"),monkeypatch)
+def test_unverified_platform(platform_files,monkeypatch,missing):
+    home, file = platform_files
+    h=Platform(home,file,monkeypatch)
     h.call("2023-12-29","15:30")
     h.call("2024-01-02","open")
     if missing=="fee":
@@ -552,10 +597,10 @@ def test_unverified_platform(tmp_path,monkeypatch,missing):
 
 
 @pytest.mark.real
-def test_platform_bounds(tmp_path,monkeypatch):
+def test_platform_bounds(platform_files,monkeypatch):
     import datetime
-    home=setup_project(tmp_path)
-    h=Platform(home,prepare(tmp_path,home,"bounds",1).with_name("strategy.py"),monkeypatch)
+    home, file = platform_files
+    h=Platform(home,file,monkeypatch)
     h.context.portfolio.cash+=1
     with pytest.raises(ValueError,match="垫资"):
         h.call("2023-12-29","15:30")
@@ -578,11 +623,10 @@ def test_platform_bounds(tmp_path,monkeypatch):
 
 @pytest.mark.real
 @pytest.mark.parametrize("fill",[0,100])
-def test_partial_and_retry(tmp_path,monkeypatch,fill):
+def test_partial_and_retry(platform_files,monkeypatch,fill):
     import runpy
     from types import SimpleNamespace as NS
-    home=setup_project(tmp_path)
-    file=prepare(tmp_path,home,"retry",1).with_name("strategy.py")
+    home, file = platform_files
     h=Platform(home,file,monkeypatch)
     api=h.callbacks["open"].__globals__
     sent=[]
@@ -627,9 +671,9 @@ def test_partial_and_retry(tmp_path,monkeypatch,fill):
 
 
 @pytest.mark.real
-def test_split_exit_notice(tmp_path,monkeypatch):
-    home=setup_project(tmp_path)
-    h=NativeTables(home,prepare(tmp_path,home,"exit",1).with_name("strategy.py"),monkeypatch)
+def test_split_exit_notice(platform_files,monkeypatch):
+    home, file = platform_files
+    h=NativeTables(home,file,monkeypatch)
     h.events["fund"]=[dict(id=4,code="513100",pub_date="2023-12-28",event_id=404002,
                            process_id=405002,ex_date="2024-01-03",split_ratio=5.)]
     h.call("2023-12-29","15:30")
@@ -647,9 +691,8 @@ def test_split_exit_notice(tmp_path,monkeypatch):
 
 
 @pytest.mark.real
-def test_no_relay_import(tmp_path, monkeypatch):
-    home = setup_project(tmp_path)
-    file = prepare(tmp_path, home, "silent", 1).with_name("strategy.py")
+def test_no_relay_import(platform_files, tmp_path, monkeypatch):
+    home, file = platform_files
     monkeypatch.delitem(sys.modules, "FeishuRelayTools", raising=False)
     marker = home/"registered"
     (home/"FeishuRelayTools.py").write_text(
@@ -684,11 +727,10 @@ def test_no_relay_import(tmp_path, monkeypatch):
 
 
 @pytest.mark.real
-def test_sender_timeout(tmp_path, monkeypatch):
+def test_sender_timeout(platform_files, monkeypatch):
     import runpy
     from types import SimpleNamespace
-    home = setup_project(tmp_path)
-    file = prepare(tmp_path, home, "timeout", 1).with_name("strategy.py")
+    home, file = platform_files
     h = Platform(home, file, monkeypatch)
     sent = []
 
@@ -708,9 +750,8 @@ def test_sender_timeout(tmp_path, monkeypatch):
 
 
 @pytest.mark.real
-def test_old_rights(tmp_path, monkeypatch):
-    home = setup_project(tmp_path)
-    file = prepare(tmp_path, home, "rights", 1).with_name("strategy.py")
+def test_old_rights(platform_files, monkeypatch):
+    home, file = platform_files
     import pandas as pd
     h = Platform(home, file, monkeypatch, days=list(pd.bdate_range("2023-06-13","2023-12-29").date))
     h.events["fund"].append(dict(id=99335, code="511090", pub_date="2023-05-31",
@@ -756,10 +797,9 @@ def test_old_rights(tmp_path, monkeypatch):
 
 
 @pytest.mark.real
-def test_stock_tax_bridge(tmp_path, monkeypatch):
+def test_stock_tax_bridge(platform_files, monkeypatch):
     import datetime
-    home = setup_project(tmp_path)
-    file = prepare(tmp_path, home, "stock-tax", 1).with_name("strategy.py")
+    home, file = platform_files
     h = NativeTables(home, file, monkeypatch)
     h.future.append(datetime.date(2024, 1, 3))
     h.events["stock"].append(dict(id=2, code="600900.XSHG", implementation_pub_date="2023-12-28",
@@ -782,9 +822,8 @@ def test_stock_tax_bridge(tmp_path, monkeypatch):
 
 
 @pytest.mark.real
-def test_prepare_record_date(tmp_path, monkeypatch):
-    home = setup_project(tmp_path)
-    file = prepare(tmp_path, home, "zero-right", 1).with_name("strategy.py")
+def test_prepare_record_date(platform_files, monkeypatch):
+    home, file = platform_files
     h = NativeTables(home, file, monkeypatch)
     h.events["fund"].append(dict(id=4, code="511090", pub_date="2023-12-27",
         record_date="2023-12-29", ex_date="2024-01-02", pay_date="2024-01-03",
@@ -832,11 +871,10 @@ def test_raw_difference(monkeypatch):
 
 
 @pytest.mark.real
-def test_complete_rights(tmp_path,monkeypatch):
+def test_complete_rights(platform_files,monkeypatch):
     import datetime
     from copy import deepcopy
-    home = setup_project(tmp_path)
-    file = prepare(tmp_path,home,"increment",1).with_name("strategy.py")
+    home, file = platform_files
     h = NativeTables(home,file,monkeypatch)
     h.call("2023-12-29","15:30")
     original = deepcopy(h.g.event_history)
@@ -953,10 +991,10 @@ def test_history_vs_delta(tmp_path,monkeypatch):
     assert a==b
 
 @pytest.mark.real
-def test_query_cost(tmp_path,monkeypatch):
+def test_query_cost(platform_files,monkeypatch):
     import time
-    home=setup_project(tmp_path)
-    h=NativeTables(home,prepare(tmp_path,home,"querycost",1).with_name("strategy.py"),monkeypatch)
+    home, file = platform_files
+    h=NativeTables(home,file,monkeypatch)
     h.events["stock"].append(dict(h.events["stock"][0],id=2,implementation_pub_date="2023-12-28",
         a_registration_date="2024-01-02",a_xr_date="2024-01-03",a_bonus_date="2024-01-03"))
     h.call("2023-12-29","15:30")
@@ -1060,9 +1098,9 @@ def test_physical_batches(tmp_path,monkeypatch):
     run(True,broken=True)
 
 @pytest.mark.real
-def test_batch_bytes(tmp_path,monkeypatch):
-    home=setup_project(tmp_path)
-    h=Platform(home,prepare(tmp_path,home,"oversized",1).with_name("strategy.py"),monkeypatch)
+def test_batch_bytes(platform_files,monkeypatch):
+    home, file = platform_files
+    h=Platform(home,file,monkeypatch)
     h.call("2023-12-29","15:30")
     api=h.callbacks["open"].__globals__
     h.g.timings["day_write"][1]=3.
@@ -1092,7 +1130,7 @@ def test_batch_bytes(tmp_path,monkeypatch):
 
 
 @pytest.mark.real
-def test_independent_project_rounds(tmp_path):
+def test_independent_project_rounds(tmp_path, offline_browser):
     """Exercise a different module, calendar, capital and parameter domain through the CLI."""
     import hashlib
     import shutil

@@ -3,9 +3,8 @@ import json
 import pytest
 
 from test_allocation import allocation
-from test_gold import LOCAL, cli
-from test_guard import snapshot
-from test_m09_execution import calendar_args
+from test_gold import LOCAL
+from test_m09_execution import calendar_args, cli, snapshot
 from test_multiyear import START
 
 
@@ -568,14 +567,13 @@ def test_same_session_inputs(allocation,repo_root,monkeypatch,tier,request):
     copy=root/"tools"
     shutil.copytree(repo_root/".agents/skills/quant-research",copy,ignore=shutil.ignore_patterns("__pycache__"))
     import test_deploy
-    from time import perf_counter
     run_command = command
     def command(root, *args, **options):
-        started = perf_counter()
-        try:
-            return run_command(root, *args, skill=copy, **options)
-        finally:
-            print("offline command", *args[:2], round(perf_counter()-started, 3))
+        if args[0] == "query" or (args[:2] == ("backtest", "finish") and options.get("status") == 2):
+            return run_command(root, *args, **options)
+        if args[0] == "guard-run" and "--jq-fill-precision" in args:
+            return cli(root, LOCAL, *args)
+        return run_command(root, *args, skill=copy, **options)
     monkeypatch.setattr(test_deploy,"cli",command)
     home=root/"joinquant/strategies/strategy-004/research"
     shutil.copytree(repo_root/"joinquant/libraries",root/"joinquant/libraries")
@@ -691,6 +689,18 @@ def test_same_session_inputs(allocation,repo_root,monkeypatch,tier,request):
     # Synthetic transport evidence stays inside the fixture. Never invoke a browser.
     from scripts.joinquant_sync import trial, research_cloud
     from scripts.research import deployment
+    from copy import deepcopy
+    # Reconstruct once from the copied project. Every receipt, alias and file
+    # is still checked by the real archive operation on each attempt.
+    render = deployment.archived_form
+    form_inputs = (prepared["source"], json.dumps(prepared["scenario"]), prepared["token"])
+    rendered = render(prepared["source"], prepared["scenario"], prepared["token"])
+    assert rendered == prepared["form"]
+    def archived_form(source, scenario, token):
+        if (source, json.dumps(scenario), token) == form_inputs:
+            return deepcopy(rendered)
+        return render(source, scenario, token)
+    monkeypatch.setattr(deployment, "archived_form", archived_form)
     from types import SimpleNamespace
     obj = trial.Trial(plan.parent)
     obj.name, obj.token, obj.shared = target["name"], prepared["token"], True

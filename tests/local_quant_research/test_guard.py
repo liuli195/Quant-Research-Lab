@@ -8,12 +8,12 @@ from test_gold import LOCAL, SCRIPTS, cli
 pytestmark = pytest.mark.real
 
 
-def snapshot(root):
+def snapshot(root, *, command=cli):
     import shutil
     from pathlib import Path
     folder = Path("joinquant/strategies/strategy-002/guard")
     shutil.copytree(Path(__file__).resolve().parents[2] / folder, root / folder, dirs_exist_ok=True)
-    return cli(root, SCRIPTS + "research/market_data/cli.py", "receive-mixed",
+    return command(root, SCRIPTS + "research/market_data/cli.py", "receive-mixed",
                "--source", root, "--root", root / ".local/market-data",
                *(part for s in MATRIX["M"] for part in ("--security", s)))["snapshot"]
 

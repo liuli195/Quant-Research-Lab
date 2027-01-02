@@ -11,7 +11,7 @@ from test_deploy import Platform, prepare, setup_project, cli
 
 
 @pytest.fixture(scope="module")
-def product004(tmp_path_factory):
+def product004(tmp_path_factory, offline_browser):
     tmp_path = tmp_path_factory.mktemp("product004")
     home = setup_project(tmp_path)
     path = prepare(tmp_path, home, "version01", 1)

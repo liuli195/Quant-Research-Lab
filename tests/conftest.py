@@ -109,3 +109,40 @@ def isolate_real_temporary_files(
     for name in ("TEMP", "TMP", "TMPDIR"):
         monkeypatch.setenv(name, root)
     monkeypatch.setattr(tempfile, "tempdir", root)
+
+
+@pytest.fixture(scope="module")
+def offline_browser():
+    """Reuse the process only. offline_page.fixture owns each offline context."""
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as engine, pytest.MonkeyPatch.context() as patch:
+        browser = options = None
+
+        def launch(**kwargs):
+            nonlocal browser, options
+            if browser is None:
+                browser = engine.chromium.launch(**kwargs)
+                options = kwargs
+            assert kwargs == options
+            return SimpleNamespace(new_context=fresh_context, close=check_closed)
+
+        def check_closed():
+            assert not browser.contexts
+
+        def fresh_context(**kwargs):
+            check_closed()
+            assert kwargs["offline"] and kwargs["service_workers"] == "block"
+            context = browser.new_context(**kwargs)
+            assert not context.cookies() and not context.pages
+            return context
+
+        shared = SimpleNamespace(chromium=SimpleNamespace(launch=launch))
+        try:
+            patch.setattr("playwright.sync_api.sync_playwright", lambda: nullcontext(shared))
+            yield
+        finally:
+            if browser is not None:
+                browser.close()

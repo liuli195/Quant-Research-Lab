@@ -156,11 +156,19 @@ def test_fixed_target_requires_project_and_anchor(tmp_path, monkeypatch, capsys)
 @pytest.fixture(scope="module")
 def prepared_runs(tmp_path_factory):
     from test_deploy import setup_project, prepare
+    from joinquant_sync import trial
+    from scripts.research import deployment
     root = tmp_path_factory.mktemp("runs")
     home = setup_project(root)
+    forms, writers = {}, {}
     for run in ("old", "first", "second"):
-        prepare(root, home, run, 1)
-    return root
+        prepared = json.loads(prepare(root, home, run, 1).read_bytes())
+        source, scenario, token = (prepared[k] for k in ("source", "scenario", "token"))
+        form = deployment.assemble(source, scenario, token)
+        assert form == prepared["form"] == deployment.archived_form(source, scenario, token)
+        forms[token] = (source, json.dumps(scenario), form)
+        writers[form["code"]] = trial.detect_attribution_writer(form["code"])
+    return root, forms, writers
 
 
 @pytest.mark.real
@@ -173,7 +181,8 @@ def test_existing_strategy_new_run_and_disconnect(
     from scripts.research import deployment
     from unittest.mock import Mock
 
-    shutil.copytree(prepared_runs, tmp_path, dirs_exist_ok=True)
+    template, forms, writers = prepared_runs
+    shutil.copytree(template, tmp_path, dirs_exist_ok=True)
     monkeypatch.setenv("QUANT_PROJECT_ROOT", str(tmp_path))
     monkeypatch.setattr(trial.rehearsal, "LOCAL", tmp_path / ".local")
     monkeypatch.setattr(jq_sync, "_profile_path", lambda *_: tmp_path / "browser")
@@ -184,26 +193,20 @@ def test_existing_strategy_new_run_and_disconnect(
     # Reuse only immutable preparation inputs. Every command still validates
     # its files, token, settings, receipts and state in its own workspace.
     from copy import deepcopy
-    assemble = deployment.assemble
     detect = trial.detect_attribution_writer
-    forms = {}
-    writers = {}
-    for prepared in (original, plan, other):
-        source, scenario, token = (prepared[k] for k in ("source", "scenario", "token"))
-        form = assemble(source, scenario, token)
-        assert form == prepared["form"]
-        forms[token] = (source, scenario, form)
-        writers[form["code"]] = detect(form["code"])
 
-    def prepared_form(source, scenario, token):
-        if token in forms and forms[token][:2] == (source, scenario):
-            return deepcopy(forms[token][2])
-        return assemble(source, scenario, token)
+    def prepared_form(render):
+        def lookup(source, scenario, token):
+            if token in forms and forms[token][:2] == (source, json.dumps(scenario)):
+                return deepcopy(forms[token][2])
+            return render(source, scenario, token)
+        return lookup
 
     def prepared_writer(code):
         return deepcopy(writers[code]) if code in writers else detect(code)
 
-    monkeypatch.setattr(deployment, "assemble", prepared_form)
+    monkeypatch.setattr(deployment, "assemble", prepared_form(deployment.assemble))
+    monkeypatch.setattr(deployment, "archived_form", prepared_form(deployment.archived_form))
     monkeypatch.setattr(trial, "detect_attribution_writer", prepared_writer)
     assert len({original["token"], plan["token"], other["token"]}) == 3
     name = "【测试】sample"

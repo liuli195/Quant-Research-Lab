@@ -2,11 +2,76 @@
 import pytest
 
 from test_allocation import allocation
-from test_gold import LOCAL, cli
-from test_guard import snapshot
+from test_gold import LOCAL, SCRIPTS
+from test_guard import snapshot as mixed_snapshot
 from test_multiyear import START, alter
 
 pytestmark = pytest.mark.real
+
+
+def local_worker(command, **kwargs):
+    """Run the guard's staged strategy with fresh modules and the same JSON inputs."""
+    import json
+    import subprocess
+    import sys
+    from scripts.research.local_quant_research.strategy_loader import load_strategy
+
+    work = kwargs["cwd"]
+    request = json.loads(kwargs["input"])
+    code = work / "strategy"
+    names = {path.stem for path in code.glob("*.py")}
+    previous = {name: sys.modules.pop(name) for name in names if name in sys.modules}
+    try:
+        with pytest.MonkeyPatch.context() as patch:
+            patch.chdir(work)
+            patch.syspath_prepend(str(code))
+            if request.get("m09") != "accounts":
+                strategy = load_strategy(work, dict(root="strategy", module="guard_engine", symbol="MODULE"))
+            if "m09" in request:
+                import m09_local
+                result = m09_local.run(request)
+            else:
+                result = strategy.module.diagnostic(request)
+            return subprocess.CompletedProcess(command, 0, json.dumps(result, allow_nan=False), "")
+    finally:
+        for name in names:
+            sys.modules.pop(name, None)
+        sys.modules.update(previous)
+
+
+def cli(root, script, *args, ok=True):
+    """Keep parsing, source checks, calculations and replay, reusing library imports."""
+    import json
+    import subprocess
+    import sys
+    from contextlib import redirect_stdout, redirect_stderr
+    from io import StringIO
+    from scripts.research import actions
+    from scripts.research.local_quant_research import cli as research
+    from scripts.research.market_data import cli as market_data
+
+    entry = {LOCAL: research.main, SCRIPTS + "research/market_data/cli.py": market_data.main}
+    original = subprocess.run
+
+    def run(command, *positional, **kwargs):
+        if command == [sys.executable, "-B", "-m", "scripts.research.guard_cli"]:
+            return local_worker(command, **kwargs)
+        return original(command, *positional, **kwargs)
+
+    output, errors = StringIO(), StringIO()
+    with pytest.MonkeyPatch.context() as patch, redirect_stdout(output), redirect_stderr(errors):
+        patch.chdir(root)
+        patch.setenv("QUANT_PROJECT_ROOT", str(root))
+        patch.setattr(research, "REPO_ROOT", root)
+        patch.setattr(actions, "ROOT", root)
+        patch.setattr(subprocess, "run", run)
+        result = entry[script](list(map(str, args)))
+    assert (result == 0) == ok, errors.getvalue() + output.getvalue()
+    return json.loads(output.getvalue()) if ok else errors.getvalue() + output.getvalue()
+
+
+def snapshot(root):
+    return mixed_snapshot(root, command=cli)
 
 
 @pytest.fixture
