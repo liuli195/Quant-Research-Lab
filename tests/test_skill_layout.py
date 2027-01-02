@@ -24,11 +24,30 @@ def test_claude_skill_resolves_to_agents_skill(repo_root: Path) -> None:
 
 
 def test_skill_contains_no_plugin_manifest(repo_root: Path) -> None:
-    for parent, directories, files in repo_root.walk():
+    environment = repo_root / ".venv"
+    checked = None
+    errors = []
+    for parent, directories, files in repo_root.walk(on_error=errors.append):
         # Directory symlinks appear in files. Match their name without following other links.
         for name in directories + files:
             if os.path.normcase(name) in (".codex-plugin", ".claude-plugin"):
                 assert not list((parent / name).glob("plugin.json"))
+        # Walk the root environment first. Only prune aliases after leaving its subtree.
+        if parent == repo_root and ".venv" in directories:
+            directories.remove(".venv")
+            directories.insert(0, ".venv")
+        elif parent == environment:
+            try:
+                checked = environment.stat()
+            except OSError:
+                pass
+        elif checked and not errors and ".venv" in directories and not parent.is_relative_to(environment):
+            link = parent / ".venv"
+            try:
+                if checked.st_ino and link.is_junction() and os.path.samestat(checked, link.stat()):
+                    directories.remove(".venv")
+            except OSError:
+                pass
 
 
 def test_skill_routes_every_operation_through_one_cli(repo_root: Path) -> None:
