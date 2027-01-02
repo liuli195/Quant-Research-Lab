@@ -85,6 +85,7 @@ def check_total_path(rows):
     from datetime import date
     from collections import defaultdict
     prior_assets, prior_debt, prior_paid, value = 800000., 0., 0., 1.
+    net_values = [value]
     before = 1.
     previous = None
     sold = collected = cleared = False
@@ -148,6 +149,7 @@ def check_total_path(rows):
                      for n,p in zip(holdings,quotes,strict=True))
         before *= (capital+change)/capital
         value *= (capital+change)/capital
+        net_values.append(value)
         assert account["gross_value"] == pytest.approx(before,abs=1e-9)
         span = (day-date.fromisoformat(rows[0]["day"])).days+1
         if span>=365:
@@ -161,6 +163,26 @@ def check_total_path(rows):
         prior_assets, prior_debt, prior_paid = account["assets"], account["debt"], account["paid"][1]
         previous = day
     assert sold and collected and cleared
+    return net_values
+
+
+def check_risk_metrics(net_values, metrics):
+    """Use the independently reconstructed path, including the initial unit value."""
+    import math
+    import statistics
+    from itertools import accumulate, pairwise
+
+    returns = [end / start - 1 for start, end in pairwise(net_values)]
+    assert len(returns) == 100 and min(returns) < 0 < max(returns)
+    peaks = accumulate(net_values, max)
+    drawdown = max(1 - value / peak for value, peak in zip(net_values, peaks, strict=True))
+    volatility = statistics.stdev(returns) * math.sqrt(252)
+    downside = math.sqrt(statistics.mean(min(change, 0) ** 2 for change in returns) * 252)
+    mean = statistics.mean(returns) * 252
+    assert metrics["max_drawdown"] == pytest.approx(drawdown)
+    assert metrics["annualized_volatility"] == pytest.approx(volatility)
+    assert metrics["sharpe"] == pytest.approx(mean / volatility)
+    assert metrics["sortino"] == pytest.approx(mean / downside)
 
 
 def calendar_args(root):
@@ -387,7 +409,7 @@ def test_same_market(shock_market, repo_root, monkeypatch,ceiling):
     if ceiling > 700000:
         assert len(rows) == 1 and rows[0]["orders"]
         return
-    check_total_path(rows)
+    check_risk_metrics(check_total_path(rows), metrics)
     start=perf_counter()
     assert cli(root,LOCAL,"guard-verify","--source",root/"--m09.json")["verified"]
     verify=perf_counter()-start
