@@ -214,7 +214,7 @@
           "tests/joinquant_sync/test_sync_pipeline.py"
         ],
         "checkParallel": true,
-        "pytestXdistWorkers": 4
+        "pytestXdistWorkers": 3
       },
       {
         "id": "verify.worktree-setup",
