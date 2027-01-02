@@ -111,17 +111,17 @@ def pytest_collection_modifyitems_sync(config, items):
     if "verify.sync-real" not in Path(config.option.basetemp or "").parts:
         return
 
-    # After filtering, leave the heavy first 14 alone and stagger across half-batches.
+    # Keep prepared_runs alive within each 14-item batch, leaving the heavy first batch alone.
     prefix = "tests/joinquant_sync/test_multirun.py::"
-    cases = (
-        "False-True", "error-False", "False-False", "error-True", "False-None",
-        "error-None", "True-False", "noend-False", "noclock-False",
+    disconnect = prefix + "test_existing_strategy_new_run_and_disconnect"
+    batches = (
+        (14, ["False-True", "False-False", "True-False"]),
+        (28, ["False-None", "error-False", "error-True", "error-None", "noend-False", "noclock-False"]),
     )
-    names = [f"{prefix}test_existing_strategy_new_run_and_disconnect[{case}]" for case in cases]
-    names.append(prefix + "test_ordinary_archive_collision")
+    slots = [(start + i, f"{disconnect}[{case}]") for start, cases in batches for i, case in enumerate(cases)]
+    slots.append((42, prefix + "test_ordinary_archive_collision"))
     by_name = {item.nodeid: item for item in items}
-    for index, name in enumerate(names):
-        slot = 14 + index * 7
+    for slot, name in slots:
         item = by_name.get(name)
         if item is not None and items.index(item) > slot:
             items.remove(item)
