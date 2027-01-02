@@ -3,7 +3,7 @@
 import base64
 import hashlib
 import json
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 
 
 
@@ -96,7 +96,25 @@ def job(identity, document):
 
 
 @contextmanager
-def fixture(state, fault, log, stats):
+def offline_browser():
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as engine:
+        browser = engine.chromium.launch(
+            headless=True,
+            args=[
+                "--disable-background-networking",
+                "--host-resolver-rules=MAP * ~NOTFOUND",
+            ],
+        )
+        try:
+            yield browser
+        finally:
+            browser.close()
+
+
+@contextmanager
+def fixture(state, fault, log, stats, *, browser=None):
     def save(doc):
         if fault == "save-drift":
             doc["settings"]["capital"] = "1"
@@ -187,16 +205,7 @@ def fixture(state, fault, log, stats):
             body=body + f"<script>restore(...{data})</script>",
         )
 
-    from playwright.sync_api import sync_playwright
-
-    with sync_playwright() as engine:
-        browser = engine.chromium.launch(
-            headless=True,
-            args=[
-                "--disable-background-networking",
-                "--host-resolver-rules=MAP * ~NOTFOUND",
-            ],
-        )
+    with offline_browser() if browser is None else nullcontext(browser) as browser:
         context = browser.new_context(
             offline=True, service_workers="block", accept_downloads=True
         )
@@ -209,7 +218,6 @@ def fixture(state, fault, log, stats):
             yield page
         finally:
             context.close()
-            browser.close()
 
 
 def attach_download(page, payload):

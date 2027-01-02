@@ -9,7 +9,7 @@ from joinquant_sync import backup, fixed
 
 
 @pytest.fixture
-def repo(tmp_path, monkeypatch):
+def repo(tmp_path, monkeypatch, direct_git):
     root = tmp_path/"repo"
     root.mkdir()
     monkeypatch.chdir(root)
@@ -33,6 +33,7 @@ def run(*args):
     return jq_sync.main(["backtest", *args])
 
 
+@pytest.mark.real
 def test_review_every_commit(repo, capsys):
     from joinquant_sync import pending
     root, git = repo
@@ -69,6 +70,7 @@ def test_review_every_commit(repo, capsys):
         pending.guard(root,profile,backup.REMOTE,line)
 
 
+@pytest.mark.real
 def test_no_archive_and_wrong_merge(repo,monkeypatch,capsys):
     from joinquant_sync import pending
     root, git = repo
@@ -86,6 +88,7 @@ def test_no_archive_and_wrong_merge(repo,monkeypatch,capsys):
     assert run(*args) == 2
 
 
+@pytest.mark.real
 def test_batch_intersection_and_resume(repo,monkeypatch,capsys):
     from joinquant_sync import pending, space
     root, git = repo
@@ -124,6 +127,15 @@ def test_batch_intersection_and_resume(repo,monkeypatch,capsys):
         return lambda:dict(confirmed=True)
     monkeypatch.setattr(space,"clean_run",clean)
     args = ["cleanup-pending","--pr","17"]
+    lookups = []
+    original = pending.git
+
+    def track(repo, *args):
+        if args[0] == "rev-parse" and ":" in args[1]:
+            lookups.append(args[1])
+        return original(repo, *args)
+
+    monkeypatch.setattr(pending, "git", track)
     assert run(*args)==0 and not calls
     args.append("--resume")
     assert run(*args)==2 and calls==tokens[:1]
@@ -145,11 +157,22 @@ def test_batch_intersection_and_resume(repo,monkeypatch,capsys):
     monkeypatch.setattr(space,"completed_summary",lambda *args:dict(confirmed=True))
     assert run(*args)==0 and len(calls)==2
     assert fixed.read(report)["status"]=="complete"
+    same_commit = len(lookups)
+    lookups.clear()
+    with monkeypatch.context() as other:
+        other.setitem(values[tokens[0]]["execution"]["history"], "account", "other")
+        assert run(*args)==2 and len(calls)==2
+        assert "wrong approved run" in capsys.readouterr().out
+    assert not lookups
     (folder/"manifest.json").write_text("changed")
     git("commit","-am","drift")
     assert run(*args)==2 and len(calls)==2
+    assert merge + ":" + rel in lookups
+    assert git("rev-parse", "HEAD") + ":" + rel in lookups
+    assert same_commit == 0
 
 
+@pytest.mark.real
 def test_packaged_receiver_is_standalone(repo,tmp_path):
     import sys
     import zipfile

@@ -7,7 +7,6 @@ import pytest
 from test_m09_platform import archive_example
 import jq_sync
 
-pytestmark=pytest.mark.real
 
 
 def offline_remote(root,repo_root,monkeypatch,legacy=False,delayed=False):
@@ -32,7 +31,8 @@ def offline_remote(root,repo_root,monkeypatch,legacy=False,delayed=False):
     return local,git,remote
 
 
-@pytest.mark.parametrize("legacy",[True,False])
+@pytest.mark.real
+@pytest.mark.parametrize("legacy", [pytest.param(True, marks=pytest.mark.extended_rehearsal), False])
 def test_remote(repo_root,tmp_path,monkeypatch,capsys,legacy):
     local,git,remote=offline_remote(tmp_path,repo_root,monkeypatch,legacy)
     cmd=["backup-verify","--object",str(local)]
@@ -64,6 +64,7 @@ def test_remote(repo_root,tmp_path,monkeypatch,capsys,legacy):
     remote.rename(tmp_path/"disconnected")
     assert jq_sync.main(cmd)!=0
 
+@pytest.mark.real
 @pytest.mark.parametrize("problem",["date","return"])
 def test_missing_daily_return(repo_root,tmp_path,monkeypatch,problem):
     from joinquant_sync import backup
@@ -73,7 +74,24 @@ def test_missing_daily_return(repo_root,tmp_path,monkeypatch,problem):
     with pytest.raises(ValueError):
         backup.inspect(folder)
 
-def test_cleanup(repo_root,tmp_path,monkeypatch,capsys):
+@pytest.mark.real
+def test_restore_then_reject_missing_code(repo_root, tmp_path, monkeypatch, capsys, direct_git):
+    """Daily: restore the real archive and reject a changed incomplete backup."""
+    local, git, _ = offline_remote(tmp_path, repo_root, monkeypatch)
+    command = ["backup-verify", "--object", str(local)]
+    assert jq_sync.main(command) == 0
+    proof = json.loads(capsys.readouterr().out)
+    assert proof["commit"] == git("rev-parse", "HEAD").decode().strip()
+    assert proof["bytes"] > 0 and proof["rows"]["results"] == 2
+    assert "audit_orders" in proof["rows"]
+    git("rm", "--cached", "--", local.relative_to(tmp_path / "copy").as_posix() + "/code.py")
+    git("commit", "-m", "missing code")
+    assert jq_sync.main(command) != 0
+    assert json.loads(capsys.readouterr().out)["status"] == "blocked"
+
+
+@pytest.mark.real
+def test_cleanup(repo_root,tmp_path,monkeypatch,capsys,direct_git):
     from contextlib import nullcontext
     from types import SimpleNamespace as NS
     from joinquant_sync import backup, cleanup, sync_pipeline as pipeline, research_cloud as cloud
@@ -134,28 +152,34 @@ def test_cleanup(repo_root,tmp_path,monkeypatch,capsys):
     git("add",".")
     git("commit","-m","first sync")
     proof=backup.verify(local)
+    # Reuse the verified sample for the local conflict checks only.
     def invoke(mode,ok=True,*extra):
         status=jq_sync.main(["cleanup-"+mode,"--object",str(local),*extra])
         result=json.loads(capsys.readouterr().out)
         assert (status==0)==ok,result
         return result
-    store.references=None
-    assert invoke("preview",False)["reason"]=="no_exclusive_version_or_references"
-    store.references=[info["url"]]
-    store.references.append("active")
-    invoke("preview",False)
-    store.references.pop()
-    plan=invoke("preview")
-    assert not store.calls and plan["backup"]==proof
-    invoke("execute",False,"--confirm","x")
-    token=("--confirm",plan["confirm"])
-    store.content=b"changed"
-    invoke("execute",False,*token)
-    store.content=raw
+    with monkeypatch.context() as patch:
+        patch.setattr(backup, "verify", lambda folder: dict(proof))
+        store.references=None
+        assert invoke("preview",False)["reason"]=="no_exclusive_version_or_references"
+        store.references=[info["url"]]
+        store.references.append("active")
+        invoke("preview",False)
+        store.references.pop()
+        plan=invoke("preview")
+        assert not store.calls and plan["backup"]==proof
+        invoke("execute",False,"--confirm","x")
+        token=("--confirm",plan["confirm"])
+        store.content=b"changed"
+        invoke("execute",False,*token)
+        store.content=raw
     git("commit","--allow-empty","-m","changed remote head")
     invoke("execute",False,*token)
     assert not store.calls
-    token=("--confirm",invoke("preview")["confirm"])
+    # The renewed preview must reflect the new head before any removal.
+    plan=invoke("preview")
+    assert plan["backup"]["commit"] == git("rev-parse","HEAD").decode().strip()
+    token=("--confirm",plan["confirm"])
     invoke("execute",False,*token)
     with monkeypatch.context() as patch:
         def interrupt(*args,**kwargs):
@@ -199,12 +223,14 @@ def test_uncertain_missing():
             cloud._read_research_file(frame,"original.jsonl",remove=False)
         assert not isinstance(exc.value,cloud.ResearchFileMissing)
 
+@pytest.mark.real
 def test_delayed_backup(repo_root,tmp_path,monkeypatch,capsys):
     local,_,_=offline_remote(tmp_path,repo_root,monkeypatch,delayed=True)
     assert jq_sync.main(["backup-verify","--object",str(local)])==0
     rows=json.loads(capsys.readouterr().out)["rows"]
     assert rows["results"]==3 and rows["audit_results"]==1
 
+@pytest.mark.real
 def test_retained_export_backup(tmp_path,repo_root,monkeypatch):
     """Use the same disposable main and restore as the ordinary raw-log test."""
     import gzip

@@ -6,7 +6,6 @@ from types import SimpleNamespace as NS
 import pandas as pd
 import pytest
 
-pytestmark = pytest.mark.real
 
 
 class Host:
@@ -675,6 +674,7 @@ def test_archive_limits(repo_root,monkeypatch):
         h.prepare("2025-12-30")
     assert h.files[path] == old
 
+@pytest.mark.real
 @pytest.mark.parametrize("live",[False,True])
 def test_replay_partial(repo_root,monkeypatch,tmp_path,live):
     archive_example(repo_root,monkeypatch,tmp_path,live)

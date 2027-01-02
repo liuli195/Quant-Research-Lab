@@ -316,7 +316,7 @@ def condition_mismatch(state):
     )
 
 
-def action(args, state, log, stats):
+def action(args, state, log, stats, *, browser=None):
     op = args.operation
     if (
         args.scenario
@@ -349,7 +349,7 @@ def action(args, state, log, stats):
         raise ValueError("already_requested_use_recover")
     if op == "upload" and state.get("intent"):
         raise ValueError("already_submitted")
-    with fixture(state, args.fault, log, stats) as page:
+    with fixture(state, args.fault, log, stats, browser=browser) as page:
         current = editor.inspect(page, ACCOUNT, TARGET)
         if op == "preflight":
             if current["code"] != "# offline placeholder" and current != doc:

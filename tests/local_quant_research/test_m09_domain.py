@@ -8,8 +8,6 @@ import pytest
 
 from test_m09_platform import Host
 
-pytestmark = pytest.mark.real
-
 
 def possible_orders(prices, holdings, wallets, changes, cap):
     n = len(prices)
@@ -103,6 +101,20 @@ def test_all_lot_plans(repo_root,monkeypatch,n,total,empty):
                        range(5 if n==2 else 3))
     count = zero = probes = 0
     start = perf_counter()
+    # Keep the complete oracle available for a deliberate offline sweep.
+    import os
+    from random import Random
+    if os.environ.get("M09_EXHAUSTIVE") != "1":
+        cases = list(universe)
+        boundaries = [case for case in cases if not any(case[1]+case[2])]
+        if n == 3:
+            # Regression: empty ordinary wallet, one cash unit, mixed holdings.
+            boundaries.append(((1,1,1), (0,0,1,0,1,1), (0,1), (0,1,1), 2))
+        pool = sorted(set(cases) - set(boundaries))
+        universe = boundaries + Random(105).sample(pool, 256-len(boundaries))
+        assert {case[-1] for case in universe if any(case[1]+case[2])} == set(range(5 if n==2 else 3))
+        assert any(any(c[1][:n]) and any(c[1][n:]) for c in universe)
+        total = 256
     for case in universe:
         prices,held,wallets,w,cap = case
         count += 1
@@ -278,7 +290,13 @@ def test_declared_exposure(repo_root,monkeypatch):
     m = Host(repo_root,monkeypatch).app['m09']
     codes = list(m.Settings().codes[:3])
     cfg = m.Settings(dict(universe=codes,parameters=dict(Bank=0,Commission=0,Minimum=5,Slippage=0)))
-    for price,reverse,limit,size in product((.999,1.,1.001),(False,True),(None,2,3,4,6),(1,3)):
+    prices, sizes = (.999, 1., 1.001), (1, 3)
+    candidates = {
+        (price, size): {(step*5//round(price*10000), step//2000)
+                        for step in range(8000*size+1)}
+        for price, size in product(prices, sizes)
+    }
+    for price,reverse,limit,size in product(prices,(False,True),(None,2,3,4,6),sizes):
         exposures = (0,2,1) if reverse else (0,1,2)
         b = m.Accounts(cfg=cfg,limits=dict(broker=700*size),
                        calendar=('2025-01-02','2025-01-03','2025-01-06','2025-07-02'))
@@ -294,9 +312,7 @@ def test_declared_exposure(repo_root,monkeypatch):
         plan,proof = {},[]
         m.TargetModel(b,bars,800*size,limits=rules,evidence=proof).solve(plan)
         feasible = set()
-        for step in range(8000*size+1):
-            a = step*5//round(price*10000)
-            z = step//2000
+        for a, z in candidates[price, size]:
             if reverse:
                 a,z = z,a
             fees = 5*((a>0)+(z>0))

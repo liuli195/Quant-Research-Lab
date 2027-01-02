@@ -4,8 +4,6 @@ import pytest
 
 from test_m09_platform import Host
 
-pytestmark = pytest.mark.real
-
 
 def opening(repo_root, monkeypatch, prices, weights, cash, cap, **settings):
     host = Host(repo_root, monkeypatch)

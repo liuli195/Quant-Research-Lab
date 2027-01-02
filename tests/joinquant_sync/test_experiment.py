@@ -7,7 +7,7 @@ import pytest
 from test_deploy import ROOT, LOCAL, cli, setup_project
 
 
-def experiment(home, axis, new=False):
+def experiment(home, axis, new=False, *, external=False):
     root = home.parents[3]
     scenario = root / "selection.json"
     cli(root, "expand", "--baseline", home / "baseline.json", "--axis", axis,
@@ -17,12 +17,14 @@ def experiment(home, axis, new=False):
             "--scenario", scenario, "--target", "【测试】sample"]
     if new:
         args.append("--new-position")
-    return cli(root, *args)
+    # Only reuse imports for setup. Both public preparation cases launch the script.
+    return cli(root, *args, prepare_experiment=not external)
 
 
+@pytest.mark.real
 def test_prepare_existing(tmp_path):
     home = setup_project(tmp_path)
-    result = experiment(home, "parameters.FacilityLimit=[700000]")
+    result = experiment(home, "parameters.FacilityLimit=[700000]", external=True)
     assert result["offline"] and result["prepared"] == "exercise"
     assert result["delivery"] == "local"
     assert not result["new_position"]
@@ -44,9 +46,10 @@ def cash_project(root):
     return home
 
 
+@pytest.mark.real
 def test_prepare_cash(tmp_path):
     home = cash_project(tmp_path)
-    result = experiment(home, "parameters.fast=[5]", new=True)
+    result = experiment(home, "parameters.fast=[5]", new=True, external=True)
     assert result["new_position"] and result["offline"]
     assert result["settings"]["capital"] == "100000"
     assert result["checks"]["audit"]["status"] == "pending"
@@ -55,6 +58,7 @@ def test_prepare_cash(tmp_path):
     source = artifact.read_text(encoding="utf8")
     assert "M09" not in source and "FacilityLimit" not in source
 
+@pytest.mark.real
 def test_executable_cash_round_trip(tmp_path, monkeypatch):
     """Run the exact packaged file with isolated market and account inputs."""
     import importlib.util
@@ -132,6 +136,7 @@ def test_executable_cash_round_trip(tmp_path, monkeypatch):
             replay(b"".join(json.dumps(r).encode()+b"\n" for r in records))
 
 
+@pytest.mark.real
 def test_saved_experiment_rejects_scope_drift(tmp_path):
     home = cash_project(tmp_path)
     experiment(home, "parameters.fast=[5]", new=True)
@@ -147,6 +152,7 @@ def test_saved_experiment_rejects_scope_drift(tmp_path):
 
 
 
+@pytest.mark.real
 def test_first_position_preview_then_create_once(tmp_path, monkeypatch, capsys):
     import jq_sync
     from contextlib import nullcontext
@@ -203,6 +209,7 @@ def test_first_position_preview_then_create_once(tmp_path, monkeypatch, capsys):
     assert choice.click.call_count == 1
 
 
+@pytest.mark.real
 @pytest.mark.parametrize("approval_seconds",[5.928, 0])
 def test_experiment_reuses_connection_but_rechecks_account(tmp_path, monkeypatch, approval_seconds):
     import jq_sync
@@ -271,6 +278,7 @@ def test_experiment_reuses_connection_but_rechecks_account(tmp_path, monkeypatch
     assert jq_sync.main(args) == 2
 
 
+@pytest.mark.real
 def test_platform_limit_before_collection(tmp_path, monkeypatch):
     import jq_sync
     from joinquant_sync import trial, fixed
@@ -322,6 +330,7 @@ def test_platform_limit_before_collection(tmp_path, monkeypatch):
     assert after["platform_seconds"]==25 and not (out/"collect-intent.json").exists()
 
 
+@pytest.mark.real
 def test_local_receipt_before_release(tmp_path, monkeypatch, capsys):
     """Offline stage boundary: a sealed execution resumes without opening any browser."""
     import jq_sync
@@ -452,6 +461,7 @@ def test_local_receipt_before_release(tmp_path, monkeypatch, capsys):
     assert jq_sync.main(args) == 2
 
 
+@pytest.mark.real
 def test_resume_experiment_preserves_stage_identity(tmp_path, monkeypatch):
     from argparse import Namespace
     from joinquant_sync import experiment as flow, fixed
@@ -492,6 +502,7 @@ def test_resume_experiment_preserves_stage_identity(tmp_path, monkeypatch):
         flow.advance(job, args, profile)
 
 
+@pytest.mark.real
 @pytest.mark.parametrize("rolling", [True, False])
 def test_first_editor_binding_checks_original_and_new_name(tmp_path, monkeypatch, rolling):
     from unittest.mock import Mock
@@ -583,6 +594,7 @@ def test_first_editor_binding_checks_original_and_new_name(tmp_path, monkeypatch
     assert page.locator.return_value.press.call_count == 2
 
 
+@pytest.mark.real
 def test_no_recovery_without_intents(tmp_path):
     import pytest
     from unittest.mock import Mock
@@ -594,6 +606,7 @@ def test_no_recovery_without_intents(tmp_path):
     job.create.assert_not_called()
 
 
+@pytest.mark.real
 def test_original_slot_after_confirmed_first_failure(tmp_path, monkeypatch):
     from types import SimpleNamespace
     from unittest.mock import Mock
@@ -635,6 +648,7 @@ def test_original_slot_after_confirmed_first_failure(tmp_path, monkeypatch):
         job.fixed_history(Mock(), name)
 
 
+@pytest.mark.real
 def test_expired_approval_covers_remaining_operations(tmp_path, monkeypatch):
     from types import SimpleNamespace
     from joinquant_sync import fixed, run_stage as stage
@@ -704,6 +718,7 @@ def test_expired_approval_covers_remaining_operations(tmp_path, monkeypatch):
             perform("submit")
 
 
+@pytest.mark.real
 def test_experiment_backup_authority_is_explicit(tmp_path):
     home = cash_project(tmp_path)
     experiment(home, "parameters.fast=[5]", new=True)
@@ -739,18 +754,32 @@ STATUS_CASES = ("transient", "persistent", "no-receipt", "wrong-row", "failed", 
                 "late-unknown", "poll-failed", "poll-cancelled", "poll-conflict")
 
 
+@pytest.fixture(scope="module")
+def prepared_cash(tmp_path_factory, real_module_temp):
+    root = tmp_path_factory.mktemp("cash")
+    experiment(cash_project(root), "parameters.fast=[5]")
+    return root
+
+
+@pytest.mark.real
 @pytest.mark.parametrize("failure",[True, False, "archive", "formal-log", "formal-owner", "sync-log", "final-source", "drift", "expired", "click", "empty",
                                     "cap-null", "cap-403", "transient-archive", "over-source", "duration-drift", "identity-drift", "anchor", "anchor-changed",
                                     "anchor-missing", "anchor-duplicate", "anchor-empty", "anchor-lost", "anchor-time-list", "anchor-time-history",
                                     *STATUS_CASES])
-def test_existing_preview_and_approval(tmp_path, monkeypatch, capsys, failure):
+def test_existing_preview_and_approval(tmp_path, monkeypatch, capsys, failure, prepared_cash):
     import jq_sync
     from contextlib import nullcontext
     from types import SimpleNamespace
     from unittest.mock import Mock
     from joinquant_sync import trial, fixed, research_cloud
-    home = cash_project(tmp_path)
-    experiment(home, "parameters.fast=[5]")
+    shutil.copytree(prepared_cash, tmp_path, dirs_exist_ok=True)
+    home = tmp_path / "joinquant/strategies/strategy-900/research"
+    # The local delivery directory belongs to this copy only.
+    path = tmp_path / ".local/backtest-exercise/plan.json"
+    prepared = json.loads(path.read_bytes())
+    assert prepared["experiment"]["local_archive"] == str(prepared_cash.resolve())
+    prepared["experiment"]["local_archive"] = str(tmp_path.resolve())
+    path.write_text(json.dumps(prepared), encoding="utf8")
     monkeypatch.setenv("QUANT_PROJECT_ROOT", str(tmp_path))
     monkeypatch.setattr(trial.rehearsal,"LOCAL",tmp_path/".local")
     profile = tmp_path/"browser"

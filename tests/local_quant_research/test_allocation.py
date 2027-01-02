@@ -1,8 +1,10 @@
 """Exercise 002 through public commands with synthetic market data."""
 
 import csv
+import io
 import json
 import shutil
+from functools import cache
 
 import numpy as np
 import pandas as pd
@@ -30,19 +32,7 @@ G, N, A, R, B, L, D, S = (
 )
 
 
-@pytest.fixture
-def allocation(repo_root, isolated_research_repo, request):
-    style = getattr(request, "param", "")
-    root = isolated_research_repo
-    folder = "joinquant/strategies/strategy-002/research"
-    for rel in (SCRIPTS, folder, "joinquant/strategies/strategy-004/research"):
-        shutil.copytree(
-            repo_root / rel,
-            root / rel,
-            dirs_exist_ok=True,
-            ignore=shutil.ignore_patterns("__pycache__"),
-        )
-    market = root / ".local/market-data"
+def _market_inputs(style):
     days = (
         pd.bdate_range(
             end="2021-11-15" if style == "reference" else "2024-05-24", periods=120
@@ -83,9 +73,7 @@ def allocation(repo_root, isolated_research_repo, request):
                     if day.strftime("%y%m%d") not in holidays)
     if mixed:
         pool.append(STOCK)
-    prices = root / "prices.csv"
-    actions = root / "actions.csv"
-    with prices.open("w", newline="") as f, actions.open("w", newline="") as h:
+    with io.StringIO(newline="") as f, io.StringIO(newline="") as h:
         out = csv.DictWriter(f, fieldnames=MARKET_DATA_FIELDS)
         ev = csv.DictWriter(h, fieldnames=CORPORATE_ACTION_FIELDS)
         out.writeheader()
@@ -190,6 +178,48 @@ def allocation(repo_root, isolated_research_repo, request):
                     )
                 )
                 last = close
+        return tuple(prefix), tuple(days), mixed, f.getvalue().encode(), h.getvalue().encode()
+
+
+@cache
+def _curve_stock_inputs():
+    return _market_inputs("curve_stock")
+
+
+@cache
+def _script_files(source):
+    return tuple(
+        (path.relative_to(source), path.read_bytes())
+        for path in source.rglob("*")
+        if "__pycache__" not in path.parts and path.is_file()
+    )
+
+
+@pytest.fixture
+def allocation(repo_root, research_repo_base, request):
+    style = getattr(request, "param", "")
+    root = research_repo_base
+    folder = "joinquant/strategies/strategy-002/research"
+    scripts = _script_files(repo_root / SCRIPTS)
+    for parent in {path.parent for path, _ in scripts}:
+        (root / SCRIPTS / parent).mkdir(parents=True, exist_ok=True)
+    for path, content in scripts:
+        (root / SCRIPTS / path).write_bytes(content)
+    for rel in (folder, "joinquant/strategies/strategy-004/research"):
+        shutil.copytree(
+            repo_root / rel,
+            root / rel,
+            dirs_exist_ok=True,
+            ignore=shutil.ignore_patterns("__pycache__"),
+        )
+    market = root / ".local/market-data"
+    prefix, days, mixed, bars, events_data = (
+        _curve_stock_inputs() if style == "curve_stock" else _market_inputs(style)
+    )
+    prices = root / "prices.csv"
+    actions = root / "actions.csv"
+    prices.write_bytes(bars)
+    actions.write_bytes(events_data)
     details = dict(
         source=dict(name="offline" if mixed else "joinquant", environment="research"),
         asset_type="mixed" if mixed else "etf",

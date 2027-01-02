@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 
 
@@ -23,8 +24,30 @@ def test_claude_skill_resolves_to_agents_skill(repo_root: Path) -> None:
 
 
 def test_skill_contains_no_plugin_manifest(repo_root: Path) -> None:
-    assert not list(repo_root.glob("**/.codex-plugin/plugin.json"))
-    assert not list(repo_root.glob("**/.claude-plugin/plugin.json"))
+    environment = repo_root / ".venv"
+    checked = None
+    errors = []
+    for parent, directories, files in repo_root.walk(on_error=errors.append):
+        # Directory symlinks appear in files. Match their name without following other links.
+        for name in directories + files:
+            if os.path.normcase(name) in (".codex-plugin", ".claude-plugin"):
+                assert not list((parent / name).glob("plugin.json"))
+        # Walk the root environment first. Only prune aliases after leaving its subtree.
+        if parent == repo_root and ".venv" in directories:
+            directories.remove(".venv")
+            directories.insert(0, ".venv")
+        elif parent == environment:
+            try:
+                checked = environment.stat()
+            except OSError:
+                pass
+        elif checked and not errors and ".venv" in directories and not parent.is_relative_to(environment):
+            link = parent / ".venv"
+            try:
+                if checked.st_ino and link.is_junction() and os.path.samestat(checked, link.stat()):
+                    directories.remove(".venv")
+            except OSError:
+                pass
 
 
 def test_skill_routes_every_operation_through_one_cli(repo_root: Path) -> None:
@@ -159,14 +182,30 @@ def test_standard_analysis_skill_is_the_only_public_entry(repo_root: Path) -> No
 def test_build_and_verify_covers_joinquant_docs_sync(repo_root: Path) -> None:
     config = json.loads((repo_root / ".build-and-verify/config.json").read_text(encoding="utf-8"))
     checks = {check["id"]: check for check in config["verify"]["checks"]}
-    for identity in ("verify.docs-unit", "verify.docs-real"):
+    for identity in ("verify.market-unit", "verify.docs-real"):
         check = checks[identity]
         assert "tests/joinquant_docs_sync/test_cli.py" in check["command"]
         assert ".agents/skills/joinquant-docs-sync/**" in check["paths"]
         assert ".claude/skills/joinquant-docs-sync" in check["paths"]
         assert "tests/joinquant_docs_sync/**" in check["inputs"]
     assert "verify.docs-real" in config["verify"]["realChecks"]
-    assert "verify.docs-unit" not in config["verify"]["realChecks"]
+    merged = checks["verify.market-unit"]
+    assert merged["id"] not in config["verify"]["realChecks"]
+    assert merged["command"].endswith(' -m "not real"')
+    assert "NUMBA_DISABLE_JIT=1" in merged["command"]
+    expected = {"tests/joinquant_docs_sync/test_cli.py"} | {
+        f"tests/local_quant_research/test_{name}.py" for name in (
+            "market_data_candidate_screen", "market_data_economic_returns",
+            "market_data_query", "market_data_storage", "benchmark_set_contract", "joinquant_export",
+        )
+    }
+    assert {x for x in merged["command"].split() if x.startswith("tests/")} == expected
+    for key in ("paths", "inputs"):
+        assert expected | {
+            ".agents/skills/joinquant-docs-sync/**", ".claude/skills/joinquant-docs-sync",
+            "tests/joinquant_docs_sync/**", "tests/local_quant_research/fixtures/daily-bars.csv",
+            ".agents/skills/quant-research/scripts/research/market_data/**",
+        } <= set(merged[key])
 
 
 def test_build_and_verify_covers_required_checks_without_local_data(
@@ -182,14 +221,29 @@ def test_build_and_verify_covers_required_checks_without_local_data(
         "verify.market-unit", "verify.market-real", "verify.skill-layout",
         "verify.analysis-unit", "verify.analysis-real", "verify.quant-real",
         "verify.quant-unit", "verify.quant-calculation", "verify.worktree-setup",
-        "verify.docs-unit", "verify.docs-real",
-    } <= checks.keys()
+        "verify.quant-backup", "verify.docs-real",
+    } == checks.keys()
+    assert list(checks)[:9] == [
+        "verify.quant-real", "verify.quant-backup", "verify.sync-real", "verify.worktree-setup",
+        "verify.browser-real", "verify.docs-real", "verify.market-real", "verify.analysis-real",
+        "verify.skill-layout",
+    ]
+    for identity, files in (
+        ("verify.quant-backup", ["m09_backup", "generic_e2e", "turtle_e2e"]),
+        ("verify.quant-real", ["m09_revision", "m09_execution", "m09_platform"]),
+    ):
+        check = checks[identity]
+        expected = [f"tests/local_quant_research/test_{name}.py" for name in files]
+        assert [x for x in check["command"].split() if x.startswith("tests/")] == expected
+        assert check["command"].endswith(" ".join(expected) + ' -m real -k "not extended_rehearsal"')
+        assert set(expected) <= set(check["inputs"]) & set(check["paths"])
     real = config["verify"]["realChecks"]
     assert config["version"] == 2
     assert config["build"]["checks"] == []
-    assert config["verify"]["maxParallel"] == 7
+    assert config["verify"]["maxParallel"] == 6
     assert all(check["checkParallel"] is True for check in checks.values())
     assert set(list(checks)[:len(real)]) == set(real)
+    assert len(real) == 8
     assert config["verify"]["fullBudgetSeconds"] == 60
     assert config["verify"]["enforceLocalBudget"] is True
     assert real and len(real) == len(set(real))
@@ -197,6 +251,8 @@ def test_build_and_verify_covers_required_checks_without_local_data(
     assert "verify.local-quant-research-jit" not in checks
     assert all(check["paths"] and check["inputs"] for check in checks.values())
     for identity, check in checks.items():
+        assert check["command"].split().count("-q") == 1
+        assert check["command"].split().count("--tb=short") == 1
         assert "PYTEST_DISABLE_PLUGIN_AUTOLOAD=1" in check["command"]
         assert ".\\.venv\\Scripts\\python.exe -m pytest" in check["command"]
         assert "--basetemp=.local/pytest/" + identity in check["command"]
@@ -204,7 +260,9 @@ def test_build_and_verify_covers_required_checks_without_local_data(
     worktree = checks["verify.worktree-setup"]
     assert worktree["pytestXdistWorkers"] == 2
     assert "-p xdist.plugin" in worktree["command"]
-    assert all(check["pytestXdistWorkers"] == 2 for check in checks.values())
+    workers = {"verify.quant-real": 3, "verify.quant-backup": 3, "verify.sync-real": 4}
+    for identity, check in checks.items():
+        assert check["pytestXdistWorkers"] == workers.get(identity, 2)
     assert all("-p xdist.plugin" in check["command"] for check in checks.values())
     numeric = checks["verify.quant-calculation"]
     assert "NUMBA_DISABLE_JIT=1" in numeric["command"]

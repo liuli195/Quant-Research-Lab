@@ -10,6 +10,7 @@ import jq_sync
 from joinquant_sync import backup, cleanup, fixed
 
 
+@pytest.mark.real
 def test_incomplete(tmp_path, monkeypatch, capsys):
     folder = tmp_path / "joinquant/strategies/strategy-009/backtests/123"
     folder.mkdir(parents=True)
@@ -25,6 +26,7 @@ def test_incomplete(tmp_path, monkeypatch, capsys):
     assert json.loads(capsys.readouterr().out)["status"] == "blocked"
 
 
+@pytest.mark.real
 def test_exclusive_export(tmp_path, monkeypatch, capsys):
     from joinquant_sync.research_cloud import build_research_export_script
     from unittest.mock import Mock
@@ -58,6 +60,7 @@ def test_exclusive_export(tmp_path, monkeypatch, capsys):
     assert raw == Path(name).read_bytes()
 
 
+@pytest.mark.real
 def test_recorded_export(tmp_path):
     from joinquant_sync import space
     from joinquant_sync.sync_pipeline import _research_remote_fingerprint
@@ -92,6 +95,7 @@ def test_recorded_export(tmp_path):
         )
 
 
+@pytest.mark.real
 @pytest.mark.parametrize("replace", [False, True])
 def test_kernel_single_item(tmp_path, monkeypatch, replace):
     import sys
@@ -283,6 +287,7 @@ def completed(tmp_path, monkeypatch, capsys):
     return SimpleNamespace(**locals())
 
 
+@pytest.mark.real
 def test_clean(completed):
     c = completed
     approval = c.run()["confirm"]
@@ -296,6 +301,7 @@ def test_clean(completed):
     assert c.calls == ["trash", "purge"]
 
 
+@pytest.mark.real
 def test_lost_trash_reply_and_restore(completed):
     c = completed
     c.store.loss = "trash"
@@ -309,6 +315,7 @@ def test_lost_trash_reply_and_restore(completed):
     assert c.calls == ["trash", "restore"]
 
 
+@pytest.mark.real
 def test_missing_purge_receipt(completed):
     c = completed
     c.store.loss = "purge"
@@ -320,6 +327,7 @@ def test_missing_purge_receipt(completed):
         cleanup.recovery(c.folder, c.name, "detail", "code", slot=c.slot, token=c.token)
 
 
+@pytest.mark.real
 def test_replay(completed):
     c = completed
     c.run(confirm=c.run()["confirm"])
@@ -332,6 +340,7 @@ def test_replay(completed):
             recovery(workspace, live)
 
 
+@pytest.mark.real
 def test_drift(completed):
     c = completed
     approval = c.run()["confirm"]
@@ -342,6 +351,7 @@ def test_drift(completed):
     assert c.calls == []
 
 
+@pytest.mark.real
 def test_purge_reply_missing_stays_pending(completed):
     c = completed
     c.store.loss = "purge"
@@ -349,6 +359,7 @@ def test_purge_reply_missing_stays_pending(completed):
     assert c.run()["status"] == "pending"
 
 
+@pytest.mark.real
 def test_clean_export(completed, monkeypatch):
     from joinquant_sync import space
     from joinquant_sync.sync_pipeline import _research_remote_fingerprint
@@ -390,6 +401,7 @@ def test_clean_export(completed, monkeypatch):
     assert not (space.root(c.slot, c.token) / "log").exists()
 
 
+@pytest.mark.real
 def test_pending_and_invalid_remote(completed, monkeypatch):
     from joinquant_sync import archive
 
@@ -409,6 +421,7 @@ def test_pending_and_invalid_remote(completed, monkeypatch):
     assert not c.calls
 
 
+@pytest.mark.real
 def test_missing_terminal_stamp(completed):
     c = completed
     record = c.slot / (c.token + ".json")
@@ -418,6 +431,7 @@ def test_missing_terminal_stamp(completed):
     c.run(ok=False)
 
 
+@pytest.mark.real
 def test_live_change_after_isolation(completed):
     c = completed
 
@@ -430,6 +444,7 @@ def test_live_change_after_isolation(completed):
     assert c.calls == ["trash"]
 
 
+@pytest.mark.real
 def test_changed_mtime_pending(completed):
     c = completed
     c.store.loss = "trash"
@@ -440,6 +455,7 @@ def test_changed_mtime_pending(completed):
     assert c.calls == ["trash"]
 
 
+@pytest.mark.real
 def test_pending_new_head(completed, monkeypatch):
     c = completed
     c.store.loss = "trash"
@@ -452,6 +468,7 @@ def test_pending_new_head(completed, monkeypatch):
     assert c.calls == ["trash"]
 
 
+@pytest.mark.real
 def test_permissions(tmp_path, monkeypatch):
     from joinquant_sync import trash_kernel
 
@@ -470,6 +487,7 @@ def test_permissions(tmp_path, monkeypatch):
         trash_kernel.operate(name, "inspect", None)
 
 
+@pytest.mark.real
 def test_workspace_observation(tmp_path, monkeypatch):
     from joinquant_sync import trash_kernel
 
@@ -481,6 +499,7 @@ def test_workspace_observation(tmp_path, monkeypatch):
     assert scan["allocated"] is None or scan["allocated"] > 0
 
 
+@pytest.mark.real
 def test_reference_conflict(tmp_path, monkeypatch):
     from joinquant_sync import space, trial
     from unittest.mock import Mock
@@ -524,6 +543,7 @@ def test_reference_conflict(tmp_path, monkeypatch):
         store.recheck()
 
 
+@pytest.mark.real
 def test_observation_failure(completed, monkeypatch):
     c = completed
     c.store.measurement = {"before": None, "after": None}
@@ -540,6 +560,7 @@ def test_observation_failure(completed, monkeypatch):
     assert c.calls == ["trash", "purge"]
 
 
+@pytest.mark.real
 def test_ordinal_rotation(tmp_path):
     from joinquant_sync.sync_pipeline import select_execution
 
@@ -587,6 +608,7 @@ def test_disk_usage_ignores_visible_memory(monkeypatch, values, expected):
     frame.locator.assert_called_once_with("#show-disk-usage")
 
 
+@pytest.mark.real
 def test_batch_receipts_do_not_repeat_actions(completed,monkeypatch):
     from joinquant_sync import batch,space
     c=completed
@@ -612,6 +634,7 @@ def test_batch_receipts_do_not_repeat_actions(completed,monkeypatch):
     assert c.calls==["trash","purge"] and len(c.checks)==1
 
 
+@pytest.mark.real
 def test_one_restore_for_entire_experiment(completed, monkeypatch):
     from joinquant_sync import space
     c = completed
@@ -637,6 +660,7 @@ def test_one_restore_for_entire_experiment(completed, monkeypatch):
     assert c.calls == ["trash", "purge"]
 
 
+@pytest.mark.real
 @pytest.mark.parametrize("failure", ["changed", "interrupted", "unknown", "unlisted"])
 def test_frozen_cleanup_honors_inventory_and_recovery(completed, monkeypatch, failure):
     from joinquant_sync import space
@@ -683,6 +707,7 @@ def test_reuse_across_imports_and_reject_changed_log(monkeypatch):
         assert stats["count"] == stats["hits"] == 1
 
 
+@pytest.mark.real
 @pytest.mark.parametrize("stage", ["trash","purge"])
 def test_before_action_disconnect_and_new_commit(completed, monkeypatch, stage):
     from joinquant_sync import space
@@ -707,6 +732,7 @@ def test_before_action_disconnect_and_new_commit(completed, monkeypatch, stage):
     assert len(c.checks)==2
 
 
+@pytest.mark.real
 def test_whole_set_and_authority_loss(completed, monkeypatch):
     from joinquant_sync import space, publication
     from joinquant_sync.sync_pipeline import _research_remote_fingerprint
@@ -765,6 +791,7 @@ def test_whole_set_and_authority_loss(completed, monkeypatch):
     assert len(c.checks)==2
 
 
+@pytest.mark.real
 def test_resync_preserves_first_export_set(completed, monkeypatch):
     from joinquant_sync import space, sync_pipeline as pipeline
     c = completed
@@ -791,6 +818,7 @@ def test_resync_preserves_first_export_set(completed, monkeypatch):
     assert len(list((c.slot/"resync"/c.token).rglob("owner.json")))==2
 
 
+@pytest.mark.real
 @pytest.mark.parametrize("change", ["none","changed","duplicate","occupied","second backup","rotate","conflict","old","reference","cross","timeout","lost lock","slow","partial","blank","fresh","disk","queue","queue-use","broken","pagination",
                                      "resume-first","resume-legacy","resume-split","resume-info","resume-missing","resume-no-segment","resume-no-both",
                                      "resume-binding","resume-neighbor","resume-byte","resume-block","resume-three","resume-purge-byte","resume-ack","resume-ack-lost","unused","unused-duplicate","unused-blank","unused-changed","account-late",

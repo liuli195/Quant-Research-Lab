@@ -36,6 +36,12 @@ def test_no_external_run_path(bad):
         rehearsal.journal(bad)
 
 
+@pytest.fixture(autouse=True)
+def isolated_pages(request):
+    if request.node.get_closest_marker("real"):
+        request.getfixturevalue("offline_browser")
+
+
 @pytest.fixture
 def run(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(rehearsal, "LOCAL", tmp_path)
