@@ -824,7 +824,9 @@ def test_resync_preserves_first_export_set(completed, monkeypatch):
                                      "resume-binding","resume-neighbor","resume-byte","resume-block","resume-three","resume-purge-byte","resume-ack","resume-ack-lost","unused","unused-duplicate","unused-blank","unused-changed","account-late",
                                      "account-missing","account-blank","account-wrong","account-many",
                                      "account-redirect","account-expired"])
-def test_same_slot_batch_before_first_move(completed, monkeypatch, change):
+def test_same_slot_batch_before_first_move(completed, monkeypatch, change, capsys):
+    from io import StringIO
+    from unittest.mock import patch
     from unittest.mock import Mock
     from joinquant_sync import batch, pending, trial, space, archive
     from scripts.research import deployment
@@ -895,14 +897,13 @@ def test_same_slot_batch_before_first_move(completed, monkeypatch, change):
                 values[token]["exports"].append(path)
                 files[path] = dict(location="source",file=dict(extra,allocated=45056 if resumed else 4096,mtime=2))
     fixed.atomic_save(c.slot/"state.json",dict(pending=None,name=c.target,history=history))
-    plan = dict(branch="test",exclusive=list(values),until=10**11, public={
+    plan = dict(head=version,branch="test",exclusive=list(values),until=10**11, public={
         value["archive"]["archive"]["object"]:dict(account=c.account,token=token,
             receipt=fixed.fingerprint(value)) for token,value in values.items()})
     pending.directory(profile).mkdir(parents=True)
-    fixed.evidence(pending.directory(profile)/(version+".json"),{})
+    fixed.evidence(pending.directory(profile)/(version+".json"),dict(plan=plan,confirm=fixed.fingerprint(plan)))
     monkeypatch.setattr(pending,"merged",lambda *a:(version,version,version,"test",runs))
     monkeypatch.setattr(pending,"receipt",lambda p,t:values[t])
-    monkeypatch.setattr(pending,"approved",lambda *a:plan)
     monkeypatch.setattr(pending,"check_files",lambda *a:None)
     monkeypatch.setattr(backup,"main_commit",lambda:version)
     monkeypatch.setattr(batch,"sealed",lambda folder,value:(value["archive"]["archive"],b"",[]))
@@ -1042,6 +1043,31 @@ def test_same_slot_batch_before_first_move(completed, monkeypatch, change):
         assert jq_sync.main(args)==2 and changes==["trash","purge","trash"][:stop]
         path = pending.directory(profile)/"result-9.json"
         interrupted = fixed.read(path)
+        renewal = [*args[:-1],"--renew-until",str(plan["until"])]
+        def renew(previous=None):
+            assert jq_sync.main(renewal)==0
+            code = json.loads(capsys.readouterr().out.splitlines()[-1])["confirm"]
+            if previous:
+                assert jq_sync.main([*renewal,"--confirm",previous])==2
+            assert jq_sync.main([*renewal,"--confirm",code])==0
+            return code
+
+        def replay(event):
+            before = list(changes)
+            monkeypatch.setattr("sys.stdin",StringIO(json.dumps(dict(pr=9))))
+            with patch.object(fixed,"atomic_save",wraps=fixed.atomic_save) as writes:
+                rc = jq_sync.main([*args[:2],"--event","--resume"] if event else args)
+                assert (writes.call_count,changes) == (0,before)
+                return rc
+        if change in ("resume-info","resume-first"):
+            monkeypatch.setattr(space,"transition",old)
+        if change=="resume-first":
+            held = path.rename(path.with_suffix(".held"))
+            assert replay(True)==2
+            assert replay(False)==2
+            held.rename(path)
+        if change in ("resume-info","resume-first"):
+            assert replay(change=="resume-info")==2
         original = interrupted["attempts"][0]["capacity"]
         if change=="resume-info":
             # Existing interrupted attempts predate the explicit isolation stamp.
@@ -1050,6 +1076,8 @@ def test_same_slot_batch_before_first_move(completed, monkeypatch, change):
         if change=="resume-legacy":
             del interrupted["attempts"][0]["capacity"]
             fixed.atomic_save(path, interrupted)
+        if change in ("resume-split","resume-three"):
+            previous = renew()
         if change=="resume-split":
             stop=2
             assert jq_sync.main(args)==2 and changes==["trash","purge"]
@@ -1080,11 +1108,17 @@ def test_same_slot_batch_before_first_move(completed, monkeypatch, change):
             elif change in ("resume-byte","resume-purge-byte","resume-block"):
                 segment["after"]["allocated" if change=="resume-block" else "bytes"]+=1
             fixed.atomic_save(path,report)
+            renew()
             assert jq_sync.main(args)==2 and changes==["trash","purge","trash"][:stop]
             return
+        if change in ("resume-split","resume-three"):
+            assert replay(True)==2
+            renew(previous)
+        else:
+            renew()
         assert jq_sync.main(args)==0
         assert changes==["trash","purge"]*3
-        assert jq_sync.main(args)==0 and len(changes)==6
+        assert replay(True)==0
         report = fixed.read(path)
         if change in ("resume-three","resume-split"):
             parts = next(iter(report["runs"].values()))["capacity"]["segments"]
